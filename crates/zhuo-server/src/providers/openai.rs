@@ -51,9 +51,14 @@ impl ChatProvider for OpenAiProvider {
             messages
                 .into_iter()
                 .map(|m| {
+                    let content = if m.content.contains("![Image](") {
+                        parse_multimodal_content(&m.content)
+                    } else {
+                        Value::String(m.content)
+                    };
                     serde_json::json!({
                         "role": m.role,
-                        "content": m.content,
+                        "content": content,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -93,6 +98,7 @@ impl ChatProvider for OpenAiProvider {
         headers: HashMap<String, String>,
         body: Value,
         on_event: EventCallback,
+        should_stop: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<String, String> {
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -116,9 +122,15 @@ impl ChatProvider for OpenAiProvider {
         use futures_util::StreamExt;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
+            if should_stop() {
+                break;
+            }
             let chunk = chunk.map_err(|e| format!("stream read: {e}"))?;
             let text = String::from_utf8_lossy(&chunk);
             for line in text.lines() {
+                if should_stop() {
+                    break;
+                }
                 let line = line.trim();
                 if let Some(payload) = line.strip_prefix("data: ") {
                     if payload == "[DONE]" {
@@ -151,4 +163,58 @@ impl ChatProvider for OpenAiProvider {
 
         Ok(partial)
     }
+}
+
+/// 将包含 ![Image](url) 标记的文本解析为 OpenAI 多模态内容数组。
+/// 如果没有图像标记，返回原始文本字符串。
+fn parse_multimodal_content(content: &str) -> Value {
+    let mut parts: Vec<Value> = Vec::new();
+    let mut remaining = content;
+
+    while let Some(start) = remaining.find("![Image](") {
+        // 标记前的文本
+        if start > 0 {
+            parts.push(serde_json::json!({
+                "type": "text",
+                "text": &remaining[..start],
+            }));
+        }
+
+        // 解析 URL：![Image](url)
+        let after_prefix = &remaining[start + 9..]; // 跳过 "![Image]("
+        if let Some(end) = after_prefix.find(')') {
+            let url = &after_prefix[..end];
+            parts.push(serde_json::json!({
+                "type": "image_url",
+                "image_url": {
+                    "url": url,
+                },
+            }));
+            remaining = &after_prefix[end + 1..];
+        } else {
+            // 未闭合，将剩余全部当作文本
+            parts.push(serde_json::json!({
+                "type": "text",
+                "text": remaining,
+            }));
+            remaining = "";
+        }
+    }
+
+    // 剩余文本
+    if !remaining.is_empty() {
+        parts.push(serde_json::json!({
+            "type": "text",
+            "text": remaining,
+        }));
+    }
+
+    // 如果只有一个文本块，返回字符串（向后兼容）
+    if parts.len() == 1 {
+        if let Some(Value::String(s)) = parts.first() {
+            return Value::String(s.clone());
+        }
+    }
+
+    Value::Array(parts)
 }

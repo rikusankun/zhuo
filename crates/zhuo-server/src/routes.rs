@@ -23,6 +23,7 @@ use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
+use std::sync::Arc;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use crate::config::{ChatLoreEntry, ollama_root};
@@ -48,6 +49,14 @@ pub struct ChatRequest {
     pub lore_entries: Vec<ChatLoreEntry>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub images: Vec<ChatImage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChatImage {
+    pub url: String,
+    pub mime: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -305,14 +314,27 @@ pub fn sse_error(msg: String) -> Sse<SseStream> {
     let (tx, rx) = unbounded_channel::<String>();
     let _ = tx.send(json!({ "error": msg }).to_string());
     let _ = tx.send("[DONE]".into());
-    Sse::new(unfold_rx(rx))
+    Sse::new(unfold_rx(rx, None))
 }
 
-pub fn unfold_rx(rx: UnboundedReceiver<String>) -> SseStream {
-    Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|payload| (Ok(Event::default().data(payload)), rx))
+pub fn unfold_rx(
+    rx: UnboundedReceiver<String>,
+    on_close: Option<Box<dyn FnOnce() + Send>>,
+) -> SseStream {
+    let on_close = Arc::new(std::sync::Mutex::new(on_close));
+    Box::pin(futures_util::stream::unfold(rx, move |mut rx| {
+        let on_close = on_close.clone();
+        async move {
+            match rx.recv().await {
+                Some(payload) => Some((Ok(Event::default().data(payload)), rx)),
+                None => {
+                    if let Some(cb) = on_close.lock().unwrap().take() {
+                        cb();
+                    }
+                    None
+                }
+            }
+        }
     }))
 }
 

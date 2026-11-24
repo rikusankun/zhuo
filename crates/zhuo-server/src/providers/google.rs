@@ -108,6 +108,7 @@ impl ChatProvider for GoogleProvider {
         headers: HashMap<String, String>,
         body: Value,
         on_event: EventCallback,
+        should_stop: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<String, String> {
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -131,9 +132,15 @@ impl ChatProvider for GoogleProvider {
         use futures_util::StreamExt;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
+            if should_stop() {
+                break;
+            }
             let chunk = chunk.map_err(|e| format!("stream read: {e}"))?;
             let text = String::from_utf8_lossy(&chunk);
             for line in text.lines() {
+                if should_stop() {
+                    break;
+                }
                 let line = line.trim();
                 if let Some(payload) = line.strip_prefix("data: ") {
                     if payload == "[DONE]" {

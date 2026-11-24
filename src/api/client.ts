@@ -40,6 +40,10 @@ export type RegexScript = {
   promptOnly?: boolean;
 };
 export type CompatibilityAsset = 'worldbook' | 'preset' | 'regex';
+export type ChatImage = {
+  url: string;
+  mime: string;
+};
 export type ChatInput = {
   card: string;
   chat_id: string;
@@ -49,6 +53,7 @@ export type ChatInput = {
   persona: { name: string; description: string };
   lore_entries: Lore[];
   model?: string;
+  images?: ChatImage[];
 };
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {

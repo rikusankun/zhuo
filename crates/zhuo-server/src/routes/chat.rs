@@ -1,7 +1,9 @@
 use axum::extract::{Path, Query, State};
 use axum::response::sse::Sse;
 use axum::Json;
+use std::sync::Arc;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::config::{api_base_url, connection_settings, uses_native_ollama, RegexScript};
@@ -29,7 +31,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         card_key,
         active_chat,
         expected_last_id,
-        msgs,
+        mut msgs,
         prompt_hits,
         history_count,
         char_name,
@@ -152,6 +154,19 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
     };
 
     let (tx, rx) = unbounded_channel::<String>();
+    let client_aborted = Arc::new(AtomicBool::new(false));
+    let client_aborted_clone = client_aborted.clone();
+    let client_aborted_for_close = client_aborted.clone();
+    // 将图像附加到最后一条用户消息（多模态内容）
+    if !req.images.is_empty() {
+        if let Some(last) = msgs.last_mut() {
+            if last.role == "user" {
+                for img in &req.images {
+                    last.content.push_str(&format!("\n![Image]({})", img.url));
+                }
+            }
+        }
+    }
     let prompt_size = prompt_chars(&msgs);
     let estimated_tokens = estimate_prompt_tokens(&msgs);
     let _ = tx.send(
@@ -216,6 +231,9 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 &msgs,
                 Some(std::time::Duration::from_secs(30)),
                 |tok| {
+                    if client_aborted.load(Ordering::Relaxed) {
+                        return false;
+                    }
                     partial.push_str(tok);
                     tx.send(json!({ "token": tok }).to_string()).is_ok()
                 },
@@ -236,6 +254,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 Some(stop_strings.clone()),
             );
             let tx2 = tx.clone();
+            let should_stop = move || client_aborted_clone.load(Ordering::Relaxed);
             let stream_result = provider.stream_chat(url, headers, body, Box::new(move |event| {
                 match event {
                     LlmEvent::Token(tok) => {
@@ -249,7 +268,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                     }
                     _ => {}
                 }
-            }));
+            }), &should_stop);
             match tokio::time::timeout(
                 std::time::Duration::from_secs(300),
                 stream_result,
@@ -339,7 +358,10 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         let _ = tx.send("[DONE]".into());
     });
 
-    let stream = unfold_rx(rx);
+    let on_close = move || {
+        client_aborted_for_close.store(true, Ordering::Relaxed);
+    };
+    let stream = unfold_rx(rx, Some(Box::new(on_close)));
     Sse::new(stream)
 }
 

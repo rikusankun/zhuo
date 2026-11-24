@@ -118,6 +118,7 @@ function AppContent() {
           selectedModel={selectedModel} setSelectedModel={setSelectedModel} availableModels={visibleModels}
           promptChars={promptChars} promptTokens={promptTokens} usage={usage} 
           loreHits={contextLoreHits} 
+          connection={connection}
         />
       </main>
 
