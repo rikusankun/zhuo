@@ -5,15 +5,19 @@ use zhuo_llm::{estimate_tokens, Msg};
 use crate::lore_injector::MAX_RETRIEVAL_CHARS;
 use crate::system_prompt::MAX_SYSTEM_CHARS;
 
-pub const MAX_PROMPT_CHARS: usize = 1500;
+/// 默认提示词预算（字符）。≈ 4000 token 的中文上下文，给输出留出空间。
+pub const MAX_PROMPT_CHARS: usize = 2600;
 pub const MAX_HISTORY_MESSAGES: usize = 6;
 
-pub fn assemble_rag_messages(
+/// 带显式预算的组装：budget 由模型上下文上限换算而来。
+pub fn assemble_rag_messages_with_budget(
     system: &str,
     retrieval: Option<&str>,
     state: Option<&str>,
     history: &[Msg],
     input: &str,
+    budget: usize,
+    max_history: usize,
 ) -> Vec<Msg> {
     let system = truncate(system, MAX_SYSTEM_CHARS);
     let mut retrieval = retrieval
@@ -26,40 +30,25 @@ pub fn assemble_rag_messages(
         .iter()
         .filter(|message| message.role == "user" || message.role == "assistant")
         .rev()
-        .take(MAX_HISTORY_MESSAGES)
+        .take(max_history)
         .cloned()
         .collect::<Vec<_>>();
     history.reverse();
     let mut input = input.to_string();
 
-    while prompt_chars_parts(
-        &system,
-        retrieval.as_deref(),
-        state.as_deref(),
-        &history,
-        &input,
-    ) > MAX_PROMPT_CHARS
+    while prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input)
+        > budget
         && !history.is_empty()
     {
         history.remove(0);
     }
-    trim_optional(&mut state, &system, retrieval.as_deref(), &history, &input);
-    trim_optional(&mut retrieval, &system, state.as_deref(), &history, &input);
-    if prompt_chars_parts(
-        &system,
-        retrieval.as_deref(),
-        state.as_deref(),
-        &history,
-        &input,
-    ) > MAX_PROMPT_CHARS
+    trim_optional(&mut state, &system, retrieval.as_deref(), &history, &input, budget);
+    trim_optional(&mut retrieval, &system, state.as_deref(), &history, &input, budget);
+    if prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input) > budget
     {
-        let excess = prompt_chars_parts(
-            &system,
-            retrieval.as_deref(),
-            state.as_deref(),
-            &history,
-            &input,
-        ) - MAX_PROMPT_CHARS;
+        let excess =
+            prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input)
+                - budget;
         input = truncate(&input, input.chars().count().saturating_sub(excess));
     }
 
@@ -68,6 +57,24 @@ pub fn assemble_rag_messages(
     messages.extend(history);
     messages.push(Msg::user(input));
     messages
+}
+
+pub fn assemble_rag_messages(
+    system: &str,
+    retrieval: Option<&str>,
+    state: Option<&str>,
+    history: &[Msg],
+    input: &str,
+) -> Vec<Msg> {
+    assemble_rag_messages_with_budget(
+        system,
+        retrieval,
+        state,
+        history,
+        input,
+        MAX_PROMPT_CHARS,
+        MAX_HISTORY_MESSAGES,
+    )
 }
 
 pub fn prompt_chars(messages: &[Msg]) -> usize {
@@ -93,13 +100,14 @@ fn trim_optional(
     other: Option<&str>,
     history: &[Msg],
     input: &str,
+    budget: usize,
 ) {
     let Some(current) = value.as_ref() else {
         return;
     };
     let total = prompt_chars_parts(system, other, Some(current), history, input);
-    if total > MAX_PROMPT_CHARS {
-        let excess = total - MAX_PROMPT_CHARS;
+    if total > budget {
+        let excess = total - budget;
         *value = Some(truncate(
             current,
             current.chars().count().saturating_sub(excess),

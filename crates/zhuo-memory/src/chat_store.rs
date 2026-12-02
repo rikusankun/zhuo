@@ -22,6 +22,14 @@ pub struct ChatMeta {
 
 /// 1.5B 提取出的候选事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    pub id: i64,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedFact {
     pub fact_id: i64,
     pub source_message_id: Option<i64>,
@@ -187,6 +195,38 @@ impl ChatStore {
     /// 软删除：剧情回溯用，不物理丢数据。
     pub fn soft_delete(&self, id: i64) -> Result<usize> {
         Ok(self.conn.execute("UPDATE messages SET is_deleted = 1 WHERE id = ?1", [id])?)
+    }
+
+    /// 带 id 与时间的历史：供前端做单条编辑/删除。
+    pub fn messages_with_ids(&self, limit: usize) -> Result<Vec<MessageRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, role, content, created_at FROM (
+                 SELECT id, role, content, created_at FROM messages
+                 WHERE is_deleted = 0 ORDER BY id DESC LIMIT ?1
+             ) ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok(MessageRow {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                content: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 改写单条消息正文（编辑已生成的台词）。
+    pub fn update_content(&self, id: i64, content: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET content = ?2 WHERE id = ?1 AND is_deleted = 0",
+            params![id, content],
+        )?)
+    }
+
+    /// 当前最大消息 id（用于校验前端看到的最后一条）。
+    pub fn max_id(&self) -> Result<i64> {
+        self.last_message_id()
     }
 
     /// 一轮对话落库。regenerate 时替换最后一轮回复。

@@ -2,7 +2,7 @@ import React from 'react';
 import { Plus, Search, Trash2, Upload } from 'lucide-react';
 import type { Card } from '../api/client';
 
-const initials = (name: string) => name.trim().slice(0, 2).toUpperCase() || 'AI';
+const initials = (name: string) => name.trim().slice(0, 1).toUpperCase() || 'AI';
 
 export type CharacterListProps = {
   cards: Card[];

@@ -23,10 +23,9 @@ export type SidebarProps = {
   chatId: string;
   selectChat: (id: string) => void;
   deleteChat: (id: string) => void;
-  renameChat: () => void;
-  setUserMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  userMenuOpen: boolean;
-  setPanel: (panel: 'context' | 'settings' | 'memory' | null) => void;
+  renameChat: (id: string, title: string) => void;
+  exportChat: (id: string, title: string) => void;
+  openSettings: () => void;
 };
 
 export function Sidebar({
@@ -48,16 +47,15 @@ export function Sidebar({
   selectChat,
   deleteChat,
   renameChat,
-  setUserMenuOpen,
-  userMenuOpen,
-  setPanel,
+  exportChat,
+  openSettings,
 }: SidebarProps) {
   return (
     <aside className={`left-sidebar ${mobile ? 'mobile-open' : ''}`}>
       <div className="brand">
         <div className="brand-mark"><Sparkles size={18} /></div>
         <div>
-          <strong>Zhuo</strong><span>角色叙事工作台</span>
+          <strong>酌</strong><span>ZHUO</span>
         </div>
         <button className="mobile-close" onClick={() => setMobile(false)}><X /></button>
       </div>
@@ -82,12 +80,9 @@ export function Sidebar({
         newChat={newChat}
         deleteChat={deleteChat}
         renameChat={renameChat}
+        exportChat={exportChat}
       />
-      <UserMenu
-        userMenuOpen={userMenuOpen}
-        setUserMenuOpen={setUserMenuOpen}
-        setPanel={setPanel}
-      />
+      <UserMenu openSettings={openSettings} />
     </aside>
   );
 }

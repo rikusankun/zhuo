@@ -33,7 +33,7 @@ fn final_prompt_keeps_only_recent_six_and_never_exceeds_limit() {
     assert!(crate::history_formatter::prompt_chars(&messages) <= MAX_PROMPT_CHARS);
     assert!(messages[0]
         .content
-        .starts_with(&"系统".repeat(MAX_SYSTEM_CHARS / 2)));
+        .starts_with(&"系统".repeat(250)));
     assert_eq!(
         messages
             .iter()

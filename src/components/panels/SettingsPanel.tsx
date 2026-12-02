@@ -38,22 +38,27 @@ const PROVIDERS: { id: string; name: string; baseUrl: string | null; defaultMode
 function Field({ label, value, set, password = false, onBlur }: { label: string; value: string; set: (v: string) => void; password?: boolean; onBlur?: (v: string) => void }) {
   const [visible, setVisible] = React.useState(false);
   return (
-    <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+    <label>
       {label}
-      <input
-        type={password && !visible ? 'password' : 'text'}
-        value={value}
-        onChange={e => set(e.target.value)}
-        onBlur={e => onBlur && onBlur(e.target.value)}
-      />
-      <button
-        type="button"
-        onClick={() => setVisible(!visible)}
-        className="toggle"
-        aria-label={visible ? '隐藏' : '显示'}
-      >
-        {visible ? '🙈' : '👁️'}
-      </button>
+      <div className="field-row">
+        <input
+          type={password && !visible ? 'password' : 'text'}
+          value={value}
+          onChange={e => set(e.target.value)}
+          onBlur={e => onBlur && onBlur(e.target.value)}
+        />
+        {password && (
+          <button
+            type="button"
+            onClick={() => setVisible(!visible)}
+            className="toggle"
+            aria-label={visible ? '隐藏密钥' : '显示密钥'}
+            title={visible ? '隐藏' : '显示'}
+          >
+            {visible ? '隐藏' : '显示'}
+          </button>
+        )}
+      </div>
     </label>
   );
 }
@@ -81,7 +86,7 @@ export function SettingsPanel({
   const regexInput = React.useRef<HTMLInputElement>(null);
   return (
     <div className="panel-scroll form-stack">
-      <div style={{ fontWeight: 'bold', fontSize: '14px', marginBottom: '8px' }}>连接与生成</div>
+      <div className="panel-section-title">服务连接</div>
       <label>
         服务类型
         <select value={connection.provider} onChange={e => {
@@ -95,11 +100,13 @@ export function SettingsPanel({
           ))}
         </select>
       </label>
-      <Field label="Base URL" value={connection.base_url ?? ''} set={v => setConnection({ ...connection, base_url: v })} onBlur={v => setConnection({ ...connection, base_url: normalizeBaseUrl(v) })} />
+      <Field label="接口地址（Base URL）" value={connection.base_url ?? ''} set={v => setConnection({ ...connection, base_url: v })} onBlur={v => setConnection({ ...connection, base_url: normalizeBaseUrl(v) })} />
       <Field label="API Key" value={connection.api_key ?? ''} set={v => setConnection({ ...connection, api_key: v })} password />
       <div className="connection-bar">
         <span className={`dot ${connectionStatus}`}>{connectionStatus === 'idle' ? '未测试' : connectionStatus === 'testing' ? '测试中…' : connectionStatus === 'ok' ? '连接正常' : '连接失败'}</span>
-        <button type="button" className="ghost" onClick={testConnection} disabled={connectionStatus === 'testing'}><RefreshCw size={14} /></button>
+        <button type="button" className="ghost test-conn" onClick={testConnection} disabled={connectionStatus === 'testing'} title="测试连接">
+          <RefreshCw size={13} />{connectionStatus === 'testing' ? '测试中' : '测试连接'}
+        </button>
       </div>
       <button className="primary wide" onClick={refreshModels} disabled={modelsLoading || !connection.base_url || !connection.provider}><RefreshCw size={16} />{modelsLoading ? '正在读取模型…' : '刷新本地模型列表'}</button>
       <input value={modelFilter} onChange={e => setModelFilter(e.target.value)} placeholder="搜索模型…" className="model-filter" />
@@ -128,40 +135,52 @@ export function SettingsPanel({
         </>
       )}
       <label>
-        显存分配层数（num_gpu）
-        <b>{connection.num_gpu === null ? '自动（推荐）' : String(connection.num_gpu)}</b>
+        显存分配层数
+        <b>{connection.num_gpu === null ? '自动（推荐）' : `${connection.num_gpu} 层`}</b>
         <input type="range" min="0" max="99" step="1" value={connection.num_gpu ?? 0} onChange={e => changeNumGpu(Number(e.target.value))} />
-        <button type="button" onClick={() => changeNumGpu(null)} disabled={connection.num_gpu === null} style={{ marginLeft: '6px', fontSize: '11px' }}>自动</button>
+        <button type="button" onClick={() => changeNumGpu(null)} disabled={connection.num_gpu === null} className="ghost auto-gpu">自动</button>
       </label>
       <small className="settings-help">6GB 显卡建议 15 层；12GB 以上可尝试 99 层。后台提取模型固定使用 CPU。</small>
-      <div style={{ fontWeight: 'bold', fontSize: '14px', marginTop: '12px', marginBottom: '8px' }}>生成参数</div>
+      <div className="panel-section-title">生成参数</div>
       <label>
-        Temperature
-        <b>{connection.temperature.toFixed(1)}</b>
-        <input type="range" min="0" max="2" step="0.1" value={connection.temperature} onChange={e => setConnection({ ...connection, temperature: Number(e.target.value) })} />
+        温度（temperature）
+        <b>{connection.temperature.toFixed(2)}</b>
+        <input type="range" min="0" max="2" step="0.05" value={connection.temperature} onChange={e => setConnection({ ...connection, temperature: Number(e.target.value) })} />
       </label>
       <label>
-        Top P
-        <input type="number" min="0" max="1" step="0.05" value={connection.top_p} onChange={e => setConnection({ ...connection, top_p: Number(e.target.value) })} />
+        Top P（核采样）
+        <input type="number" min="0" max="1" step="0.05" value={Math.round(connection.top_p * 100) / 100} onChange={e => setConnection({ ...connection, top_p: Number(e.target.value) })} />
       </label>
       <label>
-        Frequency Penalty
-        <input type="number" min="-2" max="2" step="0.1" value={connection.frequency_penalty} onChange={e => setConnection({ ...connection, frequency_penalty: Number(e.target.value) })} />
+        频率惩罚
+        <input type="number" min="-2" max="2" step="0.1" value={Math.round(connection.frequency_penalty * 100) / 100} onChange={e => setConnection({ ...connection, frequency_penalty: Number(e.target.value) })} />
       </label>
       <label>
-        Presence Penalty
-        <input type="number" min="-2" max="2" step="0.1" value={connection.presence_penalty} onChange={e => setConnection({ ...connection, presence_penalty: Number(e.target.value) })} />
+        存在惩罚
+        <input type="number" min="-2" max="2" step="0.1" value={Math.round(connection.presence_penalty * 100) / 100} onChange={e => setConnection({ ...connection, presence_penalty: Number(e.target.value) })} />
       </label>
       <label>
-        Repetition Penalty
-        <input type="number" min="0" max="2" step="0.05" value={connection.repetition_penalty} onChange={e => setConnection({ ...connection, repetition_penalty: Number(e.target.value) })} />
+        重复惩罚
+        <input type="number" min="0" max="2" step="0.05" value={Math.round(connection.repetition_penalty * 100) / 100} onChange={e => setConnection({ ...connection, repetition_penalty: Number(e.target.value) })} />
       </label>
       <label>
-        最大输出 Tokens
+        上下文窗口（tokens）
+        <select value={connection.context_tokens ?? 4096} onChange={e => setConnection({ ...connection, context_tokens: Number(e.target.value) })}>
+          <option value={2048}>2048 · 省显存</option>
+          <option value={4096}>4096 · 默认</option>
+          <option value={8192}>8192 · 记得更多</option>
+          <option value={16384}>16384 · 长剧情</option>
+        </select>
+      </label>
+      <small className="settings-help">窗口越大，能记住的对话越多，但显存/内存占用也越高。改完需要重启模型才生效。</small>
+      <label>
+        最大输出长度（tokens）
         <input type="number" value={connection.max_tokens} onChange={e => setConnection({ ...connection, max_tokens: Number(e.target.value) })} />
       </label>
-      <button className="primary wide" onClick={() => void saveConnection()}>{saved ? <Check size={16} /> : <Settings size={16} />}保存设置</button>
-      <div style={{ fontWeight: 'bold', fontSize: '14px', marginTop: '12px', marginBottom: '8px' }}>SillyTavern 资产</div>
+      <button className="primary wide save-btn" onClick={() => void saveConnection()}>{saved ? <Check size={16} /> : <Settings size={16} />}{saved ? '已保存' : '保存设置'}</button>
+      <small className="settings-help auto-save-note">改动会在 0.8 秒后自动写入，这里只是立刻写一遍。</small>
+      <small className="settings-help">重复惩罚 1.0–1.1 就能压住复读；频率/存在惩罚一般留 0。</small>
+      <div className="panel-section-title">SillyTavern 资产</div>
       <input ref={worldInput} hidden type="file" accept=".json" onChange={e => { importAsset('worldbook', e.target.files?.[0]); e.currentTarget.value = ''; }} />
       <input ref={presetInput} hidden type="file" accept=".json" onChange={e => { importAsset('preset', e.target.files?.[0]); e.currentTarget.value = ''; }} />
       <input ref={regexInput} hidden type="file" accept=".json" onChange={e => { importAsset('regex', e.target.files?.[0]); e.currentTarget.value = ''; }} />

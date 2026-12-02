@@ -11,8 +11,8 @@ use crate::providers::{provider_for, LlmEvent};
 use crate::services::{lore, memory_service};
 use crate::services::lore::card_lore_entries;
 use crate::prompt::{
-    assemble_rag_messages, estimate_prompt_tokens, minimal_system_prompt, prompt_chars,
-    retrieval_block, render_state, MAX_PROMPT_CHARS,
+    assemble_rag_messages_with_budget, budget_chars, budget_history, estimate_prompt_tokens,
+    minimal_system_prompt, prompt_chars, retrieval_block, render_state,
 };
 use crate::routes::{
     ChatRequest, CreateChatRequest, DEFAULT_USER_NAME, RenameChatRequest,
@@ -27,6 +27,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
     if req.message.trim().is_empty() {
         return sse_error("消息不能为空".into());
     }
+    let connection = connection_settings(&st);
     let (
         card_key,
         active_chat,
@@ -37,7 +38,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         char_name,
         user_name,
     ) = {
-        let card = match st.find_card(&req.card) {
+        let mut card = match st.find_card(&req.card) {
             Ok(c) => c,
             Err(e) => return sse_error(format!("{e:#}")),
         };
@@ -77,6 +78,22 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             Err(e) => return sse_error(format!("read history: {e:#}")),
         };
         let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        // 角色补充设定：覆盖卡里为空/想改的字段，不动原始角色卡文件
+        if let Ok(Some(raw)) = mem.get_setting(&format!("card_overrides:{}", card.id)) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let apply = |field: &str, target: &mut String| {
+                    if let Some(text) = v.get(field).and_then(|x| x.as_str()) {
+                        if !text.trim().is_empty() {
+                            *target = text.trim().to_string();
+                        }
+                    }
+                };
+                apply("mes_example", &mut card.mes_example);
+                apply("system_prompt", &mut card.system_prompt);
+                apply("post_history", &mut card.post_history_instructions);
+                apply("description", &mut card.description);
+            }
+        }
         if req.regenerate {
             let len = history.len();
             if len < 2
@@ -114,6 +131,20 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             Err(e) => return sse_error(format!("retrieve prompt context: {e:#}")),
         };
         let retrieval = retrieval_block(&hits);
+        // 前情提要：更早剧情的滚动压缩，放在检索块最前面（预算被裁时优先保住它）
+        let recap = st
+            .hub
+            .with_chat(&chat_id, |c| c.meta())
+            .ok()
+            .flatten()
+            .map(|m| m.summary.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let recap_chars = recap.as_ref().map(|s| s.chars().count()).unwrap_or(0);
+        let retrieval = match (recap, retrieval) {
+            (Some(recap), Some(rb)) => Some(format!("【前情提要】\n{recap}\n\n{rb}")),
+            (Some(recap), None) => Some(format!("【前情提要】\n{recap}")),
+            (None, other) => other,
+        };
         let state = match mem.get_state(&card.id) {
             Ok(state) => state.and_then(|state| render_state(&state)),
             Err(e) => return sse_error(format!("read character state: {e:#}")),
@@ -122,32 +153,45 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             .persona
             .as_ref()
             .map(|persona| (persona.name.as_str(), persona.description.as_str()));
+        let user_name = persona
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_else(|| DEFAULT_USER_NAME.to_string());
         let system = minimal_system_prompt(&card, persona);
-        let messages = assemble_rag_messages(
+        let budget = budget_chars(connection.context_tokens);
+        let max_history = budget_history(connection.context_tokens);
+        let examples = example_messages(&card, &user_name);
+        let mut history_with_examples = examples.clone();
+        history_with_examples.extend(history.iter().cloned());
+        let messages = assemble_rag_messages_with_budget(
             &system,
             retrieval.as_deref(),
             state.as_deref(),
-            &history,
+            &history_with_examples,
             &req.message,
+            budget,
+            max_history,
         );
         let history_count = messages
             .iter()
             .filter(|message| message.role == "user" || message.role == "assistant")
             .count()
-            .saturating_sub(1);
+            .saturating_sub(1 + examples.len());
         let chars = prompt_chars(&messages);
-        if chars > MAX_PROMPT_CHARS {
+        if chars > budget {
             return sse_error(format!(
-                "Prompt 长度限制失效：{chars} 字，硬性上限为 {MAX_PROMPT_CHARS} 字"
+                "Prompt 长度限制失效：{chars} 字，上限为 {budget} 字"
             ));
         }
         eprintln!(
-            "[prompt] card={} chars={} estimated_tokens={} retrieved={} history={}",
+            "[prompt] card={} chars={} budget={} estimated_tokens={} retrieved={} recap={} history={} examples={}",
             card.name,
             chars,
+            budget,
             estimate_prompt_tokens(&messages),
             hits.len(),
-            history_count
+            recap_chars,
+            history_count,
+            examples.len()
         );
         (
             card.id,
@@ -157,9 +201,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             hits,
             history_count,
             card.name.clone(),
-            persona
-                .map(|(n, _)| n.to_string())
-                .unwrap_or_else(|| DEFAULT_USER_NAME.to_string()),
+            user_name,
         )
     };
 
@@ -183,9 +225,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         prompt_payload(&prompt_hits, prompt_size, estimated_tokens, history_count).to_string(),
     );
 
-    let connection = connection_settings(&st);
-    let connection_clone = connection.clone();
-    let native = uses_native_ollama(&connection, st.ollama_native);
+    let connection_clone = connection.clone();    let native = uses_native_ollama(&connection, st.ollama_native);
     let base = api_base_url(&connection, native);
     let key = connection_clone.api_key;
     let model = req.model.as_deref().unwrap_or(&connection_clone.model).to_string();
@@ -347,7 +387,47 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                         let r = memory_service::summarize_card(&st3, &cn, &chat_for_summary).await;
                         match r {
                             Ok(memory_service::SummaryOutcome::Completed(s)) => {
-                                eprintln!("[summarize] {cn}: 自动提取 -> {s}")
+                                eprintln!("[summarize] {cn}: 自动提取 -> {s}");
+                                // 前情提要：为空或已落后 24 条以上才重压，避免每轮都占主模型
+                                let need_recap = {
+                                    let meta = st3
+                                        .hub
+                                        .with_chat(&chat_for_summary, |c| c.meta())
+                                        .ok()
+                                        .flatten();
+                                    let empty = meta
+                                        .as_ref()
+                                        .map(|m| m.summary.trim().is_empty())
+                                        .unwrap_or(true);
+                                    let upto: i64 = {
+                                        let mem = st3.memory.lock().unwrap_or_else(|e| e.into_inner());
+                                        mem.get_setting(&format!("recap_upto:{chat_for_summary}"))
+                                            .ok()
+                                            .flatten()
+                                            .and_then(|v| v.parse().ok())
+                                            .unwrap_or(0)
+                                    };
+                                    let last = st3
+                                        .hub
+                                        .with_chat(&chat_for_summary, |c| c.last_message_id())
+                                        .unwrap_or(0);
+                                    empty || last - upto >= 24
+                                };
+                                if need_recap {
+                                    match crate::services::summarize::rebuild_recap(
+                                        &st3,
+                                        &cn,
+                                        &chat_for_summary,
+                                    )
+                                    .await
+                                    {
+                                        Ok(recap) => eprintln!(
+                                            "[recap] {cn}: 更新 -> {}",
+                                            recap.chars().take(40).collect::<String>()
+                                        ),
+                                        Err(e) => eprintln!("[recap] {cn}: 更新失败(已跳过): {e:#}"),
+                                    }
+                                }
                             }
                             Ok(memory_service::SummaryOutcome::Disabled)
                             | Ok(memory_service::SummaryOutcome::Busy)
@@ -449,5 +529,117 @@ pub async fn delete_chat(
     match st.hub.delete_chat(&id) {
         Ok(n) => Json(json!({"ok": n > 0})),
         Err(e) => Json(json!({"error":format!("{e:#}")})),
+    }
+}
+
+/// 从角色卡的 mes_example 里取出第一段示例对话，转成 few-shot 消息。
+/// ST 约定：示例以 `<START>` 分段，行首用 `{{char}}:` / `{{user}}:` 区分说话人。
+fn example_messages(card: &zhuo_card::Card, user_name: &str) -> Vec<zhuo_llm::Msg> {
+    let raw = card.mes_example.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let block = raw
+        .split("<START>")
+        .map(str::trim)
+        .find(|part| !part.is_empty())
+        .unwrap_or("");
+    let char_name = card.name.trim();
+    let mut out = Vec::new();
+    for line in block.lines().take(16) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (role, body) = if let Some(rest) = strip_speaker(line, "{{char}}") {
+            ("assistant", rest)
+        } else if let Some(rest) = strip_speaker(line, "{{user}}") {
+            ("user", rest)
+        } else if let Some(rest) = strip_speaker(line, char_name) {
+            ("assistant", rest)
+        } else if let Some(rest) = strip_speaker(line, user_name) {
+            ("user", rest)
+        } else {
+            continue;
+        };
+        let body = body
+            .trim()
+            .trim_start_matches(':')
+            .trim_start_matches('：')
+            .trim();
+        if body.is_empty() {
+            continue;
+        }
+        let content = body
+            .replace("{{user}}", user_name)
+            .replace("{{char}}", char_name)
+            .chars()
+            .take(280)
+            .collect::<String>();
+        out.push(zhuo_llm::Msg::new(role, content));
+    }
+    out
+}
+
+fn strip_speaker<'a>(line: &'a str, speaker: &str) -> Option<&'a str> {
+    if speaker.is_empty() {
+        return None;
+    }
+    let lower = line.to_lowercase();
+    let speaker_lower = speaker.to_lowercase();
+    if !lower.starts_with(&speaker_lower) {
+        return None;
+    }
+    let rest = &line[speaker.len()..];
+    let rest = rest.trim_start();
+    if rest.starts_with(':') || rest.starts_with('：') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod example_tests {
+    use super::example_messages;
+
+    fn card_with_example(example: &str) -> zhuo_card::Card {
+        zhuo_card::Card {
+            name: "苏菲".into(),
+            description: "".into(),
+            first_mes: "".into(),
+            mes_example: example.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn parses_st_example_into_turns() {
+        let card = card_with_example(
+            "<START>\n{{user}}: 今天冷吗？\n{{char}}: 冷，你把手给我。\n{{char}}：我买了糖葫芦。",
+        );
+        let msgs = example_messages(&card, "旅人");
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].role, "user");
+        assert!(msgs[0].content.contains("今天冷吗？"));
+        assert_eq!(msgs[1].role, "assistant");
+        assert!(msgs[1].content.contains("你把手给我"));
+        assert_eq!(msgs[2].role, "assistant");
+        assert!(msgs[2].content.contains("糖葫芦"));
+    }
+
+    #[test]
+    fn keeps_only_first_block_and_ignores_unknown_lines() {
+        let card = card_with_example("<START>\n苏菲: 你好\n随便一句话\n<START>\n{{user}}: 第二段");
+        let msgs = example_messages(&card, "旅人");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].role, "assistant");
+        assert!(msgs[0].content.contains("你好"));
+    }
+
+    #[test]
+    fn empty_example_yields_nothing() {
+        assert!(example_messages(&card_with_example(""), "旅人").is_empty());
+        assert!(example_messages(&card_with_example("<START>"), "旅人").is_empty());
     }
 }

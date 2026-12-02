@@ -12,26 +12,124 @@ use crate::state::ServerState;
 
 const EXTRACT_SYSTEM: &str = "你是对话记忆压缩器。你会收到一段角色扮演对话的记录，把它提炼成 1~2 句第三人称中文事实陈述，只保留持久事实（喜好、身份、关系、发生的事件），忽略寒暄与一次性问答。只输出陈述文本，不要续写对话。";
 
+/// 前情提要专用提示词：只要一段剧情提要，不要两段、不要复述原话。
+const RECAP_SYSTEM: &str = "你是剧情提要编辑。把给你的一段剧情记录改写成第三人称中文提要：只写谁、在哪、关系、已经发生了什么事、现在处于什么处境。用叙述语气，不要抄原话，不要出现「用户说」「角色说」「对话记录」这些字样，不要重复句子，300 字以内，只输出提要正文。";
+
+/// 前情提要（长摘要）字符上限。
+pub const RECAP_MAX_CHARS: usize = 420;
+
+/// 模型爱加的段落标签，逐句剥掉。
+const RECAP_TAGS: [&str; 8] = [
+    "前情提要：", "前情提要:", "前情：", "前情:", "剧情提要：", "记忆：", "记忆:", "摘要：",
+];
+
+fn strip_think(raw: &str) -> &str {
+    let t = raw.trim();
+    if let Some(pos) = t.rfind("</think>") {
+        t[pos + "</think>".len()..].trim()
+    } else if t.starts_with("<think>") {
+        ""
+    } else {
+        t
+    }
+}
+
+/// 把模型输出洗成一段提要：剥标签与围栏、按句去重、截断到上限。
+/// 小模型（1.5B）很容易进入复读循环，所以按句去重这一步是必需的。
+pub fn clean_recap(raw: &str) -> Option<String> {
+    let t = strip_think(raw);
+    let mut t = t.trim().to_string();
+    for pre in ["前情提要：", "前情提要:", "前情：", "前情:", "剧情提要：", "摘要：", "摘要:"] {
+        if let Some(rest) = t.strip_prefix(pre) {
+            t = rest.trim().to_string();
+            break;
+        }
+    }
+    let t = t
+        .trim_matches(|c| matches!(c, '"' | '“' | '”' | '「' | '」' | '『' | '』'))
+        .trim();
+    if t.starts_with('{') || t.starts_with('[') {
+        return None;
+    }
+    // 复读时模型爱用「——记忆：/前情：」这种串联，先统一成句号再按句去重
+    let t = t.replace("——", "。").replace("--", "。");
+    let t = RECAP_TAGS.iter().fold(t, |acc, tag| acc.replace(tag, "。"));
+    let t = t.replace("。。", "。");
+    let mut out = String::new();
+    let mut seen: Vec<String> = Vec::new();
+    for chunk in t.split_inclusive(|c| matches!(c, '。' | '！' | '？' | '\n')) {
+        let mut line = chunk.replace('\n', "");
+        line = line
+            .trim()
+            .trim_matches(|c| matches!(c, '—' | '-' | ' '))
+            .to_string();
+        // 句内又冒出「记忆：/前情：」标签（复读时很常见）→ 剥掉再判重
+        for tag in RECAP_TAGS {
+            if let Some(rest) = line.strip_prefix(tag) {
+                line = rest.trim().to_string();
+                break;
+            }
+        }
+        let norm = line.trim().to_string();
+        if norm.is_empty() {
+            continue;
+        }
+        let duplicated = seen.iter().any(|s| {
+            s == &norm
+                || (s.chars().count() >= 8 && norm.starts_with(s.as_str()))
+                || (norm.chars().count() >= 8 && s.starts_with(norm.as_str()))
+        });
+        if duplicated {
+            continue;
+        }
+        seen.push(norm);
+        out.push_str(&line);
+        if !line.ends_with(['。', '！', '？']) {
+            out.push('。');
+        }
+    }
+    let out: String = out.chars().take(RECAP_MAX_CHARS).collect();
+    let out = out.trim().to_string();
+    (out.chars().count() >= 12).then_some(out)
+}
+
 /// 组装提取 prompt。要点：
 /// 1. 不用 `[user]/[assistant]` 这类形似 chat 模板的前缀——0.5B 小模型会把它当对话续写；
 /// 2. 指令放在 transcript **之后**——小模型对结尾 token 的注意力更强。
 fn extract_prompt(transcript: &str) -> Vec<Msg> {
-    let lines = transcript
-        .lines()
-        .map(|l| {
-            if let Some(r) = l.strip_prefix("[user] ") {
-                format!("用户说：{r}")
-            } else if let Some(r) = l.strip_prefix("[assistant] ") {
-                format!("角色说：{r}")
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lines = quote_lines(transcript);
     let user =
         format!("对话记录：\n{lines}\n\n请把以上对话提炼成 1~2 句第三人称事实陈述，直接输出：");
     vec![Msg::system(EXTRACT_SYSTEM), Msg::user(user)]
+}
+
+/// 组装前情提要 prompt：把已有提要和新对话合写成一段。
+fn recap_prompt(transcript: &str, prior: &str) -> Vec<Msg> {
+    let lines = quote_lines(transcript);
+    let prior = if prior.trim().is_empty() {
+        "（还没有）".to_string()
+    } else {
+        prior.trim().to_string()
+    };
+    let user = format!(
+        "已有提要：\n{prior}\n\n最近对话：\n{lines}\n\n请写一段合并后的剧情提要，300 字以内，只写一段，不要重复："
+    );
+    vec![Msg::system(RECAP_SYSTEM), Msg::user(user)]
+}
+
+/// 把 `[user] / [assistant]` 转成不带说话人标签的叙事行，避免模型照着复述对话。
+fn quote_lines(transcript: &str) -> String {
+    transcript
+        .lines()
+        .map(|l| {
+            let body = l
+                .strip_prefix("[user] ")
+                .or_else(|| l.strip_prefix("[assistant] "))
+                .unwrap_or(l);
+            format!("· {}", body.trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 从碎 JSON 里收割指定 key 的字符串值。
@@ -148,12 +246,115 @@ pub fn extract_summary(raw: &str) -> Option<String> {
     Some(text)
 }
 
+/// 调模型（小模型强制 CPU；主模型走当前配置的 GPU 层数）。
+/// recap 用主模型：1.5B 的指令遵循太弱，改写提要会变成复述原对话。
+async fn call_model(
+    st: &ServerState,
+    msgs: &[Msg],
+    model: &str,
+    max_tokens: u32,
+    num_gpu: Option<i64>,
+    temperature: f32,
+) -> Result<String> {
+    let connection = crate::config::connection_settings(st);
+    let native = crate::config::uses_native_ollama(&connection, st.ollama_native);
+    let base_url = crate::config::api_base_url(&connection, native);
+    anyhow::ensure!(!model.trim().is_empty(), "未配置模型");
+    let cfg = StreamConfig {
+        base_url: base_url.as_str(),
+        api_key: connection.api_key.as_str(),
+        model,
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: Some(temperature),
+        max_tokens: Some(max_tokens),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu,
+        ollama_native: native,
+        stop: None,
+    };
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(240),
+        zhuo_llm::stream_chat_ex(&cfg, msgs, |_| true),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("summary model timed out"))??;
+    Ok(outcome.content)
+}
+
+/// 调摘要小模型（记忆提取用：强制 CPU，不抢主模型显存）。
+async fn call_summary_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Result<String> {
+    let model = crate::config::connection_settings(st).summary_model.clone();
+    call_model(
+        st,
+        msgs,
+        &model,
+        max_tokens,
+        Some(0),
+        0.0,
+    )
+    .await}
+
+/// 调主模型做提要（质量优先，temperature 低但不为 0，避免死板复读）。
+async fn call_main_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Result<String> {
+    let connection = crate::config::connection_settings(st);
+    let num_gpu = (connection.provider == "ollama")
+        .then_some(connection.num_gpu)
+        .flatten();
+    call_model(st, msgs, &connection.model, max_tokens, num_gpu, 0.3).await
+}
+
+/// 模型在复述原对话而不是写提要 —— 这种输出不能进上下文。
+fn looks_like_transcript(text: &str) -> bool {
+    let markers = ["用户说：", "角色说：", "对话记录：", "最近对话：", "已有提要"];
+    let hits: usize = markers.iter().map(|m| text.matches(m).count()).sum();
+    hits >= 1
+}
+
+/// 一键重建前情提要：把会话里最近 40 条消息（含已处理过的）压缩成一段。
+/// 老会话没有前情提要时用它补一次。
+pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Result<String> {
+    let _ = card;
+    let rows = st.hub.with_chat(chat_id, |c| c.history(40))?;
+    anyhow::ensure!(!rows.is_empty(), "这段对话还没有消息");
+    let transcript = rows
+        .iter()
+        .map(|m| format!("[{}] {}", m.role, m.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prior = st
+        .hub
+        .with_chat(chat_id, |c| c.meta())
+        .ok()
+        .flatten()
+        .map(|m| m.summary)
+        .unwrap_or_default();
+    let msgs = recap_prompt(&transcript, &prior);
+    let raw = call_main_model(st, &msgs, 400).await?;
+    let recap = clean_recap(&raw).unwrap_or_default();
+    anyhow::ensure!(!recap.is_empty(), "模型没给出可用的前情提要，稍后再试");
+    anyhow::ensure!(
+        !looks_like_transcript(&recap),
+        "模型在复述原文而不是写提要，稍后再试"
+    );
+    st.hub.with_chat(chat_id, |c| c.set_summary(&recap))?;
+    // 记下这次压缩到第几条，自动刷新时据此判断要不要再跑
+    let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
+    {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = mem.set_setting(&format!("recap_upto:{chat_id}"), &last_id.to_string());
+    }
+    Ok(recap)
+}
+
 /// 执行一次提取。返回 Ok(Some(summary)) 表示成功写入；
 /// Ok(None) 表示本轮跳过（消息不足 / 模型输出不可解析）；Err 只在最底层 IO 故障时出现。
 pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Result<Option<String>> {
     let connection = crate::config::connection_settings(st);
-    let native = crate::config::uses_native_ollama(&connection, st.ollama_native);
-    let base_url = crate::config::api_base_url(&connection, native);
     if connection.summary_model.trim().is_empty() {
         return Ok(None);
     }
@@ -180,34 +381,11 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
 
     // 2) 调提取模型（常驻 1B 通道；temperature=0 可复现；不强求 JSON——容错解析兜底）
     let msgs = extract_prompt(&transcript);
-    let cfg = StreamConfig {
-        base_url: base_url.as_str(),
-        api_key: connection.api_key.as_str(),
-        model: connection.summary_model.as_str(),
-        include_usage: false,
-        dump_path: None,
-        response_format: None,
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        top_p: None,
-        frequency_penalty: None,
-        presence_penalty: None,
-        repetition_penalty: None,
-        // 提取模型强制走 CPU，避免小模型抢占主模型显存
-        num_gpu: (connection.provider == "ollama").then_some(0),
-        ollama_native: native,
-        stop: None,
-    };
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(180),
-        zhuo_llm::stream_chat_ex(&cfg, &msgs, |_| true),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("memory extraction timed out"))??;
+    let raw = call_summary_model(st, &msgs, 512).await?;
 
     // 3) 容错解析；失败直接跳过（不写记忆、不标记——下轮对话会再次触发）
-    let Some(summary) = extract_summary(&outcome.content) else {
-        let head: String = outcome.content.chars().take(80).collect();
+    let Some(summary) = extract_summary(&raw) else {
+        let head: String = raw.chars().take(80).collect();
         eprintln!("[summarize] {card}: 输出不可解析，本轮跳过: {head:?}");
         return Ok(None);
     };
@@ -223,7 +401,6 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
             mem.commit_memory_batch_in(card, chat_id, &summary, upto_id)?
         };
         hub.mark_processed(chat_id, upto_id)?;
-        let _ = hub.with_chat(chat_id, |c| c.set_summary(&summary));
         inserted
     };
     if !inserted {
@@ -298,6 +475,26 @@ mod tests {
         // 像 JSON 但收不到任何字符串 → 跳过
         assert!(extract_summary("{\"summary\":").is_none());
         assert!(extract_summary("{ broken }").is_none());
+    }
+
+    #[test]
+    fn clean_recap_dedupes_repeats() {
+        // 1.5B 模型常见的复读：同一句用不同标签反复出现，只保留第一遍
+        let raw = "前情：苏菲在旧魔法塔被囚，她仍想反抗。——记忆：苏菲在旧魔法塔被囚，她仍想反抗。——前情：苏菲在旧魔法塔被囚，她仍想反抗。";
+        let out = clean_recap(raw).unwrap();
+        assert!(!out.contains("记忆："));
+        assert!(!out.contains("前情："));
+        assert_eq!(out.matches("旧魔法塔").count(), 1);
+    }
+
+    #[test]
+    fn clean_recap_rejects_garbage() {
+        assert!(clean_recap("").is_none());
+        assert!(clean_recap("{\"summary\":").is_none());
+        assert!(clean_recap("太短").is_none());
+        let ok = clean_recap("<think>想一下</think>苏菲被带进塔里，她不肯低头，气氛僵住了。").unwrap();
+        assert!(ok.starts_with("苏菲"));
+        assert!(!ok.contains("think"));
     }
 
     #[test]

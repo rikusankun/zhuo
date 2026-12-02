@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Brain, Menu, X } from 'lucide-react';
+import { Brain, Menu, Settings, UserRound, X } from 'lucide-react';
 import { api, type Card } from './api/client';
 // 注意：这里只导入 Hook，不要在这里调用
 import { 
@@ -12,7 +12,16 @@ import { ChatView } from './components/ChatView';
 import { ChatComposer } from './components/ChatComposer';
 import { SettingsPanel, ContextPanel, MemoryPanel } from './components/panels';
 
-const initials = (name: string) => name.trim().slice(0, 2).toUpperCase() || 'AI';
+const initials = (name: string) => name.trim().slice(0, 1).toUpperCase() || 'AI';
+
+// qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M → 主行 qwen3-abliterated，副行 30b-a3b
+const splitModel = (model?: string) => {
+  if (!model) return { name: '未配置模型', tag: '' };
+  const tail = model.split('/').pop() || model;
+  const [name, tag = ''] = tail.split(':');
+  const shortTag = tag.split('-').slice(0, 2).join('-');
+  return { name, tag: shortTag };
+};
 
 // ✅ 真正的 App 逻辑放在这个内部组件里
 function AppContent() {
@@ -22,19 +31,20 @@ function AppContent() {
   const [search, setSearch] = useState('');
   const [mobile, setMobile] = useState(false);
   const [panel, setPanel] = useState<'context' | 'settings' | 'memory' | null>(null);
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [createDialog, setCreateDialog] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const wasOpen = useRef(false);
 
   // 所有 Hook 调用都在这里
   const { data: { connection, saved }, actions: { normalizeBaseUrl, saveConnection, changeNumGpu } } = useConnectionConfig();
-  const { data: { connectionStatus, modelFilter, visibleModels, selectedModel }, actions: { setModelFilter, setSelectedModel, testConnection, refreshModels }, status: { isLoading: modelsLoading } } = useModelManager(connection);
+  const { data: { connectionStatus, modelFilter, visibleModels }, actions: { setModelFilter, testConnection, refreshModels }, status: { isLoading: modelsLoading } } = useModelManager(connection);
   const { data: { cards, cardId, newRole }, actions: { setCards, setCardId, setNewRole, createCard, deleteCard: characterDeleteCard, importCard } } = useCharacter();
   const { data: { persona, lore, loreHits: contextLoreHits }, actions: { setLore } } = useContext();
-  const { data: { memories, memoryTotal, stateText }, actions: { setStateText, loadMemory, saveState } } = useMemory(cardId);
+  const { data: { memories, memoryTotal, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory } } = useMemory(cardId);
   const { data: { compat, regexScripts }, actions: { importAsset, exportCard } } = useAssetManager({ connection, cardId });
   const context = useMemo(() => ({ persona, lore_entries: lore }), [persona, lore]);
-  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate } } = useConversation(cardId, context, regexScripts);
+  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
 
   const handleDeleteCard = useCallback(async (item: Card) => {
     await characterDeleteCard(item);
@@ -46,8 +56,6 @@ function AppContent() {
   }, [cardId, setCardId, cards, setPanel, characterDeleteCard]);
 
   const card = cards.find(x => x.id === cardId);
-  const panelButton = (kind: typeof panel, icon: React.ReactNode, label: string) => 
-    <button className={`icon-button ${panel === kind ? 'active' : ''}`} onClick={() => setPanel(panel === kind ? null : kind)} title={label}>{icon}</button>;
   const closeToast = (id: string) => removeToast(id);
 
   useEffect(() => { 
@@ -60,18 +68,35 @@ function AppContent() {
   }, []);
 
   useEffect(() => { 
-    if (!userMenuOpen) return; 
-    const closeMenu = (e: PointerEvent) => { 
-      if (!(e.target instanceof Element) || !e.target.closest('.user-menu-anchor')) setUserMenuOpen(false); 
-    }; 
-    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setUserMenuOpen(false); }; 
-    document.addEventListener('pointerdown', closeMenu); 
+    if (!panel) { 
+      if (wasOpen.current) { wasOpen.current = false; document.querySelector<HTMLElement>('.persona-card')?.focus(); } 
+      return; 
+    } 
+    wasOpen.current = true;
+    const body = document.querySelector('.sheet-body');
+    if (body) body.scrollTop = 0;
+
+    const focusables = () => Array.from(
+      sheetRef.current?.querySelectorAll<HTMLElement>('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])') || []
+    ).filter(el => !el.hasAttribute('disabled') && el.getClientRects().length > 0);
+
+    focusables()[0]?.focus();
+
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setPanel(null); return; }
+      if (e.key !== 'Tab') return;
+      const list = focusables();
+      if (!list.length) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey && (active === list[0] || !list.includes(active as HTMLElement))) {
+        e.preventDefault(); list[list.length - 1].focus();
+      } else if (!e.shiftKey && active === list[list.length - 1]) {
+        e.preventDefault(); list[0].focus();
+      }
+    };
     document.addEventListener('keydown', handleKey); 
-    return () => { 
-      document.removeEventListener('pointerdown', closeMenu); 
-      document.removeEventListener('keydown', handleKey); 
-    }; 
-  }, [userMenuOpen]);
+    return () => document.removeEventListener('keydown', handleKey); 
+  }, [panel]);
 
   return (
     <div className="app-shell">
@@ -83,21 +108,22 @@ function AppContent() {
         fileInput={fileInput} importCard={importCard} 
         deleteCard={handleDeleteCard} 
         chats={chats} chatId={chatId} selectChat={selectChat} 
-        deleteChat={deleteChat} renameChat={renameChat} 
-        setUserMenuOpen={setUserMenuOpen} userMenuOpen={userMenuOpen} 
-        setPanel={setPanel} 
+        deleteChat={deleteChat} renameChat={renameChat} exportChat={exportChat} 
+        openSettings={() => setPanel('settings')}
       />
       <main className="main-stage">
         <header className="topbar">
           <button className="icon-button mobile-menu" onClick={() => setMobile(true)}><Menu /></button>
           <div className="active-character">
             <span className="avatar">{initials(card?.name || '')}</span>
-            <div><strong>{card?.name || '选择角色'}</strong><span><i /> {connection.model || '未配置模型'}</span></div>
+            <div><strong>{card?.name || '选择角色'}</strong><span><i /> {busy ? '正在生成' : '已连接'}</span></div>
           </div>
-          <div className="top-actions">
-            {panelButton('memory', <Brain size={18} />, '记忆')}
-            {panelButton('context', <BookOpen size={18} />, '上下文')}
-          </div>
+          {card && (
+            <div className="top-stats">
+              <span>记忆 <b>{memoryTotal}</b></span>
+              {promptTokens !== null && <span>上下文 <b>{promptTokens}</b> tok</span>}
+            </div>
+          )}
         </header>
         
         {toasts.length > 0 && (
@@ -111,11 +137,15 @@ function AppContent() {
           </div>
         )}
 
-        <ChatView messages={messages} card={card} busy={busy} loading={loading} cardId={cardId} newChat={newChat} regenerate={regenerate} />
+        <ChatView
+          messages={messages} card={card} busy={busy} loading={loading} cardId={cardId}
+          newChat={newChat} regenerate={regenerate}
+          onEdit={editMessage} onDelete={(id) => { void deleteMessage(id); }}
+          onSwipe={cycleSwipe} swipeCount={swipeCount}
+        />
         <ChatComposer 
           input={input} setInput={setInput} busy={busy} loading={loading} 
           cardId={cardId} chatId={chatId} send={send} abort={abort} 
-          selectedModel={selectedModel} setSelectedModel={setSelectedModel} availableModels={visibleModels}
           promptChars={promptChars} promptTokens={promptTokens} usage={usage} 
           loreHits={contextLoreHits} 
           connection={connection}
@@ -123,15 +153,30 @@ function AppContent() {
       </main>
 
       {panel && (
-        <aside className="right-panel">
-          <div className="panel-head">
-            <div>
-              <strong>{panel === 'settings' ? '连接与生成' : panel === 'memory' ? '记忆与状态' : '上下文工作台'}</strong>
-              <span>{card?.name}</span>
-            </div>
-            <button onClick={() => setPanel(null)}><X size={18} /></button>
-          </div>
-          
+        <div className="sheet-backdrop">
+          <div className="settings-sheet" role="dialog" aria-modal="true" aria-label="设置" ref={sheetRef}>
+            <aside className="sheet-nav">
+              <div className="sheet-brand">
+                <span className="sheet-mark"><Settings size={15} /></span>
+                <div><strong>设置</strong><em>ZHUO{(card?.name ? ' · ' + card.name : '')}</em></div>
+              </div>
+              <button className={panel === 'settings' ? 'on' : ''} onClick={() => setPanel('settings')}><Settings size={15} />连接与生成</button>
+              <button className={panel === 'context' ? 'on' : ''} onClick={() => setPanel('context')}><UserRound size={15} />个性与上下文</button>
+              <button className={panel === 'memory' ? 'on' : ''} onClick={() => setPanel('memory')}><Brain size={15} />记忆与状态</button>
+              <div className="sheet-model" title={connection.model || '未配置模型'}>
+                <span><i className={`sheet-dot ${connection.model ? 'ok' : ''}`} />{splitModel(connection.model).name}</span>
+                <em>{[splitModel(connection.model).tag, connection.num_gpu != null ? `${connection.num_gpu} 层` : '自动层数', '本地'].filter(Boolean).join(' · ')}</em>
+              </div>
+            </aside>
+            <section className="sheet-main">
+              <div className="sheet-head">
+                <div>
+                  <strong>{panel === 'settings' ? '连接与生成' : panel === 'memory' ? '记忆与状态' : '上下文工作台'}</strong>
+                  <span>{card?.name}</span>
+                </div>
+                <button onClick={() => setPanel(null)}><X size={18} /></button>
+              </div>
+              <div className="sheet-body">
           {panel === 'settings' && (
             <SettingsPanel 
               connection={connection} setConnection={saveConnection}
@@ -143,15 +188,19 @@ function AppContent() {
               compat={compat} 
             />
           )}
-          {panel === 'context' && <ContextPanel lore={lore} setLore={setLore} />}
+          {panel === 'context' && <ContextPanel cardId={card?.id || ''} chatId={chatId} lore={lore} setLore={setLore} />}
           {panel === 'memory' && (
             <MemoryPanel 
               memories={memories} memoryTotal={memoryTotal} messagesLength={messages.length} 
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
+              removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}
               saveState={() => saveState(stateText).then(r => r.ok ? addToast('success', '角色状态已保存') : addToast('error', r.error || '')).catch(e => addToast('error', String(e)))} 
             />
           )}
-        </aside>
+              </div>
+            </section>
+          </div>
+        </div>
       )}
 
       {createDialog && (

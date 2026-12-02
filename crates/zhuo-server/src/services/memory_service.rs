@@ -49,6 +49,13 @@ pub fn query_memories(
     Ok(MemoryQuery::Search(store.search(card, query, limit)?))
 }
 
+/// 删除单条记忆，返回 (删除条数, 剩余总数)。
+pub fn delete_memory(store: &MemoryStore, card: &str, id: i64) -> Result<(usize, usize)> {
+    let deleted = store.delete_memory(card, id)?;
+    let total = store.count_memories(card)?;
+    Ok((deleted, total))
+}
+
 pub fn commit_extracted_memory(
     store: &MemoryStore,
     card: &str,

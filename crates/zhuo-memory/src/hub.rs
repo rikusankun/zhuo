@@ -245,6 +245,23 @@ impl StoreHub {
         self.global().touch_chat(chat_id)?;
         Ok(())
     }
+
+    /// 带 id 的消息列表（前端编辑/删除用）。
+    pub fn chat_messages(&self, chat_id: &str, limit: usize) -> Result<Vec<crate::chat_store::MessageRow>> {
+        self.with_chat(chat_id, |chat| chat.messages_with_ids(limit))
+    }
+
+    pub fn update_chat_message(&self, chat_id: &str, id: i64, content: &str) -> Result<usize> {
+        let n = self.with_chat(chat_id, |chat| chat.update_content(id, content))?;
+        self.global().touch_chat(chat_id)?;
+        Ok(n)
+    }
+
+    pub fn delete_chat_message(&self, chat_id: &str, id: i64) -> Result<usize> {
+        let n = self.with_chat(chat_id, |chat| chat.soft_delete(id))?;
+        self.global().touch_chat(chat_id)?;
+        Ok(n)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

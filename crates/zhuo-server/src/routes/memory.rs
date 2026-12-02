@@ -95,6 +95,22 @@ pub async fn search_memories(
     }
 }
 
+/// DELETE /api/memories/:id?card= — remove one memory card.
+pub async fn delete_memory(
+    State(st): State<ServerState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let card = q.get("card").cloned().unwrap_or_default();
+    let key = st.card_key(&card);
+    let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    match memory_service::delete_memory(&store, &key, id) {
+        Ok((0, total)) => Json(json!({"error": "没有找到这条记忆", "total": total})),
+        Ok((_, total)) => Json(json!({"ok": true, "total": total})),
+        Err(e) => Json(json!({"error": format!("{e:#}")})),
+    }
+}
+
 /// POST /api/summarize — manually trigger memory extraction.
 pub async fn summarize(
     State(st): State<ServerState>,

@@ -378,8 +378,7 @@ pub async fn import_preset(
 pub async fn import_regex(
     State(st): State<ServerState>,
     Json(req): Json<ImportCardRequest>,
-) -> Json<serde_json::Value> {
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
+) -> Json<serde_json::Value> {    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
         Ok(v) => v,
         Err(e) => return Json(json!({"error":e.to_string()})),
     };
@@ -401,5 +400,58 @@ pub async fn import_regex(
     match mem.set_setting("regex_scripts", &serde_json::to_string(&scripts).unwrap()) {
         Ok(()) => Json(json!({"ok":true,"scripts":scripts})),
         Err(e) => Json(json!({"error":format!("{e:#}")})),
+    }
+}
+
+fn overrides_key(id: &str) -> String {
+    format!("card_overrides:{id}")
+}
+
+/// GET /api/cards/:id/overrides —— 角色补充设定（不动角色卡文件本身）。
+pub async fn get_overrides(
+    State(st): State<ServerState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let card = match st.find_card(&id) {
+        Ok(card) => card,
+        Err(e) => return Json(json!({"error": format!("{e:#}")})),
+    };
+    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    let parsed = mem
+        .get_setting(&overrides_key(&card.id))
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    Json(parsed)
+}
+
+/// PUT /api/cards/:id/overrides
+pub async fn put_overrides(
+    State(st): State<ServerState>,
+    Path(id): Path<String>,
+    Json(v): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let card = match st.find_card(&id) {
+        Ok(card) => card,
+        Err(e) => return Json(json!({"error": format!("{e:#}")})),
+    };
+    let text = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let clean = json!({
+        "mes_example": text("mes_example"),
+        "system_prompt": text("system_prompt"),
+        "post_history": text("post_history"),
+        "description": text("description"),
+    });
+    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    match mem.set_setting(&overrides_key(&card.id), &clean.to_string()) {
+        Ok(()) => Json(json!({"ok": true})),
+        Err(e) => Json(json!({"error": format!("{e:#}")})),
     }
 }

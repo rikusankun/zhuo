@@ -1,7 +1,7 @@
 export type ApiError = { error: string };
 export type ApiResult<T> = T | ApiError;
 
-export type Card = { id: string; name: string; description: string; first_mes: string };
+export type Card = { id: string; name: string; description: string; first_mes: string; mes_example?: string };
 export type Chat = {
   id: string;
   card: string;
@@ -9,7 +9,18 @@ export type Chat = {
   created_at: string;
   updated_at: string;
 };
-export type Message = { role: 'user' | 'assistant' | 'system'; content: string };
+export type CardOverrides = {
+  mes_example?: string;
+  system_prompt?: string;
+  post_history?: string;
+  description?: string;
+};
+export type Message = {
+  id?: number;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  created_at?: string;
+};
 export type Memory = { id: number; summary: string; created_at: string; source_round: number };
 export type Connection = {
   provider: string;
@@ -24,6 +35,7 @@ export type Connection = {
   frequency_penalty: number;
   presence_penalty: number;
   repetition_penalty: number;
+  context_tokens?: number | null;
 };
 export type Model = { id: string; displayName: string };
 export type Lore = { id: string; keys: string; content: string; enabled: boolean };
@@ -111,6 +123,15 @@ export const api = {
       requestJson<{ filename: string; mime: string; data: string }>(
         `/api/cards/${encodeURIComponent(id)}/export?format=${format}`,
       ),
+    overrides: {
+      get: (id: string) =>
+        requestJson<CardOverrides>(`/api/cards/${encodeURIComponent(id)}/overrides`),
+      put: (id: string, data: CardOverrides) =>
+        requestJson<{ ok?: boolean }>(
+          `/api/cards/${encodeURIComponent(id)}/overrides`,
+          jsonBody('PUT', data),
+        ),
+    },
   },
   chats: {
     list: (card: string) =>
@@ -130,6 +151,29 @@ export const api = {
   history: {
     get: (chat: string) =>
       requestJson<Message[]>(`/api/history?chat=${encodeURIComponent(chat)}`),
+  },
+  messages: {
+    update: (chat: string, id: number, content: string) =>
+      requestJson<{ ok?: boolean }>(
+        `/api/messages/${id}`,
+        jsonBody('PATCH', { chat, content }),
+      ),
+    remove: (chat: string, id: number) =>
+      requestJson<{ ok?: boolean }>(
+        `/api/messages/${id}?chat=${encodeURIComponent(chat)}`,
+        { method: 'DELETE' },
+      ),
+  },
+  recap: {
+    get: (chat: string) =>
+      requestJson<{ summary?: string }>(`/api/recap?chat=${encodeURIComponent(chat)}`),
+    put: (chat: string, text: string) =>
+      requestJson<{ ok?: boolean; summary?: string }>('/api/recap', jsonBody('PUT', { chat, text })),
+    rebuild: (card: string, chat: string) =>
+      requestJson<{ ok?: boolean; summary?: string }>(
+        '/api/recap/rebuild',
+        jsonBody('POST', { card, chat }),
+      ),
   },
   ollama: {
     models: () => requestJson<{ models?: string[] }>('/api/ollama/tags'),
@@ -172,7 +216,12 @@ export const api = {
   memory: {
     list: (card: string) =>
       requestJson<{ memories?: Memory[]; total?: number }>(
-        `/api/memories?card=${encodeURIComponent(card)}`,
+        `/api/memories?card=${encodeURIComponent(card)}&limit=100`,
+      ),
+    remove: (card: string, id: number) =>
+      requestJson<{ ok?: boolean }>(
+        `/api/memories/${id}?card=${encodeURIComponent(card)}`,
+        { method: 'DELETE' },
       ),
   },
   state: {

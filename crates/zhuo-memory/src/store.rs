@@ -202,6 +202,10 @@ impl MemoryStore {
         MemoryRepo::clear_memories(&self.conn, card_name)
     }
 
+    pub fn delete_memory(&self, card_name: &str, id: i64) -> Result<usize> {
+        MemoryRepo::delete_memory(&self.conn, card_name, id)
+    }
+
     pub fn list_memories(&self, card_name: &str, limit: usize) -> Result<Vec<crate::types::MemoryHit>> {
         MemoryRepo::list_memories(&self.conn, card_name, limit)
     }

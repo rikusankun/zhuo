@@ -12,6 +12,7 @@ export type UseMemoryActions = {
   setStateText: (text: string) => void;
   loadMemory: () => Promise<void>;
   saveState: (text: string) => Promise<{ ok: boolean; error?: string }>;
+  removeMemory: (id: number) => Promise<boolean>;
   clearMemory: () => void;
 };
 
@@ -85,9 +86,26 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
     return () => { memoryRequest.current++; };
   }, [cardId, clearMemory, loadMemory]);
 
+  const removeMemory = useCallback(async (id: number): Promise<boolean> => {
+    if (!cardId) return false;
+    try {
+      const r = await api.memory.remove(cardId, id);
+      if (isApiError(r)) {
+        setMemError(r.error);
+        return false;
+      }
+      setMemories(prev => prev.filter(x => x.id !== id));
+      setMemoryTotal(t => Math.max(0, t - 1));
+      return true;
+    } catch (e) {
+      setMemError(String(e));
+      return false;
+    }
+  }, [cardId]);
+
   return {
     data: { memories, memoryTotal, stateText },
-    actions: { setStateText, loadMemory, saveState, clearMemory },
+    actions: { setStateText, loadMemory, saveState, removeMemory, clearMemory },
     status: {
       isLoading: loading,
       error: memError,

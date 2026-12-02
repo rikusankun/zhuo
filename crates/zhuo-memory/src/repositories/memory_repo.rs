@@ -134,6 +134,21 @@ impl MemoryRepo {
         Ok(n)
     }
 
+    /// 删除单条记忆（同时清理对应 FTS 行）。
+    pub fn delete_memory(conn: &Connection, card_name: &str, id: i64) -> Result<usize> {
+        let tx = conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "DELETE FROM memories WHERE card_name = ?1 AND id = ?2",
+            rusqlite::params![card_name, id],
+        )?;
+        tx.execute(
+            "DELETE FROM memories_fts WHERE card_name = ?1 AND mem_id = ?2",
+            rusqlite::params![card_name, id],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     pub fn list_memories(conn: &Connection, card_name: &str, limit: usize) -> Result<Vec<MemoryHit>> {
         let mut stmt = conn.prepare(
             "SELECT id, summary, keywords, source_round, created_at

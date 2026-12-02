@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Square, Send, Image as ImageIcon, X as XIcon } from 'lucide-react';
-import type { Model } from '../api/client';
+import { Square, Send, Image as ImageIcon, X as XIcon, Cpu } from 'lucide-react';
 import { usePersona } from '../hooks/useConnectionContext';
 
 export type ChatComposerProps = {
@@ -16,10 +15,12 @@ export type ChatComposerProps = {
   promptTokens: number | null;
   usage: number | null;
   loreHits: (text: string) => import('../api/client').Lore[];
-  selectedModel: string;
-  setSelectedModel: (v: string) => void;
-  availableModels: Model[];
-  connection?: { provider?: string; base_url?: string };
+  connection?: { provider?: string; base_url?: string; model?: string };
+};
+
+const shortModel = (model?: string) => {
+  if (!model) return '未配置模型';
+  return (model.split('/').pop() || model).split(':')[0];
 };
 
 export function ChatComposer({
@@ -34,10 +35,6 @@ export function ChatComposer({
   promptChars,
   promptTokens,
   usage,
-  loreHits,
-  selectedModel,
-  setSelectedModel,
-  availableModels,
   connection,
 }: ChatComposerProps) {
   const { persona } = usePersona();
@@ -84,17 +81,6 @@ export function ChatComposer({
         </div>
       )}
       <div className="composer">
-        <select
-          className="model-select"
-          value={selectedModel}
-          onChange={e => setSelectedModel(e.target.value)}
-          disabled={busy || loading || !cardId}
-        >
-          <option value="">使用默认模型</option>
-          {availableModels.map(m => (
-            <option key={m.id} value={m.id}>{m.displayName}</option>
-          ))}
-        </select>
         <textarea
           rows={1}
           value={input}
@@ -106,10 +92,10 @@ export function ChatComposer({
               if (images.length > 0) {
                 setInput(input + images.map(img => `\n![Image](${img.url})`).join(''));
               }
-              send(undefined, false, selectedModel || undefined);
+              send(undefined, false, undefined);
             }
           }}
-          placeholder={chatId ? `以 ${persona.name} 的身份发送消息…` : '新建对话并发送消息…'}
+          placeholder={chatId ? `以 ${persona.name} 的身份说话，或输入动作…` : '新建对话并发送消息…'}
         />
         {images.length > 0 && (
           <div className="image-preview">
@@ -128,34 +114,35 @@ export function ChatComposer({
             ))}
           </div>
         )}
-        <label className="image-upload" title="添加图像">
-          <ImageIcon size={18} />
-          <input type="file" accept="image/*" multiple onChange={handleImageChange} style={{ display: 'none' }} />
-        </label>
-        <button
-          className={`send ${busy ? 'stop' : ''}`}
-          onClick={() => {
-            if (busy) {
-              abort.current?.abort();
-            } else if (connection?.provider && connection?.base_url) {
-              if (images.length > 0) {
-                setInput(input + images.map(img => `\n![Image](${img.url})`).join(''));
+        <div className="composer-bar">
+          <label className="chip image-upload" title="添加图像">
+            <ImageIcon size={13} />
+            <span>图像</span>
+            <input type="file" accept="image/*" multiple onChange={handleImageChange} style={{ display: 'none' }} />
+          </label>
+          <span className="chip model-chip" title={connection?.model || '未配置模型'}>
+            <Cpu size={13} />
+            <span>{shortModel(connection?.model)}</span>
+          </span>
+          <div className="composer-grow" />
+          <span className="composer-hint-inline">Enter 发送 · Shift + Enter 换行</span>
+          <button
+            className={`send ${busy ? 'stop' : ''}`}
+            onClick={() => {
+              if (busy) {
+                abort.current?.abort();
+              } else if (connection?.provider && connection?.base_url) {
+                if (images.length > 0) {
+                  setInput(input + images.map(img => `\n![Image](${img.url})`).join(''));
+                }
+                send(undefined, false, undefined);
               }
-              send(undefined, false, selectedModel || undefined);
-            }
-          }}
-          disabled={!busy && (!hasContent || loading || !cardId || !connection?.provider || !connection?.base_url)}
-        >
-          {busy ? <Square size={17} /> : <Send size={18} />}
-        </button>
-      </div>
-      <div className="composer-hint">
-        <span>Enter 发送 · Shift + Enter 换行</span>
-        <span>
-          {loreHits(input).length
-            ? `${loreHits(input).length} 条 World Info 关键词匹配`
-            : '上下文自动管理'}
-        </span>
+            }}
+            disabled={!busy && (!hasContent || loading || !cardId || !connection?.provider || !connection?.base_url)}
+          >
+            {busy ? <Square size={17} /> : <Send size={18} />}
+          </button>
+        </div>
       </div>
     </div>
   );

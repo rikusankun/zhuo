@@ -22,10 +22,15 @@ export type UseConversationActions = {
   setInput: (v: string) => void;
   newChat: () => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
-  renameChat: () => Promise<void>;
+  renameChat: (id: string, title: string) => Promise<void>;
   selectChat: (id: string) => void;
   send: (override?: string, regenerate?: boolean, model?: string) => Promise<void>;
   regenerate: () => void;
+  editMessage: (id: number, content: string) => Promise<boolean>;
+  deleteMessage: (id: number) => Promise<boolean>;
+  cycleSwipe: (id: number) => void;
+  swipeCount: (id: number) => number;
+  exportChat: (id: string, title: string) => Promise<void>;
 };
 
 export function useConversation(
@@ -45,6 +50,24 @@ export function useConversation(
   const [usage, setUsage] = useState<number | null>(null);
   const [promptChars, setPromptChars] = useState<number | null>(null);
   const [promptTokens, setPromptTokens] = useState<number | null>(null);
+  // 被重生成替换掉的旧回复，按消息 id 存：{ "12": ["旧版1", "旧版2"] }
+  const [swipes, setSwipes] = useState<Record<string, string[]>>({});
+
+  const swipeStoreKey = chatId ? `zhuo-swipes:${chatId}` : '';
+
+  useEffect(() => {
+    if (!swipeStoreKey) { setSwipes({}); return; }
+    try {
+      const raw = localStorage.getItem(swipeStoreKey);
+      setSwipes(raw ? JSON.parse(raw) : {});
+    } catch { setSwipes({}); }
+  }, [swipeStoreKey]);
+
+  const saveSwipes = useCallback((next: Record<string, string[]>) => {
+    setSwipes(next);
+    if (!swipeStoreKey) return;
+    try { localStorage.setItem(swipeStoreKey, JSON.stringify(next)); } catch { /* 配额满就算了 */ }
+  }, [swipeStoreKey]);
   
   // Refs 用于解决闭包陷阱和引用不稳定问题
   const abort = useRef<AbortController | null>(null);
@@ -145,7 +168,11 @@ export function useConversation(
       }
       if (selection.current.cardId !== current) return;
       
-      setChats(rows => [result, ...rows]); 
+      const stamp = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      const autoTitle = `新对话 ${stamp}`;
+      const renamed = await api.chats.rename(result.id, autoTitle);
+      const row = !isApiError(renamed) && renamed.ok ? { ...result, title: autoTitle } : result;
+      setChats(rows => [row, ...rows]); 
       setChatId(result.id);
       addToast('success', '已创建新对话');
     } catch (e) { 
@@ -176,23 +203,20 @@ export function useConversation(
   }, [cardId, chats, addToast]);
 
   // 重命名对话
-  const renameChat = useCallback(async () => {
-    const chat = chats.find(row => row.id === chatId);
-    if (!chat) return;
-    
-    const title = prompt('对话名称', chat.title)?.trim();
+  const renameChat = useCallback(async (id: string, nextTitle: string) => {
+    const title = nextTitle.trim();
     if (!title) return;
     
     try {
-      const result = await api.chats.rename(chat.id, title);
+      const result = await api.chats.rename(id, title);
       if (isApiError(result)) { addToast('error', result.error); return; }
       if (!result.ok) { addToast('error', '对话不存在，请刷新'); return; }
       
-      setChats(rows => rows.map(row => row.id === chat.id ? { ...row, title } : row));
+      setChats(rows => rows.map(row => row.id === id ? { ...row, title } : row));
     } catch (e) { 
       addToast('error', String(e)); 
     }
-  }, [chats, chatId, addToast]);
+  }, [addToast]);
 
   // ✅ 语义化的会话切换：生成中禁止切换，防止脏数据
   const selectChat = useCallback((id: string) => {
@@ -289,7 +313,13 @@ export function useConversation(
       });
       
       if (streamError) throw new Error(streamError);
-      if (isCurrent()) addToast('success', '回复已保存');
+      if (isCurrent()) {
+        addToast('success', '回复已保存');
+        // 流结束后静默拉一次带 id 的历史，让编辑/删除/回溯可用
+        void api.history.get(active).then(rows => {
+          if (!isApiError(rows) && isCurrent()) setMessages(display(rows));
+        }).catch(() => {});
+      }
       
     } catch (e) {
       if (isCurrent()) {
@@ -309,13 +339,98 @@ export function useConversation(
     }
   }, [cardId, chatId, input, loading, messages, addToast, display]);
 
-  // 重新生成最后一条回复
+  // 重新生成最后一条回复（先把旧回复存进回溯池）
   const regenerate = useCallback(() => {
     const user = messages.at(-2);
-    if (user?.role === 'user' && messages.at(-1)?.role === 'assistant') {
+    const last = messages.at(-1);
+    if (user?.role === 'user' && last?.role === 'assistant') {
+      if (last.id && last.content.trim()) {
+        const key = String(last.id);
+        const list = swipes[key] || [];
+        saveSwipes({ ...swipes, [key]: [...list, last.content].slice(-8) });
+      }
       void send(user.content, true);
     }
-  }, [messages, send]);
+  }, [messages, send, swipes, saveSwipes]);
+
+  // 编辑单条消息
+  const editMessage = useCallback(async (id: number, content: string): Promise<boolean> => {
+    const next = content.trim();
+    if (!next || !chatId) return false;
+    try {
+      const r = await api.messages.update(chatId, id, next);
+      if (isApiError(r) || !r.ok) {
+        addToast('error', isApiError(r) ? r.error : '保存失败');
+        return false;
+      }
+      setMessages(rows => rows.map(m => m.id === id ? { ...m, content: next } : m));
+      addToast('success', '已修改这条消息');
+      return true;
+    } catch (e) {
+      addToast('error', String(e));
+      return false;
+    }
+  }, [chatId, addToast]);
+
+  // 删除单条消息
+  const deleteMessage = useCallback(async (id: number): Promise<boolean> => {
+    if (!chatId) return false;
+    try {
+      const r = await api.messages.remove(chatId, id);
+      if (isApiError(r) || !r.ok) {
+        addToast('error', isApiError(r) ? r.error : '删除失败');
+        return false;
+      }
+      setMessages(rows => rows.filter(m => m.id !== id));
+      addToast('success', '已删除这条消息');
+      return true;
+    } catch (e) {
+      addToast('error', String(e));
+      return false;
+    }
+  }, [chatId, addToast]);
+
+  // 切回被替换掉的旧回复（回溯一条）
+  const cycleSwipe = useCallback((id: number) => {
+    if (!chatId) return;
+    const key = String(id);
+    const list = swipes[key] || [];
+    if (!list.length) return;
+    const current = messages.find(m => m.id === id)?.content ?? '';
+    const pick = list[list.length - 1];
+    saveSwipes({ ...swipes, [key]: [...list.slice(0, -1), current].slice(-8) });
+    setMessages(rows => rows.map(m => m.id === id ? { ...m, content: pick } : m));
+    void api.messages.update(chatId, id, pick).catch(() => {});
+  }, [chatId, messages, swipes, saveSwipes]);
+
+  const swipeCount = useCallback(
+    (id: number) => (swipes[String(id)] || []).length,
+    [swipes],
+  );
+
+  // 导出单条会话为 SillyTavern 风格的 jsonl
+  const exportChat = useCallback(async (id: string, title: string) => {
+    try {
+      const rows = await api.history.get(id);
+      if (isApiError(rows)) { addToast('error', rows.error); return; }
+      if (!rows.length) { addToast('info', '这段对话还没有消息'); return; }
+      const body = rows
+        .map(m => JSON.stringify({ role: m.role, content: m.content, created_at: m.created_at }))
+        .join('\n');
+      const blob = new Blob([body], { type: 'application/x-ndjson;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(title || '对话').replace(/[\\/:*?"<>|]/g, '_')}.jsonl`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      addToast('success', `已导出 ${rows.length} 条消息`);
+    } catch (e) {
+      addToast('error', String(e));
+    }
+  }, [addToast]);
 
   return {
     data: { 
@@ -323,7 +438,8 @@ export function useConversation(
       usage, promptChars, promptTokens, abort 
     },
     actions: { 
-      setInput, newChat, deleteChat, renameChat, selectChat, send, regenerate 
+      setInput, newChat, deleteChat, renameChat, selectChat, send, regenerate,
+      editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat,
     },
     status: {
       isLoading: busy || loading,

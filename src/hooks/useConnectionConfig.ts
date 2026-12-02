@@ -16,6 +16,7 @@ const defaults: Connection = {
   frequency_penalty: 0.0,
   presence_penalty: 0.0,
   repetition_penalty: 0.0,
+  context_tokens: 4096,
 };
 
 export type UseConnectionConfigData = {
@@ -101,7 +102,21 @@ export function useConnectionConfig(): HookReturn<UseConnectionConfigData, UseCo
   }, [saveConnection]);
 
   useEffect(() => {
+    let cancelled = false;
+    // 启动时从后端拉取已保存的连接配置，避免用空默认值覆盖数据库
+    api.connection
+      .get()
+      .then(res => {
+        if (cancelled || isApiError(res)) return;
+        if (res.connection) {
+          connectionRef.current = res.connection;
+          setConnection(res.connection);
+          setSaved(true);
+        }
+      })
+      .catch(() => {});
     return () => {
+      cancelled = true;
       if (gpuSaveTimer.current !== null) {
         window.clearTimeout(gpuSaveTimer.current);
       }

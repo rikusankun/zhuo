@@ -2,7 +2,7 @@
 
 use zhuo_card::Card;
 
-pub const MAX_SYSTEM_CHARS: usize = 500;
+pub const MAX_SYSTEM_CHARS: usize = 900;
 
 const WRITING_RULES: &str = "[写作规则]\n只描写你自己（角色）的语言、动作、心理与环境。\n严禁代替用户说话、行动或做决定；写到该由用户反应的地方就停下，把选择权交回用户。\n输出中不要使用 {{user}}、{{char}} 等占位符，直接写名字。";
 
@@ -30,7 +30,7 @@ pub fn minimal_system_prompt(card: &Card, persona: Option<(&str, &str)>) -> Stri
     if !core.is_empty() {
         parts.push(format!(
             "核心设定：{}",
-            core.chars().take(120).collect::<String>()
+            core.chars().take(520).collect::<String>()
         ));
     }
 
@@ -42,7 +42,7 @@ pub fn minimal_system_prompt(card: &Card, persona: Option<(&str, &str)>) -> Stri
     if !traits.is_empty() {
         parts.push(format!(
             "外貌与性格：{}",
-            traits.chars().take(180).collect::<String>()
+            traits.chars().take(420).collect::<String>()
         ));
     }
 
@@ -55,7 +55,7 @@ pub fn minimal_system_prompt(card: &Card, persona: Option<(&str, &str)>) -> Stri
             };
             parts.push(format!(
                 "用户画像：{}",
-                persona_text.chars().take(120).collect::<String>()
+                persona_text.chars().take(300).collect::<String>()
             ));
         }
     }

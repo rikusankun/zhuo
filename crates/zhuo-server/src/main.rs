@@ -138,6 +138,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/cards/import", post(routes::import_card))
         .route("/api/cards/:id", axum::routing::delete(routes::delete_card))
         .route("/api/cards/:id/export", get(routes::export_card))
+        .route(
+            "/api/cards/:id/overrides",
+            get(routes::get_overrides).put(routes::put_overrides),
+        )
         .route("/api/ollama/tags", get(routes::ollama_tags))
         .route("/api/connection/models", post(routes::connection_models))
         .route("/api/compatibility", get(routes::compatibility))
@@ -164,10 +168,24 @@ async fn main() -> anyhow::Result<()> {
             "/api/history",
             get(routes::history).delete(routes::clear_history),
         )
+        .route(
+            "/api/recap",
+            get(routes::history::get_recap).put(routes::history::put_recap),
+        )
+        .route("/api/recap/rebuild", post(routes::history::rebuild_recap))
+        .route(
+            "/api/messages/:id",
+            axum::routing::patch(routes::history::update_message)
+                .delete(routes::history::delete_message),
+        )
         .route("/api/reset", post(routes::reset))
         .route(
             "/api/memories",
             post(routes::memory::add_memory).get(routes::memory::search_memories),
+        )
+        .route(
+            "/api/memories/:id",
+            axum::routing::delete(routes::memory::delete_memory),
         )
         .route("/api/summarize", post(routes::memory::summarize))
         .route("/api/state", get(routes::get_state).put(routes::set_state))

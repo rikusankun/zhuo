@@ -30,6 +30,9 @@ pub struct ConnectionSettings {
     pub presence_penalty: f32,
     #[serde(default = "default_repetition_penalty")]
     pub repetition_penalty: f32,
+    /// 模型上下文窗口（token），用于换算提示词预算；空 = 4096。
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
 }
 
 fn default_provider() -> String {
@@ -86,6 +89,7 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
         frequency_penalty: 0.0,
         presence_penalty: 0.0,
         repetition_penalty: 0.0,
+        context_tokens: None,
     };
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     let raw_saved = mem.get_setting("connection").ok().flatten();
@@ -109,6 +113,7 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
         cfg.frequency_penalty = saved.frequency_penalty;
         cfg.presence_penalty = saved.presence_penalty;
         cfg.repetition_penalty = saved.repetition_penalty;
+        cfg.context_tokens = saved.context_tokens;
     }
     if !cfg.provider.is_empty() && cfg.provider == "ollama" {
         cfg.base_url = ollama_root(&cfg.base_url);
