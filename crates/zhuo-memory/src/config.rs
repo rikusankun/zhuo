@@ -1,7 +1,16 @@
 //! 记忆系统常量：数据库路径、建表 SQL、迁移语句、停用词表。
 
-/// 默认数据库路径：蓝图约定的 zhuo.db（可用 ZHUO_DB 覆盖）
+/// 旧版单库文件名（迁移源，可用 ZHUO_DB 覆盖）
 pub const DEFAULT_DB: &str = "zhuo.db";
+
+/// 数据根目录：全局数据 + 每会话独立库（可用 ZHUO_DATA_DIR 覆盖）
+pub const DEFAULT_DATA_DIR: &str = "data";
+
+/// 全局库文件名（settings / chats 索引 / 长期记忆 / 世界书 / 角色状态）
+pub const GLOBAL_DB: &str = "zhuo-global.db";
+
+/// 每个会话目录下的库文件名
+pub const CHAT_DB: &str = "chat.db";
 
 /// 建表 SQL：Message、Memory、Lore、角色状态和会话表及其 FTS5 虚拟表。
 pub const SCHEMA_SQL: &str = r#"
@@ -22,6 +31,7 @@ CREATE TABLE IF NOT EXISTS memories (
     keywords     TEXT    NOT NULL DEFAULT '',
     source_round INTEGER NOT NULL DEFAULT 0,
     source_message_id INTEGER,
+    source_chat_id TEXT NOT NULL DEFAULT '',
     created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_memories_card ON memories(card_name, id);
@@ -81,6 +91,58 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
+/// 单会话库 schema：一条剧情一个文件，删除/损坏互不影响。
+/// 只放原始对话与衍生记忆，不重复存全局数据。
+pub const CHAT_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_name  TEXT    NOT NULL,
+    role       TEXT    NOT NULL CHECK (role IN ('user','assistant','system')),
+    content    TEXT    NOT NULL,
+    processed  INTEGER NOT NULL DEFAULT 0,
+    chat_id    TEXT    NOT NULL DEFAULT '',
+    source_fact_id INTEGER,
+    is_deleted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_id ON messages(id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_processed ON messages(processed, id);
+
+CREATE TABLE IF NOT EXISTS chat_meta (
+    id                   INTEGER PRIMARY KEY CHECK (id = 1),
+    chat_id              TEXT NOT NULL,
+    character_id         TEXT NOT NULL,
+    chat_title           TEXT NOT NULL,
+    scene                TEXT NOT NULL DEFAULT '',
+    relationship         TEXT NOT NULL DEFAULT '',
+    summary              TEXT NOT NULL DEFAULT '',
+    preset_prompt_override TEXT,
+    gen_params_override  TEXT,
+    created_at           TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at           TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS extracted_facts (
+    fact_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_message_id INTEGER,
+    category          TEXT NOT NULL,
+    content           TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'candidate'
+                      CHECK (status IN ('candidate','accepted','ignored')),
+    created_at        TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_facts_status ON extracted_facts(status, fact_id);
+
+CREATE TABLE IF NOT EXISTS memory_summaries (
+    summary_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    range_start INTEGER NOT NULL DEFAULT 0,
+    range_end   INTEGER NOT NULL DEFAULT 0,
+    content     TEXT    NOT NULL,
+    replaced_by INTEGER,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+"#;
+
 /// 旧库迁移：给已存在的 messages 表补 processed 列（幂等）。
 pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN processed INTEGER NOT NULL DEFAULT 0",
@@ -93,13 +155,16 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE lore_entries ADD COLUMN order_val INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE lore_entries ADD COLUMN scan_depth INTEGER",
     "ALTER TABLE lore_entries ADD COLUMN secondary_triggers TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN source_chat_id TEXT NOT NULL DEFAULT ''",
 ];
 
 pub const INDEX_MIGRATIONS: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_unprocessed ON messages(card_name, processed, id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_card_source_message
-    ON memories(card_name, source_message_id);
+DROP INDEX IF EXISTS idx_memories_card_source_message;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_card_chat_source
+    ON memories(card_name, source_chat_id, source_message_id)
+    WHERE source_message_id IS NOT NULL;
 "#;
 
 /// 中文/无意义虚词停用表：分词后过滤，避免 FTS5 查询被噪音 token 稀释。

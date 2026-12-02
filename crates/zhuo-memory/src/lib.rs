@@ -1,14 +1,24 @@
 //! 低配轨记忆系统：SQLite + FTS5 + jieba-rs，零显存占用。
 
+pub mod chat_store;
 pub mod config;
+pub mod hub;
 pub mod jieba;
+pub mod layout;
 pub mod lore_engine;
+pub mod migrate;
 pub mod repositories;
 pub mod store;
 pub mod types;
 
-pub use config::{DEFAULT_DB, INDEX_MIGRATIONS, MIGRATIONS, SCHEMA_SQL, STOPWORDS};
+pub use chat_store::{ChatMeta, ChatStore, ExtractedFact};
+pub use config::{
+    CHAT_DB, CHAT_SCHEMA_SQL, DEFAULT_DATA_DIR, DEFAULT_DB, GLOBAL_DB, INDEX_MIGRATIONS,
+    MIGRATIONS, SCHEMA_SQL, STOPWORDS,
+};
+pub use hub::{StoreHub, UnprocessedRow};
 pub use jieba::{fts5_query, seg};
+pub use layout::{chat_dir_name, Layout};
 pub use lore_engine::activated_entries_internal;
 pub use repositories::{
     chat_repo::ChatRepo, lore_repo::LoreRepo, memory_repo::MemoryRepo,

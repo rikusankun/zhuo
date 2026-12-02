@@ -173,6 +173,23 @@ impl MemoryStore {
         MemoryRepo::commit_memory_batch(&self.conn, card_name, summary, upto_message_id)
     }
 
+    /// 会话维度提取入库：幂等键含 chat_id，跨会话消息 id 不会互相顶掉。
+    pub fn commit_memory_batch_in(
+        &self,
+        card_name: &str,
+        chat_id: &str,
+        summary: &str,
+        upto_message_id: i64,
+    ) -> Result<bool> {
+        MemoryRepo::commit_memory_batch_in(
+            &self.conn,
+            card_name,
+            chat_id,
+            summary,
+            upto_message_id,
+        )
+    }
+
     pub fn search(&self, card_name: &str, query: &str, limit: usize) -> Result<Vec<crate::types::MemoryHit>> {
         MemoryRepo::search(&self.conn, card_name, query, limit)
     }
@@ -290,6 +307,38 @@ impl MemoryStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// 重新生成回复后，让该消息之后派生的长期记忆失效（FTS 索引同步清掉）。
+    /// `chat_id` 为空表示旧版单库（消息与记忆同库）。
+    pub fn invalidate_memories_from(
+        &self,
+        card_name: &str,
+        chat_id: &str,
+        message_id: i64,
+    ) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM memories_fts WHERE mem_id IN (
+                SELECT id FROM memories
+                WHERE card_name = ?1 AND source_chat_id = ?2 AND source_message_id >= ?3)",
+            rusqlite::params![card_name, chat_id, message_id],
+        )?;
+        let n = tx.execute(
+            "DELETE FROM memories
+             WHERE card_name = ?1 AND source_chat_id = ?2 AND source_message_id >= ?3",
+            rusqlite::params![card_name, chat_id, message_id],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// 会话时间戳（全局索引里维护，用于会话列表排序）。
+    pub fn touch_chat(&self, chat_id: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE chats SET updated_at = datetime('now','localtime') WHERE id = ?1",
+            [chat_id],
+        )?)
     }
 
     pub fn delete_card_data(&self, card_name: &str, legacy_name: Option<&str>) -> Result<()> {
@@ -898,7 +947,7 @@ mod tests {
         for index in [
             "idx_messages_chat_id",
             "idx_messages_unprocessed",
-            "idx_memories_card_source_message",
+            "idx_memories_card_chat_source",
         ] {
             let count: i64 = store
                 .conn

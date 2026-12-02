@@ -37,7 +37,6 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         char_name,
         user_name,
     ) = {
-        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         let card = match st.find_card(&req.card) {
             Ok(c) => c,
             Err(e) => return sse_error(format!("{e:#}")),
@@ -47,26 +46,37 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         } else {
             req.chat_id.clone()
         };
-        let active_chat = match mem.get_chat(&chat_id) {
-            Ok(Some(c)) if c.card == card.id => c,
-            Ok(Some(_)) => return sse_error("会话不属于当前角色".into()),
-            Ok(None) if req.chat_id.is_empty() => {
-                match mem.create_chat(&chat_id, &card.id, "默认对话") {
-                    Ok(c) => c,
-                    Err(e) => return sse_error(format!("create chat: {e:#}")),
+        // 会话索引在全局库，原始消息在会话库——两段锁分开取，避免交叉持锁
+        let active_chat = {
+            let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+            match mem.get_chat(&chat_id) {
+                Ok(Some(c)) if c.card == card.id => c,
+                Ok(Some(_)) => return sse_error("会话不属于当前角色".into()),
+                Ok(None) if req.chat_id.is_empty() => {
+                    match mem.create_chat(&chat_id, &card.id, "默认对话") {
+                        Ok(c) => c,
+                        Err(e) => return sse_error(format!("create chat: {e:#}")),
+                    }
                 }
+                Ok(None) => return sse_error("会话不存在，请刷新后重试".into()),
+                Err(e) => return sse_error(format!("read chat: {e:#}")),
             }
-            Ok(None) => return sse_error("会话不存在，请刷新后重试".into()),
-            Err(e) => return sse_error(format!("read chat: {e:#}")),
         };
-        let expected_last_id = match mem.last_chat_message_id(&chat_id) {
+        if let Err(e) = st
+            .hub
+            .with_chat(&chat_id, |c| c.ensure_meta(&chat_id, &card.id, &active_chat.title))
+        {
+            return sse_error(format!("init chat db: {e:#}"));
+        }
+        let expected_last_id = match st.hub.with_chat(&chat_id, |c| c.last_message_id()) {
             Ok(id) => id,
             Err(e) => return sse_error(format!("read last message: {e:#}")),
         };
-        let mut history = match mem.chat_history(&chat_id, 200) {
+        let mut history = match st.hub.with_chat(&chat_id, |c| c.history(200)) {
             Ok(h) => h,
             Err(e) => return sse_error(format!("read history: {e:#}")),
         };
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         if req.regenerate {
             let len = history.len();
             if len < 2
@@ -311,8 +321,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 for token in ["{{char}}", "{{Char}}", "{{CHAR}}"] {
                     processed = processed.replace(token, &char_name);
                 }
-                let mem = st2.memory.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = mem.commit_chat_turn(
+                if let Err(e) = st2.hub.commit_chat_turn(
                     &active_chat,
                     &card_key,
                     &input,
@@ -324,7 +333,6 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                     let _ = tx.send("[DONE]".into());
                     return;
                 }
-                drop(mem);
                 let _ =
                     tx.send(json!({"processed": processed, "raw_content": content}).to_string());
                 if let Some(u) = usage {
@@ -334,8 +342,9 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 if !connection_settings(&st2).summary_model.trim().is_empty() {
                     let st3 = st2.clone();
                     let cn = card_key.clone();
+                    let chat_for_summary = active_chat.clone();
                     tokio::spawn(async move {
-                        let r = memory_service::summarize_card(&st3, &cn).await;
+                        let r = memory_service::summarize_card(&st3, &cn, &chat_for_summary).await;
                         match r {
                             Ok(memory_service::SummaryOutcome::Completed(s)) => {
                                 eprintln!("[summarize] {cn}: 自动提取 -> {s}")
@@ -400,8 +409,8 @@ pub async fn create_chat(
     } else {
         req.title.trim()
     };
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match mem.create_chat(&id, &card.id, title) {
+    let created = st.hub.create_chat(&id, &card.id, title);
+    match created {
         Ok(chat) => {
             if !card.first_mes.trim().is_empty() {
                 let mut first = card.first_mes.clone();
@@ -411,7 +420,7 @@ pub async fn create_chat(
                 for token in ["{{char}}", "{{Char}}", "{{CHAR}}"] {
                     first = first.replace(token, &card.name);
                 }
-                let _ = mem.add_chat_message(&id, &card.id, "assistant", &first);
+                let _ = st.hub.add_chat_message(&id, &card.id, "assistant", &first);
             }
             Json(json!(chat))
         }
@@ -427,8 +436,7 @@ pub async fn rename_chat(
     if req.title.trim().is_empty() {
         return Json(json!({"error":"标题不能为空"}));
     }
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match mem.rename_chat(&id, req.title.trim()) {
+    match st.hub.rename_chat(&id, req.title.trim()) {
         Ok(n) => Json(json!({"ok": n > 0})),
         Err(e) => Json(json!({"error":format!("{e:#}")})),
     }
@@ -438,8 +446,7 @@ pub async fn delete_chat(
     State(st): State<ServerState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match mem.delete_chat(&id) {
+    match st.hub.delete_chat(&id) {
         Ok(n) => Json(json!({"ok": n > 0})),
         Err(e) => Json(json!({"error":format!("{e:#}")})),
     }

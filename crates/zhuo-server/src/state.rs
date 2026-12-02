@@ -2,10 +2,10 @@
 
 use anyhow::Result;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use zhuo_card::Card;
-use zhuo_memory::MemoryStore;
+use zhuo_memory::{Layout, MemoryStore, StoreHub};
 
 #[derive(Clone)]
 pub struct ServerState {
@@ -15,7 +15,11 @@ pub struct ServerState {
     pub cards_dir: Arc<PathBuf>,
     pub world: Arc<String>,
     pub include_usage: bool,
-    /// SQLite 记忆库（Connection 非 Sync，用 Mutex 短临界区保护）
+    /// 数据根目录（全局库 + 每会话 chat.db）
+    pub layout: Arc<Layout>,
+    /// 存储入口：全局库 + 会话库连接池
+    pub hub: Arc<StoreHub>,
+    /// 全局库句柄（设置、世界书、长期记忆、角色状态）
     pub memory: Arc<Mutex<MemoryStore>>,
     /// 后台提取用的 1B 小模型（ZHUO_SUMMARY_MODEL；为空 = 自动提取关闭）
     pub summary_model: Arc<String>,
@@ -46,6 +50,41 @@ fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.into())
 }
 
+/// 角色卡目录：显式环境变量 > data/global/characters > 兼容旧的 examples/
+fn resolve_cards_dir(layout: &Layout) -> PathBuf {
+    if let Ok(dir) = std::env::var("ZHUO_CARDS_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let preferred = layout.characters_dir();
+    if dir_has_cards(&preferred) {
+        return preferred;
+    }
+    let legacy = PathBuf::from("examples");
+    if dir_has_cards(&legacy) {
+        eprintln!(
+            "[cards] {} 暂未放卡，继续读取 examples/（把角色卡移入该目录即可切到新布局）",
+            preferred.display()
+        );
+        return legacy;
+    }
+    preferred
+}
+
+fn dir_has_cards(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let p = e.path();
+        matches!(
+            p.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+            Some("json" | "png")
+        ) && p.file_stem().and_then(|s| s.to_str()) != Some("world")
+    })
+}
+
 /// 解析 GPU 层数；未设置 / 非法值一律回落默认值。
 fn parse_num_gpu(raw: Option<String>, default: i64) -> i64 {
     raw.and_then(|s| s.trim().parse::<i64>().ok())
@@ -64,7 +103,11 @@ fn env_flag(key: &str, default: bool) -> bool {
 
 impl ServerState {
     pub fn from_env() -> Result<Self> {
-        let cards_dir = PathBuf::from(env_or("ZHUO_CARDS_DIR", "examples"));
+        let layout = Layout::from_env_or_default();
+        let legacy_db = PathBuf::from(env_or("ZHUO_DB", zhuo_memory::DEFAULT_DB));
+        let hub = Arc::new(StoreHub::open(layout.clone(), &legacy_db)?);
+        let cards_dir = resolve_cards_dir(&layout);
+
         let world_path = PathBuf::from(env_or("ZHUO_WORLD", "examples/world.json"));
         let world = std::fs::read_to_string(&world_path)
             .map(|raw| {
@@ -74,9 +117,7 @@ impl ServerState {
             })
             .unwrap_or_default();
 
-        let db_path = env_or("ZHUO_DB", zhuo_memory::DEFAULT_DB);
-        let memory = MemoryStore::open(&db_path)?;
-        memory.init_schema()?;
+        let memory = hub.global_store();
 
         Ok(Self {
             base_url: Arc::new(env_or("ZHUO_API_BASE", zhuo_llm::DEFAULT_BASE)),
@@ -85,7 +126,9 @@ impl ServerState {
             cards_dir: Arc::new(cards_dir),
             world: Arc::new(world),
             include_usage: std::env::var("ZHUO_NO_USAGE").is_err(),
-            memory: Arc::new(Mutex::new(memory)),
+            layout: Arc::new(layout),
+            hub,
+            memory,
             summary_model: Arc::new(std::env::var("ZHUO_SUMMARY_MODEL").unwrap_or_default()),
             summary_rounds: std::env::var("ZHUO_SUMMARY_ROUNDS")
                 .ok()
@@ -247,6 +290,13 @@ mod tests {
                 r#"{"model":"selected-main","summary_model":"selected-summary","num_gpu":27}"#,
             )
             .unwrap();
+        let hub = StoreHub::in_memory().unwrap();
+        hub.global()
+            .set_setting(
+                "connection",
+                r#"{"model":"selected-main","summary_model":"selected-summary","num_gpu":27}"#,
+            )
+            .unwrap();
         let state = ServerState {
             base_url: Arc::new("http://127.0.0.1:11434/v1".into()),
             api_key: Arc::new("ollama".into()),
@@ -254,6 +304,8 @@ mod tests {
             cards_dir: Arc::new(PathBuf::from("examples")),
             world: Arc::new(String::new()),
             include_usage: true,
+            layout: Arc::new(Layout::new("data")),
+            hub: Arc::new(hub),
             memory: Arc::new(Mutex::new(memory)),
             summary_model: Arc::new("environment-summary".into()),
             summary_rounds: 4,

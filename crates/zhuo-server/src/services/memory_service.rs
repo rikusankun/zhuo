@@ -36,11 +36,12 @@ pub fn query_memories(
     card: &str,
     query: &str,
     limit: usize,
+    unprocessed: usize,
 ) -> Result<MemoryQuery> {
     if query.is_empty() {
         return Ok(MemoryQuery::Recent {
             total: store.count_memories(card)?,
-            unprocessed: store.count_unprocessed(card)?,
+            unprocessed,
             memories: store.list_memories(card, limit)?,
         });
     }
@@ -51,13 +52,18 @@ pub fn query_memories(
 pub fn commit_extracted_memory(
     store: &MemoryStore,
     card: &str,
+    chat_id: &str,
     summary: &str,
     upto_message_id: i64,
 ) -> Result<bool> {
-    store.commit_memory_batch(card, summary, upto_message_id)
+    store.commit_memory_batch_in(card, chat_id, summary, upto_message_id)
 }
 
-pub async fn summarize_card(st: &ServerState, card: &str) -> Result<SummaryOutcome> {
+pub async fn summarize_card(
+    st: &ServerState,
+    card: &str,
+    chat_id: &str,
+) -> Result<SummaryOutcome> {
     if !st.summary_enabled() {
         return Ok(SummaryOutcome::Disabled);
     }
@@ -67,7 +73,7 @@ pub async fn summarize_card(st: &ServerState, card: &str) -> Result<SummaryOutco
         return Ok(SummaryOutcome::Busy);
     };
 
-    let result = crate::services::summarize::run_extraction(st, &key).await;
+    let result = crate::services::summarize::run_extraction(st, &key, chat_id).await;
     result.map(|summary| match summary {
         Some(summary) => SummaryOutcome::Completed(summary),
         None => SummaryOutcome::Skipped,

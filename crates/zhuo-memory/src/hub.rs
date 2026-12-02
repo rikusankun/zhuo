@@ -1,0 +1,323 @@
+//! StoreHub：全局库 + 每会话库的统一入口。
+//!
+//! - 全局库（settings / chats 索引 / 长期记忆 / 世界书 / 角色状态）只有一个连接；
+//! - 会话库按需打开并缓存，每条剧情一个 chat.db，互不干扰；
+//! - 所有方法都是同步的，服务端在短临界区内调用，不跨 await 持锁。
+
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use zhuo_llm::Msg;
+
+use crate::chat_store::ChatStore;
+use crate::layout::Layout;
+use crate::migrate;
+use crate::store::MemoryStore;
+use crate::types::ChatRecord;
+
+pub struct StoreHub {
+    layout: Layout,
+    global: Arc<Mutex<MemoryStore>>,
+    chats: Mutex<HashMap<String, Arc<Mutex<ChatStore>>>>,
+}
+
+impl StoreHub {
+    /// 打开数据根目录：建目录 → 旧库迁移（若需要）→ 打开全局库。
+    pub fn open(layout: Layout, legacy_db: &Path) -> Result<Self> {
+        layout.ensure_dirs()?;
+        let outcome = migrate::migrate_if_needed(&layout, legacy_db)?;
+        if let Some(report) = outcome.report() {
+            eprintln!("[migrate] {report}");
+        }
+        let global = MemoryStore::open(layout.global_db())
+            .with_context(|| format!("open global db: {}", layout.global_db().display()))?;
+        Ok(Self {
+            layout,
+            global: Arc::new(Mutex::new(global)),
+            chats: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// 测试/内存模式：不碰磁盘布局。
+    pub fn in_memory() -> Result<Self> {
+        Ok(Self {
+            layout: Layout::new(std::env::temp_dir().join("zhuo-test-data")),
+            global: Arc::new(Mutex::new(MemoryStore::open_in_memory()?)),
+            chats: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn global_store(&self) -> Arc<Mutex<MemoryStore>> {
+        self.global.clone()
+    }
+
+    pub fn global(&self) -> MutexGuard<'_, MemoryStore> {
+        self.global.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cached(&self, chat_id: &str) -> Option<Arc<Mutex<ChatStore>>> {
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(chat_id)
+            .cloned()
+    }
+
+    /// 取会话库句柄（不存在则按布局打开/新建对应 chat.db）。
+    pub fn chat(&self, chat_id: &str) -> Result<Arc<Mutex<ChatStore>>> {
+        if let Some(handle) = self.cached(chat_id) {
+            return Ok(handle);
+        }
+        let store = ChatStore::open(self.layout.chat_db(chat_id))?;
+        let handle = Arc::new(Mutex::new(store));
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(chat_id.to_string(), handle.clone());
+        Ok(handle)
+    }
+
+    pub fn with_chat<T>(&self, chat_id: &str, f: impl FnOnce(&ChatStore) -> Result<T>) -> Result<T> {
+        let handle = self.chat(chat_id)?;
+        let store = handle.lock().unwrap_or_else(|e| e.into_inner());
+        f(&store)
+    }
+
+    pub fn close_chat(&self, chat_id: &str) {
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(chat_id);
+    }
+
+    // ---------- 会话索引（全局库） ----------
+
+    pub fn list_chats(&self, card: Option<&str>) -> Result<Vec<ChatRecord>> {
+        self.global().list_chats(card)
+    }
+
+    pub fn get_chat(&self, chat_id: &str) -> Result<Option<ChatRecord>> {
+        self.global().get_chat(chat_id)
+    }
+
+    /// 新建会话：先建会话库 chat_meta，再写全局索引（锁顺序统一为 会话 → 全局）。
+    pub fn create_chat(&self, id: &str, card: &str, title: &str) -> Result<ChatRecord> {
+        self.with_chat(id, |chat| chat.ensure_meta(id, card, title).map(|_| ()))
+            .context("初始化会话库失败")?;
+        let record = self.global().create_chat(id, card, title)?;
+        Ok(record)
+    }
+
+    pub fn rename_chat(&self, id: &str, title: &str) -> Result<usize> {
+        let n = self.global().rename_chat(id, title)?;
+        let _ = self.with_chat(id, |chat| chat.set_title(title));
+        Ok(n)
+    }
+
+    /// 删除会话：全局索引 + 会话库目录一起清掉。
+    pub fn delete_chat(&self, id: &str) -> Result<usize> {
+        self.close_chat(id);
+        let n = self.global().delete_chat(id)?;
+        let dir = self.layout().chat_dir(id);
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("remove chat dir: {}", dir.display()))?;
+        }
+        Ok(n)
+    }
+
+    /// 角色被删：连同该角色所有会话库目录。
+    pub fn delete_card_chats(&self, card: &str, legacy_name: &str) -> Result<usize> {
+        let chats = self.global().list_chats(None)?;
+        let mut removed = 0;
+        for chat in chats.iter().filter(|c| c.card == card || c.card == legacy_name) {
+            self.close_chat(&chat.id);
+            let dir = self.layout().chat_dir(&chat.id);
+            if dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
+    // ---------- 对话写入 ----------
+
+    /// 一轮对话落库：先写会话库（含 last id 校验），再更新全局索引时间与记忆失效。
+    pub fn commit_chat_turn(
+        &self,
+        chat_id: &str,
+        card: &str,
+        user: &str,
+        assistant: &str,
+        expected_last_id: i64,
+        regenerate: bool,
+    ) -> Result<()> {
+        self.with_chat(chat_id, |chat| {
+            chat.commit_turn(card, user, assistant, expected_last_id, regenerate)
+        })?;
+
+        let global = self.global();
+        if regenerate {
+            // 被重写的那条回复可能已产出记忆：同步失效，避免污染后续提示词
+            global.invalidate_memories_from(card, chat_id, expected_last_id)?;
+        }
+        global.touch_chat(chat_id)?;
+        Ok(())
+    }
+
+    // ---------- 提取游标（跨会话聚合到角色） ----------
+
+    /// 该角色名下所有会话中未处理的消息条数。
+    pub fn card_unprocessed_count(&self, card: &str) -> Result<usize> {
+        let mut total = 0;
+        for chat in self.card_chats(card)? {
+            total += self.with_chat(&chat.id, |c| c.count_unprocessed())?;
+        }
+        Ok(total)
+    }
+
+    /// 按时间顺序取未处理消息，附带来源会话 id。
+    pub fn card_unprocessed_rows(
+        &self,
+        card: &str,
+        limit: usize,
+    ) -> Result<Vec<UnprocessedRow>> {
+        let mut out = Vec::new();
+        for chat in self.card_chats(card)? {
+            if out.len() >= limit {
+                break;
+            }
+            let rows = self.with_chat(&chat.id, |c| c.unprocessed(limit - out.len()))?;
+            out.extend(rows.into_iter().map(|(id, msg)| UnprocessedRow {
+                chat_id: chat.id.clone(),
+                message_id: id,
+                msg,
+            }));
+        }
+        out.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then(a.message_id.cmp(&b.message_id)));
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    pub fn mark_processed(&self, chat_id: &str, upto_id: i64) -> Result<usize> {
+        self.with_chat(chat_id, |c| c.mark_processed(upto_id))
+    }
+
+    /// 清空某条会话的原始对话（保留会话库文件与衍生记忆）。
+    pub fn clear_chat_messages(&self, chat_id: &str) -> Result<usize> {
+        self.with_chat(chat_id, |c| c.clear())
+    }
+
+    /// 清空某角色名下所有会话的原始对话。
+    pub fn clear_card_messages(&self, card: &str) -> Result<usize> {
+        let mut total = 0;
+        for chat in self.card_chats(card)? {
+            total += self.with_chat(&chat.id, |c| c.clear())?;
+        }
+        Ok(total)
+    }
+
+    fn card_chats(&self, card: &str) -> Result<Vec<ChatRecord>> {
+        self.list_chats(Some(card))
+    }
+
+    /// 会把原文直接落到会话库（供首条消息等场景）。
+    pub fn add_chat_message(
+        &self,
+        chat_id: &str,
+        card: &str,
+        role: &str,
+        content: &str,
+    ) -> Result<()> {
+        self.with_chat(chat_id, |chat| {
+            if let Some(meta) = chat.meta()? {
+                anyhow::ensure!(meta.character_id == card, "chat belongs to a different card");
+            }
+            chat.add_message(card, role, content).map(|_| ())
+        })?;
+        self.global().touch_chat(chat_id)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnprocessedRow {
+    pub chat_id: String,
+    pub message_id: i64,
+    pub msg: Msg,
+}
+
+/// 会话库内的消息（供上层做快照对比）。
+pub fn chat_snapshot(rows: &[UnprocessedRow]) -> Vec<(String, Vec<(i64, Msg)>)> {
+    let mut grouped: HashMap<String, Vec<(i64, Msg)>> = HashMap::new();
+    for row in rows {
+        grouped
+            .entry(row.chat_id.clone())
+            .or_default()
+            .push((row.message_id, row.msg.clone()));
+    }
+    grouped.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_layout(tag: &str) -> Layout {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_hub_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        Layout::new(p)
+    }
+
+    #[test]
+    fn chats_live_in_separate_files() {
+        let layout = temp_layout("split");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+        hub.create_chat("chat-b", "card", "乙").unwrap();
+        hub.add_chat_message("chat-a", "card", "user", "只属于甲的台词")
+            .unwrap();
+        hub.add_chat_message("chat-b", "card", "user", "只属于乙的台词")
+            .unwrap();
+
+        assert!(layout.chat_db("chat-a").is_file());
+        assert!(layout.chat_db("chat-b").is_file());
+
+        let a = hub.with_chat("chat-a", |c| c.history(10)).unwrap();
+        let b = hub.with_chat("chat-b", |c| c.history(10)).unwrap();
+        assert_eq!(a[0].content, "只属于甲的台词");
+        assert_eq!(b[0].content, "只属于乙的台词");
+
+        // 删一条不影响另一条
+        hub.delete_chat("chat-a").unwrap();
+        assert!(!layout.chat_dir("chat-a").is_dir());
+        assert!(layout.chat_dir("chat-b").is_dir());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn unprocessed_rows_span_all_chats_of_a_card() {
+        let layout = temp_layout("span");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+        hub.create_chat("chat-b", "card", "乙").unwrap();
+        hub.create_chat("chat-other", "card-2", "别人").unwrap();
+        hub.add_chat_message("chat-a", "card", "user", "一").unwrap();
+        hub.add_chat_message("chat-b", "card", "user", "二").unwrap();
+        hub.add_chat_message("chat-other", "card-2", "user", "别人家的").unwrap();
+
+        assert_eq!(hub.card_unprocessed_count("card").unwrap(), 2);
+        let rows = hub.card_unprocessed_rows("card", 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.chat_id != "chat-other"));
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+}

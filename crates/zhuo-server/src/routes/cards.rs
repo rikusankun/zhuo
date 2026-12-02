@@ -146,6 +146,11 @@ pub async fn delete_card(
             }
         }
 
+        // 先清该角色的会话库目录，再清全局数据；任一失败都回滚角色卡文件
+        st.hub
+            .delete_card_chats(&card.id, legacy_name.unwrap_or(&card.id))
+            .map_err(|error| anyhow::anyhow!("删除会话库失败：{error:#}"))?;
+
         let delete_result = st
             .memory
             .lock()

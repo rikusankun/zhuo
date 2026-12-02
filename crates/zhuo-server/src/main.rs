@@ -96,7 +96,14 @@ async fn main() -> anyhow::Result<()> {
         println!("  模型       : 尚未配置推理服务，请在设置面板中连接");
     }
     println!("  角色卡目录 : {:?}", st.cards_dir);
-    println!("  记忆库     : SQLite FTS5 + jieba（ZHUO_DB，默认 zhuo.db）");
+    println!(
+        "  数据目录   : {}（global 全局库 + chats/<会话>/chat.db）",
+        st.layout.root().display()
+    );
+    println!(
+        "  全局库     : {}（设置 / 会话索引 / 长期记忆 / 世界书）",
+        st.layout.global_db().display()
+    );
     if !connection.summary_model.trim().is_empty() {
         println!(
             "  提取模型   : {}（每 {} 条未处理消息自动总结一轮）",

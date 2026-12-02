@@ -8,7 +8,6 @@
 use anyhow::Result;
 use zhuo_llm::{Msg, StreamConfig};
 
-use crate::services::memory_service;
 use crate::state::ServerState;
 
 const EXTRACT_SYSTEM: &str = "你是对话记忆压缩器。你会收到一段角色扮演对话的记录，把它提炼成 1~2 句第三人称中文事实陈述，只保留持久事实（喜好、身份、关系、发生的事件），忽略寒暄与一次性问答。只输出陈述文本，不要续写对话。";
@@ -151,7 +150,7 @@ pub fn extract_summary(raw: &str) -> Option<String> {
 
 /// 执行一次提取。返回 Ok(Some(summary)) 表示成功写入；
 /// Ok(None) 表示本轮跳过（消息不足 / 模型输出不可解析）；Err 只在最底层 IO 故障时出现。
-pub async fn run_extraction(st: &ServerState, card: &str) -> Result<Option<String>> {
+pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Result<Option<String>> {
     let connection = crate::config::connection_settings(st);
     let native = crate::config::uses_native_ollama(&connection, st.ollama_native);
     let base_url = crate::config::api_base_url(&connection, native);
@@ -159,14 +158,14 @@ pub async fn run_extraction(st: &ServerState, card: &str) -> Result<Option<Strin
         return Ok(None);
     }
 
-    // 1) 快照未处理对话（短临界区，不跨 await 持锁）
+    // 1) 快照未处理对话（只读本条会话的 chat.db，短临界区，不跨 await 持锁）
     let (transcript, upto_id, snapshot) = {
-        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-        let count = mem.count_unprocessed(card)?;
+        let hub = &st.hub;
+        let count = hub.with_chat(chat_id, |c| c.count_unprocessed())?;
         if count < st.summary_rounds {
             return Ok(None); // 还不够一轮批量，等下次触发
         }
-        let rows = mem.unprocessed(card, 60)?;
+        let rows = hub.with_chat(chat_id, |c| c.unprocessed(60))?;
         let upto_id = rows.last().map(|(id, _)| *id).unwrap_or(0);
         let transcript = rows
             .iter()
@@ -213,13 +212,19 @@ pub async fn run_extraction(st: &ServerState, card: &str) -> Result<Option<Strin
         return Ok(None);
     };
 
-    // 4) 写回记忆库 + 标记已处理
+    // 4) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
     let inserted = {
-        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-        if mem.unprocessed(card, snapshot.len())? != snapshot {
+        let hub = &st.hub;
+        if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
             return Ok(None); // Deleted, cleared or regenerated while the model was running.
         }
-        memory_service::commit_extracted_memory(&mem, card, &summary, upto_id)?
+        let inserted = {
+            let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+            mem.commit_memory_batch_in(card, chat_id, &summary, upto_id)?
+        };
+        hub.mark_processed(chat_id, upto_id)?;
+        let _ = hub.with_chat(chat_id, |c| c.set_summary(&summary));
+        inserted
     };
     if !inserted {
         eprintln!("[summarize] {card}: extraction batch already committed at message {upto_id}");

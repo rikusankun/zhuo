@@ -12,9 +12,9 @@ pub async fn reset(
     Json(req): Json<ResetRequest>,
 ) -> Json<serde_json::Value> {
     let key = st.card_key(&req.card);
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    let r = mem.clear_messages(&key);
+    let r = st.hub.clear_card_messages(&key);
     let m = if req.memories {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         mem.clear_memories(&key)
     } else {
         Ok(0)
@@ -25,30 +25,42 @@ pub async fn reset(
     }
 }
 
-/// DELETE /api/history?card= —— 新建会话：只清当前对话记录，记忆与状态保留。
+/// DELETE /api/history?chat= 或 ?card= —— 只清原始对话，记忆与状态保留。
 pub async fn clear_history(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
-    let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match mem.clear_messages(&key) {
+    let result = match q.get("chat").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(chat) => st.hub.clear_chat_messages(chat),
+        None => {
+            let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
+            st.hub.clear_card_messages(&key)
+        }
+    };
+    match result {
         Ok(n) => Json(json!({"ok": true, "messages_cleared": n})),
         Err(e) => Json(json!({"error": format!("{e:#}")})),
     }
 }
 
-/// GET /api/history?card= —— 从 SQLite 读对话历史（card 传 id 或名称均可）
+/// GET /api/history?chat= 或 ?card= —— 从会话库读原始对话。
 pub async fn history(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    let result = if let Some(chat) = q.get("chat") {
-        mem.chat_history(chat, 200)
-    } else {
-        let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
-        mem.history(&key, 200)
+    let result = match q.get("chat").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(chat) => st.hub.with_chat(chat, |c| c.history(200)),
+        None => {
+            // 没给会话时，退回该角色最近的会话
+            let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
+            match st.hub.list_chats(Some(&key)) {
+                Ok(chats) => match chats.first() {
+                    Some(chat) => st.hub.with_chat(&chat.id, |c| c.history(200)),
+                    None => Ok(Vec::new()),
+                },
+                Err(e) => Err(e),
+            }
+        }
     };
     match result {
         Ok(msgs) => Json(json!(msgs

@@ -21,6 +21,9 @@ pub struct AddMemoryRequest {
 #[derive(Deserialize)]
 pub struct SummarizeRequest {
     pub card: String,
+    /// 指定会话；不传则取该角色最近的会话
+    #[serde(default)]
+    pub chat: String,
 }
 
 fn memory_payload(hits: &[MemoryHit]) -> Value {
@@ -58,8 +61,20 @@ pub async fn search_memories(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(20)
         .clamp(1, 100);
+    // 先算未处理条数（会锁全局库），再取全局库句柄，避免同一把锁重入
+    let unprocessed = match st.hub.list_chats(Some(&key)) {
+        Ok(chats) => chats
+            .iter()
+            .filter_map(|chat| {
+                st.hub
+                    .with_chat(&chat.id, |c| c.count_unprocessed())
+                    .ok()
+            })
+            .sum(),
+        Err(_) => 0,
+    };
     let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match memory_service::query_memories(&store, &key, &query, limit) {
+    match memory_service::query_memories(&store, &key, &query, limit, unprocessed) {
         Ok(MemoryQuery::Recent {
             total,
             unprocessed,
@@ -85,7 +100,19 @@ pub async fn summarize(
     State(st): State<ServerState>,
     Json(req): Json<SummarizeRequest>,
 ) -> Json<Value> {
-    match memory_service::summarize_card(&st, &req.card).await {
+    let key = st.card_key(&req.card);
+    let chat = if req.chat.trim().is_empty() {
+        match st.hub.list_chats(Some(&key)) {
+            Ok(chats) => match chats.first() {
+                Some(chat) => chat.id.clone(),
+                None => return Json(json!({"ok": false, "skipped": "该角色还没有会话"})),
+            },
+            Err(e) => return Json(json!({"error": format!("{e:#}")})),
+        }
+    } else {
+        req.chat.clone()
+    };
+    match memory_service::summarize_card(&st, &key, &chat).await {
         Ok(SummaryOutcome::Disabled) => Json(json!({"error": "未选择记忆提取模型，自动提取关闭"})),
         Ok(SummaryOutcome::Busy) => {
             Json(json!({"ok": false, "skipped": "该卡正在提取中，请稍后再试"}))

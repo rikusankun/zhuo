@@ -10,17 +10,43 @@
 
 - 前端是浏览器中的 Web 应用，后端是本机 Rust 服务，不需要云端账号。
 - 默认连接本机 Ollama；对话、角色卡、设置和记忆保存在本机。
-- SQLite 数据库默认位于项目根目录的 `zhuo.db`，不应提交到代码仓库。
+- 数据默认落在项目根目录的 `data/`：`global/` 放全局数据，`chats/<会话>/chat.db` 每条剧情一个独立 SQLite 文件。
 - 也可以在设置中连接其他 OpenAI 兼容服务；使用远程服务时，请自行确认服务商的数据处理方式。
+
+### 存储分层
+
+```
+data/
+├─ global/
+│  ├─ zhuo-global.db        # 设置、会话索引、长期记忆、世界书、角色状态
+│  ├─ characters/           # 角色卡（ST V2/V3 JSON 或 PNG）
+│  └─ lorebooks/            # 全局世界书
+└─ chats/
+   ├─ chat_1730000000000-1/
+   │  └─ chat.db            # 这条剧情的原始消息 + 会话元数据 + 衍生记忆
+   └─ chat_1730000000010-1/
+      └─ chat.db
+```
+
+- 会话之间物理隔离：删掉一个 `chat.db` 只影响那一条剧情，导出剧情直接复制这个文件。
+- `chat.db` 内有 `messages`（原始对话）、`chat_meta`（场景/关系/摘要/参数覆盖）、`extracted_facts`（1.5B 提取的候选事实，三态）、`memory_summaries`（分段摘要版本链）。
+- 原始消息永远优先落库；提取失败不影响聊天与回看。
 
 ### 双轨记忆
 
 - **对话记忆**：保存每个角色的会话和消息，切换会话后仍可继续。
 - **长期记忆**：可选后台提取模型把较早的对话整理成可检索的记忆，为后续聊天补充重要信息。
-- 后台提取以单个 SQLite 事务写入记忆、FTS 索引并推进消息游标；同一批消息重试不会重复创建记忆。
+- 后台提取按会话进行：只读当前 `chat.db` 的未处理消息，产出记忆写回全局库，幂等键是「角色 + 会话 + 消息 id」，跨会话不会互相顶掉。
 - **设定检索**：角色卡长背景、角色世界书、导入世界书和自定义 World Info 会按条目写入 SQLite `lore_entries`，并使用 jieba 分词建立 FTS5 索引；聊天历史和长期记忆也保存在 SQLite。
 - 长期记忆提取模型可在设置面板单独选择，也可以关闭。提取任务固定使用 CPU（`num_gpu: 0`），避免与主聊天模型争抢显存。
 - SQLite 使用 WAL 日志模式和 5 秒 busy timeout，减少读取历史与写入记忆同时发生时的数据库锁冲突。
+
+### 旧库迁移
+
+- 启动时若发现旧的单库 `zhuo.db`（可用 `ZHUO_DB` 指定路径），且 `data/global/zhuo-global.db` 还不存在，会自动迁移。
+- 迁移做法是整体复制 + 按 `chat_id` 切分：设置、世界书、长期记忆与 FTS 索引原样进全局库；消息按会话写进 `data/chats/<会话>/chat.db`，并保留原 message id，记忆溯源不失效。
+- 迁移完成后写 `data/.legacy-migrated` 标记，重复启动不会重复导入；旧 `zhuo.db` 文件保持原样，可随时回退。
+- 迁移前会对旧库执行 `wal_checkpoint(TRUNCATE)`，避免 WAL 里最近的对话被漏掉。
 
 ### 极致轻量
 
@@ -42,7 +68,7 @@
 - 从 SillyTavern 资产导入独立世界书、Chat Completion/API Preset 和 Regex JSON。
 - 导出角色卡 JSON；PNG 角色卡可重新写入角色数据并导出。
 - 选择 Ollama 主聊天模型和后台记忆提取模型，设置主模型的 GPU 层数。
-- 使用 SQLite 持久化会话、消息、设置和记忆，并自动迁移旧版单会话数据库。
+- 使用 SQLite 持久化：全局库 + 每会话独立 `chat.db`，并自动迁移旧版单库（见下文“旧库迁移”）。
 
 ## 新手快速启动
 
@@ -152,8 +178,9 @@ Copy-Item .env.example .env
 | `ZHUO_MAIN_NUM_GPU` | 主模型 GPU 层数初始值，默认 `15`；网页设置可覆盖 |
 | `ZHUO_OLLAMA_NATIVE` | 是否使用 Ollama 原生接口，默认 `1`；设为 `0` 使用 OpenAI 兼容接口 |
 | `ZHUO_SUMMARY_ROUNDS` | 触发一次记忆提取所需的未处理消息数量，默认 `8` |
-| `ZHUO_DB` | SQLite 数据库文件路径，默认项目根目录的 `zhuo.db` |
-| `ZHUO_CARDS_DIR` | 角色卡目录，默认 `examples` |
+| `ZHUO_DATA_DIR` | 数据根目录，默认项目根目录的 `data`；下面分 `global/` 与 `chats/` |
+| `ZHUO_DB` | 旧版单库路径，默认 `zhuo.db`；只作为迁移来源 |
+| `ZHUO_CARDS_DIR` | 角色卡目录，默认 `data/global/characters`；旧 `examples/` 里还有卡时自动沿用 |
 | `ZHUO_WORLD` | 初始世界设定 JSON 路径，默认 `examples/world.json` |
 | `ZHUO_PORT` | Rust 后端监听端口，默认 `1120` |
 | `ZHUO_NO_USAGE` | 任意非空值会关闭流式响应中的 usage 统计请求 |
@@ -165,8 +192,9 @@ Ollama 专用变量只会在启动脚本负责启动 Ollama 时传入。若 Olla
 
 ## 数据与隐私
 
-- 默认本地数据库为 `zhuo.db`；项目也会产生 SQLite 的 `zhuo.db-wal` 和 `zhuo.db-shm` 文件。这些文件属于运行数据，不要提交到 Git。
-- 角色卡文件保留在配置的角色卡目录中；默认目录为 `examples`。
+- 运行数据都在 `data/`：`data/global/zhuo-global.db` 存全局设置与记忆，`data/chats/<会话>/chat.db` 存单条剧情的消息。这些文件和 `-wal`、`-shm` 都属于运行数据，不要提交到 Git。
+- 角色卡文件保留在配置的角色卡目录中；默认目录为 `data/global/characters`，仍有卡在 `examples/` 时继续沿用旧目录。
+- 备份单条剧情只需复制对应的 `chat.db`；整库备份复制整个 `data/` 目录。
 - 删除或移动数据库前请先关闭应用，并自行备份需要保留的对话与记忆。
 - 连接远程推理服务时，发送给该服务的提示词和消息会离开本机；请按自己的隐私要求选择服务。
 - `.env` 不会由应用界面回显 API Key 明文。不要把本机 `.env` 上传到公共仓库。

@@ -1,0 +1,496 @@
+//! 单会话库：一个 chat.db 只装一条剧情的原始消息与衍生记忆。
+//!
+//! 与全局库物理隔离，导出剧情 = 直接复制这个文件。
+
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection};
+use std::path::Path;
+use zhuo_llm::Msg;
+
+use crate::config::CHAT_SCHEMA_SQL;
+
+/// 会话元数据（chat.db 里只存一行）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMeta {
+    pub chat_id: String,
+    pub character_id: String,
+    pub chat_title: String,
+    pub scene: String,
+    pub relationship: String,
+    pub summary: String,
+}
+
+/// 1.5B 提取出的候选事实。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedFact {
+    pub fact_id: i64,
+    pub source_message_id: Option<i64>,
+    pub category: String,
+    pub content: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+pub struct ChatStore {
+    pub(crate) conn: Connection,
+}
+
+impl ChatStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("create chat dir: {}", parent.display()))?;
+            }
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("open chat db: {}", path.display()))?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        let me = Self { conn };
+        me.init_schema()?;
+        Ok(me)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let me = Self { conn };
+        me.init_schema()?;
+        Ok(me)
+    }
+
+    pub fn init_schema(&self) -> Result<()> {
+        self.conn
+            .execute_batch(CHAT_SCHEMA_SQL)
+            .context("init chat schema (需 FTS5 支持)")?;
+        Ok(())
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    // ---------- chat_meta ----------
+
+    pub fn meta(&self) -> Result<Option<ChatMeta>> {
+        let row = self.conn.query_row(
+            "SELECT chat_id, character_id, chat_title, scene, relationship, summary
+             FROM chat_meta WHERE id = 1",
+            [],
+            |r| {
+                Ok(ChatMeta {
+                    chat_id: r.get(0)?,
+                    character_id: r.get(1)?,
+                    chat_title: r.get(2)?,
+                    scene: r.get(3)?,
+                    relationship: r.get(4)?,
+                    summary: r.get(5)?,
+                })
+            },
+        );
+        match row {
+            Ok(meta) => Ok(Some(meta)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// 首次创建或修正元数据（幂等，不覆盖已有场景/关系）。
+    pub fn ensure_meta(&self, chat_id: &str, card: &str, title: &str) -> Result<ChatMeta> {
+        self.conn.execute(
+            "INSERT INTO chat_meta (id, chat_id, character_id, chat_title)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                 chat_id = excluded.chat_id,
+                 character_id = excluded.character_id",
+            params![chat_id, card, title],
+        )?;
+        self.meta()?.context("chat_meta missing after insert")
+    }
+
+    pub fn update_meta(&self, scene: Option<&str>, relationship: Option<&str>) -> Result<()> {
+        if let Some(scene) = scene {
+            self.conn.execute(
+                "UPDATE chat_meta SET scene = ?1, updated_at = datetime('now','localtime') WHERE id = 1",
+                [scene],
+            )?;
+        }
+        if let Some(relationship) = relationship {
+            self.conn.execute(
+                "UPDATE chat_meta SET relationship = ?1, updated_at = datetime('now','localtime') WHERE id = 1",
+                [relationship],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn set_title(&self, title: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chat_meta SET chat_title = ?1, updated_at = datetime('now','localtime') WHERE id = 1",
+            [title],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_summary(&self, summary: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chat_meta SET summary = ?1, updated_at = datetime('now','localtime') WHERE id = 1",
+            [summary],
+        )?;
+        Ok(())
+    }
+
+    pub fn touch(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chat_meta SET updated_at = datetime('now','localtime') WHERE id = 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    // ---------- messages ----------
+
+    pub fn add_message(&self, card: &str, role: &str, content: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO messages (card_name, chat_id, role, content)
+             VALUES (?1, COALESCE((SELECT chat_id FROM chat_meta WHERE id = 1), ''), ?2, ?3)",
+            params![card, role, content],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn history(&self, limit: usize) -> Result<Vec<Msg>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT role, content FROM (
+                 SELECT role, content, id FROM messages
+                 WHERE is_deleted = 0 ORDER BY id DESC LIMIT ?1
+             ) ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok(Msg::new(r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn last_message_id(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE is_deleted = 0",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn clear(&self) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM messages", [])?)
+    }
+
+    /// 软删除：剧情回溯用，不物理丢数据。
+    pub fn soft_delete(&self, id: i64) -> Result<usize> {
+        Ok(self.conn.execute("UPDATE messages SET is_deleted = 1 WHERE id = ?1", [id])?)
+    }
+
+    /// 一轮对话落库。regenerate 时替换最后一轮回复。
+    pub fn commit_turn(
+        &self,
+        card: &str,
+        user: &str,
+        assistant: &str,
+        expected_last_id: i64,
+        regenerate: bool,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let meta = tx
+            .query_row("SELECT character_id FROM chat_meta WHERE id = 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .context("chat metadata missing")?;
+        ensure!(meta == card, "chat belongs to a different card");
+        let last: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE is_deleted = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            last == expected_last_id,
+            "conversation changed during generation; please reload"
+        );
+        if regenerate {
+            let mut stmt = tx.prepare(
+                "SELECT role, content FROM (
+                     SELECT role, content, id FROM messages
+                     WHERE is_deleted = 0 ORDER BY id DESC LIMIT 2
+                 ) ORDER BY id ASC",
+            )?;
+            let tail: Vec<Msg> = stmt
+                .query_map([], |r| {
+                    Ok(Msg::new(r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            ensure!(
+                tail.len() == 2
+                    && tail[0].role == "user"
+                    && tail[0].content == user
+                    && tail[1].role == "assistant",
+                "only the latest completed turn can be regenerated"
+            );
+            // 用户消息保留，重写助手回复
+            tx.execute("DELETE FROM messages WHERE id = ?1", [expected_last_id])?;
+        } else {
+            tx.execute(
+                "INSERT INTO messages (card_name, chat_id, role, content)
+                 VALUES (?1, COALESCE((SELECT chat_id FROM chat_meta WHERE id = 1), ''), 'user', ?2)",
+                params![card, user],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO messages (card_name, chat_id, role, content)
+             VALUES (?1, COALESCE((SELECT chat_id FROM chat_meta WHERE id = 1), ''), 'assistant', ?2)",
+            params![card, assistant],
+        )?;
+        tx.execute(
+            "UPDATE chat_meta SET updated_at = datetime('now','localtime') WHERE id = 1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---------- 未处理游标（1.5B 提取用） ----------
+
+    pub fn count_unprocessed(&self) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE processed = 0 AND is_deleted = 0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    pub fn unprocessed(&self, limit: usize) -> Result<Vec<(i64, Msg)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, role, content FROM messages
+             WHERE processed = 0 AND is_deleted = 0
+             ORDER BY id ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                Msg::new(r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn mark_processed(&self, upto_id: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET processed = 1
+             WHERE processed = 0 AND is_deleted = 0 AND id <= ?1",
+            [upto_id],
+        )?)
+    }
+
+    // ---------- extracted_facts ----------
+
+    pub fn add_fact(
+        &self,
+        source_message_id: Option<i64>,
+        category: &str,
+        content: &str,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO extracted_facts (source_message_id, category, content)
+             VALUES (?1, ?2, ?3)",
+            params![source_message_id, category, content],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_facts(&self, status: Option<&str>) -> Result<Vec<ExtractedFact>> {
+        let sql = if status.is_some() {
+            "SELECT fact_id, source_message_id, category, content, status, created_at
+             FROM extracted_facts WHERE status = ?1 ORDER BY fact_id DESC"
+        } else {
+            "SELECT fact_id, source_message_id, category, content, status, created_at
+             FROM extracted_facts ORDER BY fact_id DESC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let map = |r: &rusqlite::Row<'_>| {
+            Ok(ExtractedFact {
+                fact_id: r.get(0)?,
+                source_message_id: r.get(1)?,
+                category: r.get(2)?,
+                content: r.get(3)?,
+                status: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        };
+        let rows = match status {
+            Some(s) => stmt.query_map([s], map)?,
+            None => stmt.query_map([], map)?,
+        };
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn set_fact_status(&self, fact_id: i64, status: &str) -> Result<usize> {
+        ensure!(
+            matches!(status, "candidate" | "accepted" | "ignored"),
+            "illegal fact status: {status}"
+        );
+        Ok(self
+            .conn
+            .execute("UPDATE extracted_facts SET status = ?2 WHERE fact_id = ?1", params![fact_id, status])?)
+    }
+
+    pub fn accepted_facts(&self, limit: usize) -> Result<Vec<ExtractedFact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fact_id, source_message_id, category, content, status, created_at
+             FROM extracted_facts WHERE status = 'accepted' ORDER BY fact_id ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok(ExtractedFact {
+                fact_id: r.get(0)?,
+                source_message_id: r.get(1)?,
+                category: r.get(2)?,
+                content: r.get(3)?,
+                status: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    // ---------- memory_summaries（分段摘要版本链） ----------
+
+    pub fn add_summary(&self, range_start: i64, range_end: i64, content: &str) -> Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        // 新摘要覆盖旧区间时，旧版本标记 replaced_by
+        tx.execute(
+            "UPDATE memory_summaries SET replaced_by = 0
+             WHERE replaced_by IS NULL AND range_start <= ?2 AND range_end >= ?1",
+            params![range_start, range_end],
+        )?;
+        tx.execute(
+            "INSERT INTO memory_summaries (range_start, range_end, content)
+             VALUES (?1, ?2, ?3)",
+            params![range_start, range_end, content],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE memory_summaries SET replaced_by = ?1
+             WHERE replaced_by = 0",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn summaries(&self, limit: usize) -> Result<Vec<(i64, i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT range_start, range_end, content FROM memory_summaries
+             WHERE replaced_by IS NULL ORDER BY summary_id ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seeded() -> ChatStore {
+        let s = ChatStore::open_in_memory().unwrap();
+        s.ensure_meta("chat-1", "card-a", "初遇").unwrap();
+        s
+    }
+
+    #[test]
+    fn meta_roundtrip_and_updates() {
+        let s = seeded();
+        let meta = s.meta().unwrap().unwrap();
+        assert_eq!(meta.chat_id, "chat-1");
+        assert_eq!(meta.character_id, "card-a");
+        s.update_meta(Some("雨夜客栈"), Some("旧识")).unwrap();
+        s.set_summary("两人在客栈重逢。").unwrap();
+        let meta = s.meta().unwrap().unwrap();
+        assert_eq!(meta.scene, "雨夜客栈");
+        assert_eq!(meta.relationship, "旧识");
+        assert_eq!(meta.summary, "两人在客栈重逢。");
+    }
+
+    #[test]
+    fn turn_commit_appends_and_regenerates() {
+        let s = seeded();
+        s.commit_turn("card-a", "在吗", "在。", 0, false).unwrap();
+        let last = s.last_message_id().unwrap();
+        assert_eq!(s.history(10).unwrap().len(), 2);
+        s.commit_turn("card-a", "在吗", "换个说法。", last, true)
+            .unwrap();
+        let h = s.history(10).unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[1].content, "换个说法。");
+    }
+
+    #[test]
+    fn turn_commit_rejects_foreign_chat_and_stale_cursor() {
+        let s = seeded();
+        assert!(s.commit_turn("card-b", "q", "a", 0, false).is_err());
+        s.commit_turn("card-a", "q", "a", 0, false).unwrap();
+        assert!(s.commit_turn("card-a", "q2", "a2", 0, false).is_err());
+        assert_eq!(s.history(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unprocessed_cursor_and_soft_delete() {
+        let s = seeded();
+        s.add_message("card-a", "user", "一").unwrap();
+        s.add_message("card-a", "assistant", "二").unwrap();
+        assert_eq!(s.count_unprocessed().unwrap(), 2);
+        let rows = s.unprocessed(10).unwrap();
+        s.mark_processed(rows[1].0).unwrap();
+        assert_eq!(s.count_unprocessed().unwrap(), 0);
+
+        s.add_message("card-a", "user", "三").unwrap();
+        let id = s.last_message_id().unwrap();
+        s.soft_delete(id).unwrap();
+        assert_eq!(s.history(10).unwrap().len(), 2);
+        assert_eq!(s.count_unprocessed().unwrap(), 0);
+    }
+
+    #[test]
+    fn facts_carry_status_lifecycle() {
+        let s = seeded();
+        let a = s.add_fact(Some(1), "event", "主角在客栈打碎了一只杯子").unwrap();
+        let b = s.add_fact(Some(2), "emotion", "主角有些不安").unwrap();
+        assert_eq!(s.list_facts(None).unwrap().len(), 2);
+        s.set_fact_status(a, "accepted").unwrap();
+        s.set_fact_status(b, "ignored").unwrap();
+        assert_eq!(s.accepted_facts(10).unwrap().len(), 1);
+        assert_eq!(s.list_facts(Some("candidate")).unwrap().len(), 0);
+        assert!(s.set_fact_status(a, "bogus").is_err());
+    }
+
+    #[test]
+    fn summaries_supersede_overlapping_ranges() {
+        let s = seeded();
+        let old = s.add_summary(1, 10, "前十轮摘要").unwrap();
+        let new = s.add_summary(1, 20, "扩展到二十轮").unwrap();
+        let live = s.summaries(10).unwrap();
+        assert_eq!(live.len(), 1, "旧区间被新版本取代");
+        assert_eq!(live[0].2, "扩展到二十轮");
+        let old_state: Option<i64> = s
+            .conn
+            .query_row(
+                "SELECT replaced_by FROM memory_summaries WHERE summary_id = ?1",
+                [old],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_state, Some(new));
+    }
+}

@@ -9,6 +9,8 @@ target/
 *.db-journal
 *.db-wal
 *.db-shm
+# 本地数据根目录（全局库 + 每会话 chat.db）
+data/
 dist/
 .env
 .workbuddy-ai/
