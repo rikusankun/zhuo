@@ -10,6 +10,7 @@ pub mod migrate;
 pub mod repositories;
 pub mod store;
 pub mod types;
+pub mod vault;
 
 pub use chat_store::{ChatMeta, ChatStore, ExtractedFact};
 pub use config::{
@@ -26,3 +27,4 @@ pub use repositories::{
 };
 pub use store::MemoryStore;
 pub use types::{ChatRecord, LoreEntry, MemoryHit, PromptHit};
+pub use vault::Vault;

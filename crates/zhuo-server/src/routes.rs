@@ -9,6 +9,7 @@ pub mod chat;
 pub mod history;
 pub mod state;
 pub mod compatibility;
+pub mod vault;
 
 pub use connection::{get_connection, ollama_tags, set_connection, connection_models};
 pub use cards::{create_card, delete_card, cards, export_card, import_card, import_preset, import_regex, import_worldbook, get_overrides, put_overrides};
@@ -16,6 +17,7 @@ pub use chat::{chat, create_chat, delete_chat, list_chats, rename_chat};
 pub use history::{clear_history, history, reset};
 pub use state::{get_state, set_state};
 pub use compatibility::compatibility;
+pub use vault::{export_vault, get_vault, set_vault};
 
 use axum::response::sse::{Event, Sse};
 use axum::Json;

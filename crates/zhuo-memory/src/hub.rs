@@ -169,7 +169,96 @@ impl StoreHub {
             global.invalidate_memories_from(card, chat_id, expected_last_id)?;
         }
         global.touch_chat(chat_id)?;
+        drop(global);
+
+        // 原文层同步：失败只记日志，绝不阻断对话落库
+        if let Err(e) = self.sync_vault_turn(chat_id, card, regenerate) {
+            eprintln!("[vault] {chat_id}: 同步 Markdown 失败(已跳过): {e:#}");
+        }
         Ok(())
+    }
+
+    // ---------- Markdown 库（原文层） ----------
+
+    /// 库根目录：设置 `vault_path` 优先，否则 <数据根>/vault。
+    pub fn vault_root(&self) -> std::path::PathBuf {
+        self.global()
+            .get_setting("vault_path")
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| self.layout.root().join(crate::vault::VAULT_DIR))
+    }
+
+    pub fn vault(&self) -> crate::vault::Vault {
+        crate::vault::Vault::new(self.vault_root())
+    }
+
+    /// 角色显示名：优先记录在设置里的卡名，缺失时回落 id（保证目录名可读）。
+    pub fn card_label(&self, card: &str) -> String {
+        self.global()
+            .get_setting(&format!("card_name:{card}"))
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| card.to_string())
+    }
+
+    /// 建会话时记下卡名，Markdown 目录才能用「苏菲」而不是哈希 id。
+    pub fn remember_card_label(&self, card: &str, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Ok(());
+        }
+        self.global()
+            .set_setting(&format!("card_name:{card}"), name.trim())
+    }
+
+    /// 全量导出一条会话到 Markdown，返回 (文件路径, 消息条数)。
+    pub fn export_chat_md(&self, chat_id: &str) -> Result<(std::path::PathBuf, usize)> {
+        let (title, card, rows) = self.with_chat(chat_id, |c| {
+            let meta = c.meta()?.context("chat 元数据缺失")?;
+            let rows = c.messages_with_ids(i64::MAX as usize)?;
+            Ok((meta.chat_title, meta.character_id, rows))
+        })?;
+        let label = self.card_label(&card);
+        let vault = self.vault();
+        vault.ensure()?;
+        let path = vault.write_chat(&label, chat_id, &title, &rows)?;
+        Ok((path, rows.len()))
+    }
+
+    /// 一轮落库后同步：正常对话追加，重新生成时整文件重写（id 会变）。
+    pub fn sync_vault_turn(&self, chat_id: &str, card: &str, regenerate: bool) -> Result<()> {
+        if regenerate {
+            self.export_chat_md(chat_id)?;
+            return Ok(());
+        }
+        let (title, rows) = self.with_chat(chat_id, |c| {
+            let meta = c.meta()?.context("chat 元数据缺失")?;
+            Ok((meta.chat_title, c.messages_with_ids(2)?))
+        })?;
+        let label = self.card_label(card);
+        let vault = self.vault();
+        vault.ensure()?;
+        vault.append_rows(&label, chat_id, &title, &rows)?;
+        Ok(())
+    }
+
+    /// 全库导出：返回 (会话数, 消息数)。
+    pub fn export_all_md(&self) -> Result<(usize, usize)> {
+        let records = self.list_chats(None)?;
+        let mut chats = 0;
+        let mut messages = 0;
+        for record in &records {
+            if let Ok((_, n)) = self.export_chat_md(&record.id) {
+                chats += 1;
+                messages += n;
+            }
+        }
+        Ok((chats, messages))
     }
 
     // ---------- 提取游标（跨会话聚合到角色） ----------
@@ -243,6 +332,10 @@ impl StoreHub {
             chat.add_message(card, role, content).map(|_| ())
         })?;
         self.global().touch_chat(chat_id)?;
+        // 开场白同样落进 Markdown 库
+        if let Err(e) = self.sync_vault_turn(chat_id, card, false) {
+            eprintln!("[vault] {chat_id}: 同步开场白失败(已跳过): {e:#}");
+        }
         Ok(())
     }
 

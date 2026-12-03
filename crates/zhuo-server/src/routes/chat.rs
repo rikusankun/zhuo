@@ -493,6 +493,8 @@ pub async fn create_chat(
     let created = st.hub.create_chat(&id, &card.id, title);
     match created {
         Ok(chat) => {
+            // Markdown 目录用卡名而不是哈希 id，便于直接翻看
+            let _ = st.hub.remember_card_label(&card.id, &card.name);
             if !card.first_mes.trim().is_empty() {
                 let mut first = card.first_mes.clone();
                 for token in ["{{user}}", "{{User}}", "{{USER}}"] {

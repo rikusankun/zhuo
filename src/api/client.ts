@@ -179,6 +179,19 @@ export const api = {
     models: () => requestJson<{ models?: string[] }>('/api/ollama/tags'),
     warmup: () => requestJson<{ ok: boolean; model?: string }>('/api/warmup', jsonBody('POST', {})),
   },
+  vault: {
+    get: () =>
+      requestJson<{ path?: string; default_path?: string; exists?: boolean; files?: number; messages?: number; chats?: number }>(
+        '/api/vault',
+      ),
+    setPath: (path: string) =>
+      requestJson<{ ok?: boolean; error?: string }>('/api/vault', jsonBody('PUT', { path })),
+    exportAll: () =>
+      requestJson<{ ok?: boolean; chats?: number; messages?: number; error?: string }>(
+        '/api/vault/export',
+        jsonBody('POST', {}),
+      ),
+  },
   compatibility: {
     get: () => requestJson<{
       regex_scripts?: RegexScript[];

@@ -190,6 +190,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/summarize", post(routes::memory::summarize))
         .route("/api/state", get(routes::get_state).put(routes::set_state))
+        .route(
+            "/api/vault",
+            get(routes::get_vault).put(routes::set_vault),
+        )
+        .route("/api/vault/export", post(routes::export_vault))
         .layer(middleware::from_fn(cors))
         .with_state(st);
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { BookOpen, Check, Database, RefreshCw, Settings, SlidersHorizontal, Sparkles } from 'lucide-react';
 import type { Connection, Model } from '../../api/client';
+import { api } from '../../api/client';
 
 export type SettingsPanelProps = {
   connection: Connection;
@@ -84,6 +85,36 @@ export function SettingsPanel({
   const worldInput = React.useRef<HTMLInputElement>(null);
   const presetInput = React.useRef<HTMLInputElement>(null);
   const regexInput = React.useRef<HTMLInputElement>(null);
+  const [vault, setVault] = React.useState<{ path?: string; files?: number; messages?: number } | null>(null);
+  const [vaultNote, setVaultNote] = React.useState('');
+  const [exporting, setExporting] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    void api.vault.get().then(v => {
+      if (!alive || 'error' in v) return;
+      setVault(v);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const exportVault = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setVaultNote('导出中…');
+    try {
+      const r = await api.vault.exportAll();
+      const info = await api.vault.get().catch(() => null);
+      if (info && !('error' in info)) setVault(info);
+      if ('error' in r) setVaultNote(r.error ?? '导出失败');
+      else setVaultNote(`已写入 ${r.messages ?? 0} 条消息`);
+    } catch {
+      setVaultNote('导出失败');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="panel-scroll form-stack">
       <div className="panel-section-title">服务连接</div>
@@ -191,6 +222,23 @@ export function SettingsPanel({
         <button onClick={() => exportCard('json')}><Database size={16} />导出 V2 JSON</button>
         <button onClick={() => exportCard('png')}><Sparkles size={16} />导出 V2 PNG</button>
       </div>
+      <div className="panel-section-title">Markdown 库（原文）</div>
+      <label>
+        文件夹
+        <div className="field-row">
+          <input readOnly value={vault?.path ?? '读取中…'} title={vault?.path ?? ''} />
+        </div>
+      </label>
+      <small className="settings-help">
+        {vault ? `${vault.files ?? 0} 个文件 · ${vault.messages ?? 0} 条消息 · 每轮对话自动追加` : '读取中'}
+      </small>
+      <div className="compat-grid">
+        <button onClick={() => void exportVault()} disabled={exporting}>
+          <Database size={16} />{exporting ? '导出中…' : '导出全部对话'}
+        </button>
+      </div>
+      {vaultNote && <small className="settings-help">{vaultNote}</small>}
+      <small className="settings-help">用 Obsidian 打开这个文件夹即可直接阅读、搜索、双链；数据是纯 Markdown，随时可搬。</small>
     </div>
   );
 }
