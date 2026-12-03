@@ -1,17 +1,24 @@
+# 依赖与构建产物
 node_modules/
-.next/
+target/
 dist/
 build/
+.next/
 *.log
-target/
-.recovered/
+
+# 本地数据（全局库 + 每会话 chat.db + Markdown 库）
+data/
+
+# 环境与编辑器
+.env
+.vscode/
+.workbuddy-ai/
+
+# 数据库文件（脚本误建在根目录时兜底）
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
-# 本地数据根目录（全局库 + 每会话 chat.db）
-data/
-dist/
-.env
-.workbuddy-ai/
-.vscode/
+
+# 临时恢复目录
+.recovered/
