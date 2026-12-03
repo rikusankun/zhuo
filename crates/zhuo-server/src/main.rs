@@ -195,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/state", get(routes::get_state).put(routes::set_state))
         .route("/api/vault", get(routes::get_vault).put(routes::set_vault))
         .route("/api/vault/export", post(routes::export_vault))
+        .route("/api/vault/import", post(routes::import_vault))
         .layer(middleware::from_fn(cors))
         .with_state(st.clone());
 
@@ -209,6 +210,15 @@ async fn main() -> anyhow::Result<()> {
             let n = routes::vault::prune_orphan_books(&bg);
             if n > 0 {
                 println!("[vault] 启动清理：{n} 本已删会话的旧目录移进 _回收站");
+            }
+            // 再把 Markdown 里改过、加过的地方补回索引（只增不删）
+            match bg.hub.import_from_vault() {
+                Ok(report) if report.changed() => println!(
+                    "[vault] 启动回灌：新增 {} 条，更新 {} 条（{} 个文件）",
+                    report.inserted, report.updated, report.files
+                ),
+                Ok(_) => {}
+                Err(e) => eprintln!("[vault] 启动回灌失败(已跳过): {e:#}"),
             }
         });
     }

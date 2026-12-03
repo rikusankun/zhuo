@@ -58,6 +58,18 @@ pub struct Vault {
     root: PathBuf,
 }
 
+/// 一个正文文件：归属信息 + 解析出的消息块。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyFile {
+    pub path: PathBuf,
+    /// frontmatter 里的会话 id，用来把文件认回某条对话
+    pub chat_id: String,
+    pub title: String,
+    /// 所在的书名（目录名）
+    pub book: String,
+    pub rows: Vec<MessageRow>,
+}
+
 impl Vault {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -327,6 +339,65 @@ impl Vault {
             }
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    // ---------- 反向同步：Markdown → 索引 ----------
+
+    /// 读库里所有「正文」文件（frontmatter `type: chat`），带归属信息。
+    /// 用户在 Obsidian 里改过、加过的内容，靠这个回灌进 SQLite。
+    pub fn read_body_files(&self) -> Result<Vec<BodyFile>> {
+        let mut out = Vec::new();
+        if !self.root.is_dir() {
+            return Ok(out);
+        }
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let skip = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|n| n.starts_with('.') || n == TRASH_DIR)
+                        .unwrap_or(false);
+                    if !skip {
+                        stack.push(path);
+                    }
+                } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+                    let Ok(text) = fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let (front, body) = split_front(&text);
+                    // 只有剧情正文参与回灌；设定条目（type: lore）走世界书那条路
+                    if front_field(front, "type") != Some("chat") {
+                        continue;
+                    }
+                    let rows = parse_markdown(body);
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let book = path
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    out.push(BodyFile {
+                        path,
+                        chat_id: front_field(front, "chat").unwrap_or("").to_string(),
+                        title: front_field(front, "title").unwrap_or("").to_string(),
+                        book,
+                        rows,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
 

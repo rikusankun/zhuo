@@ -20,7 +20,7 @@ pub use compatibility::compatibility;
 pub use connection::{connection_models, get_connection, ollama_tags, set_connection};
 pub use history::{clear_history, history, reset};
 pub use state::{get_state, set_state};
-pub use vault::{export_vault, get_vault, set_vault};
+pub use vault::{export_vault, get_vault, import_vault, set_vault};
 
 use axum::response::sse::{Event, Sse};
 use axum::Json;

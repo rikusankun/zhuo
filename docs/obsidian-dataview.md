@@ -93,4 +93,6 @@ WHERE date(today) - date(max(rows.end)) > dur(30 days)
 ```
 ````
 
-注意：`messages` 和 `end` 是每轮对话结束后由 zhuo 刷新的；如果你手动在 Obsidian 里改了正文，这两个数字不会跟着变，重新导出一次即可校正。
+注意：`messages` 和 `end` 是每轮对话结束后由 zhuo 刷新的；如果你手动在 Obsidian 里改了正文，这两个数字不会跟着变，回设置面板点一次「导出全部对话」即可校正。
+
+反方向同理：在 Obsidian 里改写台词、手写补一段，点「从 Markdown 补回」，zhuo 会把改动并进聊天记录（只增不删，认不出归属的书会跳过）。

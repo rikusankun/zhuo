@@ -197,6 +197,23 @@ pub async fn set_vault(
     }
 }
 
+/// POST /api/vault/import —— 把 Markdown 里改过、加过的正文合并回索引
+pub async fn import_vault(State(st): State<ServerState>) -> Json<serde_json::Value> {
+    match st.hub.import_from_vault() {
+        Ok(report) => Json(json!({
+            "ok": true,
+            "files": report.files,
+            "inserted": report.inserted,
+            "updated": report.updated,
+            "skipped": report.skipped,
+            "unmatched": report.unmatched,
+            "failed": report.failed,
+            "vault": vault_info(&st),
+        })),
+        Err(e) => Json(json!({"error": format!("{e:#}")})),
+    }
+}
+
 /// POST /api/vault/export { chat? } —— 把已有对话写成 Markdown
 pub async fn export_vault(
     State(st): State<ServerState>,

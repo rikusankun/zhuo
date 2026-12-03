@@ -330,6 +330,63 @@ impl ChatStore {
         )?)
     }
 
+    // ---------- Markdown 回灌 ----------
+
+    /// 把 Markdown 里的消息块合并进会话库（只增不删，冲突以 Markdown 为准）。
+    ///
+    /// - 库里没有的 id：按原 id 插入，保留时间，标记为已处理（手写内容不触发抽取）；
+    /// - 内容不一致：用 Markdown 覆盖正文；
+    /// - 已被软删除的 id：跳过，不在用户不知情时"复活"。
+    ///
+    /// 返回 (新增, 更新, 跳过)。
+    pub fn merge_markdown(&self, card: &str, rows: &[MessageRow]) -> Result<(usize, usize, usize)> {
+        let chat_id: String = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(chat_id, '') FROM chat_meta WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let tx = self.conn.unchecked_transaction()?;
+        let (mut inserted, mut updated, mut skipped) = (0usize, 0usize, 0usize);
+        for row in rows {
+            if row.content.trim().is_empty() || !matches!(row.role.as_str(), "user" | "assistant") {
+                skipped += 1;
+                continue;
+            }
+            let existing: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT content, is_deleted FROM messages WHERE id = ?1",
+                    [row.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            match existing {
+                None => {
+                    tx.execute(
+                        "INSERT INTO messages (id, card_name, chat_id, role, content, processed, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 1,
+                                 CASE WHEN ?6 = '' THEN datetime('now','localtime') ELSE ?6 END)",
+                        params![row.id, card, chat_id, row.role, row.content, row.created_at],
+                    )?;
+                    inserted += 1;
+                }
+                Some((_, 1)) => skipped += 1,
+                Some((content, _)) if content != row.content => {
+                    tx.execute(
+                        "UPDATE messages SET content = ?2, processed = 1 WHERE id = ?1",
+                        params![row.id, row.content],
+                    )?;
+                    updated += 1;
+                }
+                Some(_) => {}
+            }
+        }
+        tx.commit()?;
+        Ok((inserted, updated, skipped))
+    }
+
     // ---------- extracted_facts ----------
 
     pub fn add_fact(

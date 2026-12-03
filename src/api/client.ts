@@ -191,6 +191,17 @@ export const api = {
         '/api/vault/export',
         jsonBody('POST', {}),
       ),
+    importAll: () =>
+      requestJson<{
+        ok?: boolean;
+        files?: number;
+        inserted?: number;
+        updated?: number;
+        skipped?: number;
+        unmatched?: string[];
+        failed?: string[];
+        error?: string;
+      }>('/api/vault/import', jsonBody('POST', {})),
   },
   compatibility: {
     get: () => requestJson<{

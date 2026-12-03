@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, Check, Database, RefreshCw, Settings, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { BookOpen, Check, Database, FileDown, RefreshCw, Settings, SlidersHorizontal, Sparkles } from 'lucide-react';
 import type { Connection, Model } from '../../api/client';
 import { api } from '../../api/client';
 
@@ -88,6 +88,7 @@ export function SettingsPanel({
   const [vault, setVault] = React.useState<{ path?: string; default_path?: string; files?: number; messages?: number; books?: { name: string; entries: number }[] } | null>(null);
   const [vaultNote, setVaultNote] = React.useState('');
   const [exporting, setExporting] = React.useState(false);
+  const [importing, setImporting] = React.useState(false);
   const [vaultPath, setVaultPath] = React.useState('');
   const [vaultSaving, setVaultSaving] = React.useState(false);
 
@@ -140,6 +141,29 @@ export function SettingsPanel({
       setVaultNote('导出失败');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const importVault = async () => {
+    if (importing) return;
+    setImporting(true);
+    setVaultNote('读取 Markdown 中…');
+    try {
+      const r = await api.vault.importAll();
+      const info = await api.vault.get().catch(() => null);
+      if (info && !('error' in info)) setVault(info);
+      if ('error' in r) {
+        setVaultNote(r.error ?? '回灌失败');
+      } else if (!r.inserted && !r.updated) {
+        setVaultNote('没有发现 Markdown 里的新内容');
+      } else {
+        const tail = r.unmatched?.length ? `，${r.unmatched.length} 本认不出对应对话` : '';
+        setVaultNote(`已补回 ${r.inserted ?? 0} 条、更新 ${r.updated ?? 0} 条${tail}`);
+      }
+    } catch {
+      setVaultNote('回灌失败');
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -275,8 +299,12 @@ export function SettingsPanel({
         <button onClick={() => void exportVault()} disabled={exporting}>
           <Database size={16} />{exporting ? '导出中…' : '导出全部对话'}
         </button>
+        <button onClick={() => void importVault()} disabled={importing}>
+          <FileDown size={16} />{importing ? '读取中…' : '从 Markdown 补回'}
+        </button>
       </div>
       {vaultNote && <small className="settings-help">{vaultNote}</small>}
+      <small className="settings-help">在 Obsidian 里改过、补写过的正文，点「从 Markdown 补回」会合并进索引（只增不删，认不出对应对话的书会跳过）。启动时也会自动补一次。</small>
       <small className="settings-help">每条对话是一个文件夹（一本书）：正文/ 放剧情，角色/ 道具/ 地点/ 事件/ 设定/ 放这个世界的东西，摘要/ 放折叠后的提要。删对话时书会移进 _回收站/，不会直接删掉。</small>
     </div>
   );

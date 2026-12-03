@@ -281,6 +281,51 @@ impl StoreHub {
         Ok((chats, messages))
     }
 
+    /// 反向同步：把 `vault/` 里改过、加过的正文合并回索引。
+    ///
+    /// 只做「补齐」和「覆盖」，不删库里的消息——在 Obsidian 里手滑删掉一段，
+    /// 不该把剧情从聊天里抹掉。认不回来的书（找不到对应会话）列出来，不猜。
+    pub fn import_from_vault(&self) -> Result<ImportReport> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let records = self.list_chats(None)?;
+        let mut report = ImportReport::default();
+        for file in files {
+            let target = records
+                .iter()
+                .find(|c| !file.chat_id.is_empty() && c.id == file.chat_id)
+                .or_else(|| {
+                    let book = crate::vault::Vault::book_name(&file.title);
+                    records
+                        .iter()
+                        .find(|c| crate::vault::Vault::book_name(&c.title) == book)
+                });
+            let Some(chat) = target else {
+                report.unmatched.push(if file.book.is_empty() {
+                    file.path.to_string_lossy().to_string()
+                } else {
+                    file.book.clone()
+                });
+                continue;
+            };
+            let card = chat.card.clone();
+            let result = self.with_chat(&chat.id, |c| c.merge_markdown(&card, &file.rows));
+            match result {
+                Ok((inserted, updated, skipped)) => {
+                    report.files += 1;
+                    report.inserted += inserted;
+                    report.updated += updated;
+                    report.skipped += skipped;
+                    if inserted > 0 || updated > 0 {
+                        self.global().touch_chat(&chat.id)?;
+                    }
+                }
+                Err(e) => report.failed.push(format!("{}: {e:#}", file.book)),
+            }
+        }
+        Ok(report)
+    }
+
     // ---------- 提取游标（跨会话聚合到角色） ----------
 
     /// 该角色名下所有会话中未处理的消息条数。
@@ -384,6 +429,25 @@ impl StoreHub {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// 成功回灌的文件数
+    pub files: usize,
+    pub inserted: usize,
+    pub updated: usize,
+    /// 跳过的块：手写的空块、非法角色、库里已软删除的 id
+    pub skipped: usize,
+    /// 找不到对应会话的书名（不猜，交给用户判断）
+    pub unmatched: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl ImportReport {
+    pub fn changed(&self) -> bool {
+        self.inserted > 0 || self.updated > 0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnprocessedRow {
     pub chat_id: String,
@@ -437,6 +501,45 @@ mod tests {
         hub.delete_chat("chat-a").unwrap();
         assert!(!layout.chat_dir("chat-a").is_dir());
         assert!(layout.chat_dir("chat-b").is_dir());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn vault_edits_flow_back_into_the_index() {
+        let layout = temp_layout("import");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+        hub.add_chat_message("chat-a", "card", "user", "第一句")
+            .unwrap();
+        hub.add_chat_message("chat-a", "card", "assistant", "第二句")
+            .unwrap();
+
+        let (path, _) = hub.export_chat_md("chat-a").unwrap();
+        // 在 Obsidian 里改一句、再手写补一段
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.replace("第二句", "第二句（改过）");
+        let text = format!(
+            "{text}\n<!-- id:99 role:user time:2026-12-04 10:00:00 -->\n**我**\n\n手写补的一段\n"
+        );
+        std::fs::write(&path, text).unwrap();
+
+        let report = hub.import_from_vault().unwrap();
+        assert_eq!(report.files, 1);
+        assert_eq!(report.inserted, 1, "手写的块要补进库");
+        assert_eq!(report.updated, 1, "改过的正文要覆盖回库");
+
+        let rows = hub.chat_messages("chat-a", 10).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].content, "第二句（改过）");
+        assert_eq!(rows[2].id, 99);
+        assert_eq!(rows[2].content, "手写补的一段");
+
+        // 再导一次不该重复插入，也不该把库里多出来的消息删掉
+        let again = hub.import_from_vault().unwrap();
+        assert_eq!(again.inserted, 0);
+        assert_eq!(again.updated, 0);
+        assert_eq!(hub.chat_messages("chat-a", 10).unwrap().len(), 3);
+
         let _ = std::fs::remove_dir_all(layout.root());
     }
 

@@ -17,7 +17,7 @@ pub use config::{
     CHAT_DB, CHAT_SCHEMA_SQL, DEFAULT_DATA_DIR, DEFAULT_DB, GLOBAL_DB, INDEX_MIGRATIONS,
     MIGRATIONS, SCHEMA_SQL, STOPWORDS,
 };
-pub use hub::{StoreHub, UnprocessedRow};
+pub use hub::{ImportReport, StoreHub, UnprocessedRow};
 pub use jieba::{fts5_query, seg};
 pub use layout::{chat_dir_name, Layout};
 pub use lore_engine::activated_entries_internal;
