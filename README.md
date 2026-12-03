@@ -1,8 +1,13 @@
 # 酌（Zhuo）
 
+[![CI](https://github.com/rikusankun/zhuo/actions/workflows/ci.yml/badge.svg)](https://github.com/rikusankun/zhuo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 酌是一款纯 Web、本地优先的角色叙事工作台。它把角色卡、对话、世界设定和记忆留在自己的设备上，通过 Ollama 或其他兼容接口调用语言模型。
 
 酌的目标不是做一个复杂的平台，而是让开始一段故事尽可能直接：导入角色、选择模型、开始聊天；需要时再逐步启用世界信息、Persona 和长期记忆。
+
+对话本身同时落成一份纯 Markdown——每条剧情就是一个文件夹，可以直接用 Obsidian 打开、搜索、双链。
 
 ## 核心理念
 
@@ -21,11 +26,17 @@ data/
 │  ├─ zhuo-global.db        # 设置、会话索引、长期记忆、世界书、角色状态
 │  ├─ characters/           # 角色卡（ST V2/V3 JSON 或 PNG）
 │  └─ lorebooks/            # 全局世界书
-└─ chats/
-   ├─ chat_1730000000000-1/
-   │  └─ chat.db            # 这条剧情的原始消息 + 会话元数据 + 衍生记忆
-   └─ chat_1730000000010-1/
-      └─ chat.db
+├─ chats/
+│  ├─ chat_1730000000000-1/
+│  │  └─ chat.db            # 这条剧情的原始消息 + 会话元数据 + 衍生记忆
+│  └─ chat_1730000000010-1/
+│     └─ chat.db
+└─ vault/                   # Markdown 库：一本书 = 一条对话，可直接用 Obsidian 打开
+   ├─ 苏菲18/
+   │  ├─ 正文/卷1.md
+   │  ├─ 角色/  道具/  地点/  事件/  设定/  摘要/
+   ├─ 新对话 05-18/
+   └─ _回收站/               # 删掉的对话连书一起移到这里
 ```
 
 - 会话之间物理隔离：删掉一个 `chat.db` 只影响那一条剧情，导出剧情直接复制这个文件。
@@ -40,6 +51,29 @@ data/
 - **设定检索**：角色卡长背景、角色世界书、导入世界书和自定义 World Info 会按条目写入 SQLite `lore_entries`，并使用 jieba 分词建立 FTS5 索引；聊天历史和长期记忆也保存在 SQLite。
 - 长期记忆提取模型可在设置面板单独选择，也可以关闭。提取任务固定使用 CPU（`num_gpu: 0`），避免与主聊天模型争抢显存。
 - SQLite 使用 WAL 日志模式和 5 秒 busy timeout，减少读取历史与写入记忆同时发生时的数据库锁冲突。
+- **原文层**：同一份对话还会落成 Markdown（见下文「Markdown 库」），SQLite 只做索引与检索，删掉也能从 Markdown 读到剧情文本。
+
+### Markdown 库：一本书 = 一条对话
+
+SQLite 是可重建的索引，Markdown 才是能拿走的原文。每条会话自动对应库里的一本书：
+
+```
+vault/
+└─ 苏菲18/                 # 一条对话 = 一本书 = 一个世界
+   ├─ 正文/卷1.md           # 剧情原文，每轮自动追加；单卷满 2MB 自动开卷2
+   ├─ 角色/苏菲.md          # 这个世界里的人
+   ├─ 道具/那本书.md         # 武器、道具同层，分类目录名可以自己改
+   ├─ 地点/  事件/
+   ├─ 设定/                 # 导入的世界书条目落这里
+   └─ 摘要/                 # 折叠后的提要
+```
+
+- 新建会话时自动建好这七个目录，空着也先摆好。往哪个目录放什么由你决定；程序自动写的只有 `正文/`（每轮原文）和 `设定/`（导入的世界书条目）。
+- 设定条目的 frontmatter 保留 SillyTavern 世界书的触发字段（`keys` / `secondary_keys` / `constant` / `selective` / `order` / `depth` / `enabled`），导出时能原样读回世界书 JSON。
+- 消息块用 HTML 注释标 id，Obsidian 阅读视图里不显示，程序解析时按块读取；你手改正文不会破坏结构。
+- 删对话时书不会直接消失，而是整本移进 `vault/_回收站/<书名> <时间戳>/`；被 Obsidian 占用目录时退化为逐文件搬移，搬不动的留在原处，不会为了看起来干净而删掉剧情。
+- 库目录可以在设置面板里改成任意绝对路径（比如 `D:\我的库\zhuo`），不必放在项目里。改完点一次「导出全部对话」把现有内容铺过去。
+- 用 Obsidian 打开这个文件夹即可阅读、搜索、双链；`.obsidian/` 配置也留在这里，换机器拷走即可。
 
 ### 旧库迁移
 
@@ -53,8 +87,8 @@ data/
 - 浏览器 + Rust/Axum + SQLite；不需要桌面壳、容器或独立数据库服务。
 - Ollama 与 Web、后端可通过一个命令启动。
 - 不安装或启用额外模块也能完成基本角色聊天；更复杂的上下文和记忆功能按需使用。
-- 每次请求最多检索 3 条设定和 3 条长期记忆，检索上下文总长不超过 500 字。
-- 基础 System Prompt 不超过 200 字；只保留最近 6 条原始对话；最终 Prompt 总长硬限制为 1500 字。
+- 每次请求最多检索 3 条设定和 3 条长期记忆，另加至多 3 条 `constant` 常驻设定；检索内容合计不超过 500 字。
+- 基础 System Prompt 上限 900 字；历史保留条数与 Prompt 预算按模型的上下文长度换算（见下文「提示词检索与长度验证」），不写死固定值。
 - 等待首个模型 token 最多 30 秒；超时会通过 SSE 显示明确错误，不会把首 token 限制误用成整段生成时限。
 
 ## 功能一览
@@ -65,10 +99,12 @@ data/
 - 管理 Persona，并把 Persona 与本地 World Info 作为独立 System Prompt 上下文注入，不混入用户消息。
 - 关键词触发 World Info；支持常驻条目、主/次关键词、大小写、全词匹配和扫描深度等字段。
 - 为角色保存并检索长期记忆及角色状态。
-- 从 SillyTavern 资产导入独立世界书、Chat Completion/API Preset 和 Regex JSON。
+- 每条对话自动落成一份 Markdown（一本书）：正文按卷分片，世界里分角色/道具/地点/事件/设定/摘要，可直接用 Obsidian 打开。
+- 从 SillyTavern 资产导入独立世界书、Chat Completion/API Preset 和 Regex JSON；世界书条目同时铺成可读的 Markdown 设定文件。
 - 导出角色卡 JSON；PNG 角色卡可重新写入角色数据并导出。
 - 选择 Ollama 主聊天模型和后台记忆提取模型，设置主模型的 GPU 层数。
 - 使用 SQLite 持久化：全局库 + 每会话独立 `chat.db`，并自动迁移旧版单库（见下文“旧库迁移”）。
+- Markdown 库目录可自定义到任意路径；删对话时书移进 `_回收站`，不直接抹除。
 
 ## 新手快速启动
 
@@ -144,16 +180,21 @@ npm run start
 
 ## 提示词检索与长度验证
 
-每次发消息时，后端会先把当前角色卡字段、角色卡内嵌世界书、已导入世界书和前端自定义 World Info 同步到 SQLite 的 `lore_entries` / `lore_entries_fts`。jieba 对用户最新输入分词后，与长期记忆的 FTS5 索引分别进行 BM25 检索，各取最多 3 条。两类命中内容合计最多 500 字。
+每次发消息时，后端会先把当前角色卡字段、角色卡内嵌世界书、已导入世界书和前端自定义 World Info 同步到 SQLite 的 `lore_entries` / `lore_entries_fts`。jieba 对用户最新输入分词后，与长期记忆的 FTS5 索引分别做 BM25 检索，各取最多 3 条；`constant` 常驻设定另取至多 3 条。命中内容合计不超过 500 字，超出时先压缩检索片段。
 
-发送给模型的消息只包括最多 200 字的基础 System Prompt、最多 500 字的检索内容、当前角色状态、最近 6 条历史消息和最新输入。组装器先删除最旧历史，再压缩状态、检索片段，最后必要时裁剪输入，保证最终正文总字符数不超过 1500。长度限制仅针对本次模型请求，不会裁剪已保存的历史记录。
+发送给模型的消息由「基础 System Prompt（≤900 字）+ 检索块 + 角色状态 + 最近历史 + 最新输入」组成，其中：
+
+- **Prompt 预算**＝模型上下文长度 × 62%，最低 1200 字。4096 上下文约 2539 字，8192 上下文约 5079 字。
+- **历史条数**按上下文分档：≤3072 取 10 条，≤6144 取 16 条，≤12288 取 24 条，更长取 32 条。
+- 超预算时按「先删最旧历史 → 再压缩角色状态 → 再压缩检索片段 → 最后裁剪输入」的顺序收缩。长度限制只作用于本次请求，不会裁剪已保存的历史记录。
+- 检索块固定拼在最后一条 user 消息里，system 与历史在多轮之间保持不变，Ollama 才能复用前缀 KV 缓存。
 
 验证长度上限：
 
 1. 启动 `npm run start`，打开浏览器开发者工具的 Network 面板。
 2. 在页面中发送一条消息，选中 `/api/chat` 的 EventStream 响应。
-3. 首个 SSE 数据事件包含 `prompt_chars` 和 `estimated_tokens`，页面输入框上方也会显示 `提示词 N/1500 字`。
-4. 后端终端同时打印 `[prompt] ... chars=N ...`。即使输入或设定很长，`N` 也应始终不超过 `1500`；超过限制时后端会在请求 Ollama 前返回错误。
+3. 首个 SSE 数据事件包含 `prompt_chars` 和 `estimated_tokens`，页面输入框上方同时显示 `提示词 N/<预算> 字`。
+4. 后端终端同时打印 `[prompt] ... chars=N ...`。N 应始终不超过当前预算；超过时后端会在请求 Ollama 前返回错误。
 
 首 token 30 秒超时也可在同一 EventStream 响应中验证：超时时会收到 `生成超时，请检查上下文或降低显存层数` 错误事件。该计时只覆盖首 token，收到第一个 token 后不限制后续生成时长。
 
@@ -192,9 +233,10 @@ Ollama 专用变量只会在启动脚本负责启动 Ollama 时传入。若 Olla
 
 ## 数据与隐私
 
-- 运行数据都在 `data/`：`data/global/zhuo-global.db` 存全局设置与记忆，`data/chats/<会话>/chat.db` 存单条剧情的消息。这些文件和 `-wal`、`-shm` 都属于运行数据，不要提交到 Git。
+- 运行数据都在 `data/`：`data/global/zhuo-global.db` 存全局设置与记忆，`data/chats/<会话>/chat.db` 存单条剧情的消息，`data/vault/` 存 Markdown 原文。这些文件和 `-wal`、`-shm` 都属于运行数据，不要提交到 Git。
 - 角色卡文件保留在配置的角色卡目录中；默认目录为 `data/global/characters`，仍有卡在 `examples/` 时继续沿用旧目录。
-- 备份单条剧情只需复制对应的 `chat.db`；整库备份复制整个 `data/` 目录。
+- 备份单条剧情复制对应的 `chat.db`；只想留文本就复制 `data/vault/` 整份——它是纯 Markdown，不依赖本应用也能读。整库备份复制整个 `data/`。
+- Markdown 是原文的完整副本：SQLite 索引损坏或误删时，剧情文本仍能从 `vault/` 里读到；反过来从 Markdown 恢复索引不在当前版本支持范围内。
 - 删除或移动数据库前请先关闭应用，并自行备份需要保留的对话与记忆。
 - 连接远程推理服务时，发送给该服务的提示词和消息会离开本机；请按自己的隐私要求选择服务。
 - `.env` 不会由应用界面回显 API Key 明文。不要把本机 `.env` 上传到公共仓库。
@@ -217,22 +259,25 @@ cargo test --workspace
 ```text
 src/                         React 前端
 src/api/                     前端 HTTP API 客户端
+design/                      单文件说明页（记忆架构、体验流程、UI 概念）
+docs/                        开发笔记与对比文档
 scripts/                     本地开发启动脚本
 crates/zhuo-server/          Axum HTTP 服务和 API 路由
-crates/zhuo-server/src/routes/ 按领域组织的 HTTP handlers（connection/cards/chat/history/state/compatibility）
+crates/zhuo-server/src/routes/ 按领域组织的 HTTP handlers（connection/cards/chat/history/state/compatibility/vault）
 crates/zhuo-server/src/services/ 领域 service（含记忆提取）
 crates/zhuo-server/src/system_prompt.rs 系统提示词生成
 crates/zhuo-server/src/lore_injector.rs 世界书注入、检索块与状态渲染
 crates/zhuo-server/src/history_formatter.rs RAG 消息组装与长度预算控制
 crates/zhuo-llm/              模型服务请求与流式响应
 crates/zhuo-memory/           SQLite 会话、记忆与设置存储
-crates/zhuo-memory/src/lib.rs 18 行，仅保留 mod + pub use
+crates/zhuo-memory/src/vault.rs Markdown 库：一本书 = 一条对话、正文分卷、回收站
+crates/zhuo-memory/src/lib.rs 仅保留 mod + pub use
 crates/zhuo-memory/src/config.rs 数据库常量、建表 SQL、迁移语句、停用词表
 crates/zhuo-memory/src/types.rs MemoryHit / PromptHit / LoreEntry / ChatRecord
 crates/zhuo-memory/src/jieba.rs jieba 中文分词、去噪、FTS5 MATCH 语法
 crates/zhuo-memory/src/lore_engine.rs SillyTavern 兼容世界书触发逻辑
 crates/zhuo-memory/src/repositories/ 按表拆分的仓储层（message/chat/memory/lore/state/settings）
-crates/zhuo-memory/src/store.rs 纯连接池 + 事务协调器，委派给 repositories，< 330 行（含 25 测试）
+crates/zhuo-memory/src/store.rs 纯连接池 + 事务协调器，委派给 repositories
 crates/zhuo-card/             角色卡解析与导入导出
 examples/                    示例角色卡和世界设定
 ```
@@ -282,9 +327,9 @@ interface HookReturn<TData, TActions> {
 - `src/hooks/index.ts`：所有 Hook 的统一导出入口
 - `src/components/panels/index.ts`：SettingsPanel、ContextPanel、MemoryPanel 统一导出
 
-### App.tsx 精简
+### App.tsx
 
-根组件 `App.tsx` 已压缩至 **58 行**（目标 ≤ 80 行），仅保留状态聚合、数据流编排和布局渲染；具体业务逻辑全部下沉至各 Hook，UI 呈现下沉至 `components/` 与 `components/panels/`。
+根组件 `App.tsx` 只保留状态聚合、数据流编排和布局渲染；具体业务逻辑下沉至各 Hook，UI 呈现下沉至 `components/` 与 `components/panels/`。
 
 ## UI/UX 设计
 
@@ -359,6 +404,14 @@ interface HookReturn<TData, TActions> {
 ### 自动记忆提取没有运行
 
 打开“连接与生成”设置，确认“后台记忆提取模型”已选择且本地可用。留空表示关闭自动提取；提取也会在达到未处理消息数量阈值后触发。
+
+### Markdown 库里没有内容 / 和对话对不上
+
+`vault/` 是导出层，不会倒推数据库。首次使用或切换库目录后，到设置面板点一次「导出全部对话」。平时每轮对话结束后会自动追加，失败只记日志、不影响聊天，所以偶发漏写也能靠重新导出补齐。
+
+### 删了对话，Obsidian 里还看得见
+
+Obsidian 打开库时会短暂占用文件句柄，导致整个目录改名被系统拒绝。程序会退化为逐文件搬进 `vault/_回收站/`；仍有残留时，重启后端或再导出一次会自动收尾。
 
 ## 许可证
 
