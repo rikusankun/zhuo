@@ -66,11 +66,7 @@ pub fn commit_extracted_memory(
     store.commit_memory_batch_in(card, chat_id, summary, upto_message_id)
 }
 
-pub async fn summarize_card(
-    st: &ServerState,
-    card: &str,
-    chat_id: &str,
-) -> Result<SummaryOutcome> {
+pub async fn summarize_card(st: &ServerState, card: &str, chat_id: &str) -> Result<SummaryOutcome> {
     if !st.summary_enabled() {
         return Ok(SummaryOutcome::Disabled);
     }

@@ -31,7 +31,10 @@ fn vault_info(st: &ServerState) -> serde_json::Value {
             .map(|cwd| cwd.join(&root))
             .unwrap_or_else(|_| root.clone())
     });
-    let abs_text = abs.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let abs_text = abs
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_string();
     let vault = st.hub.vault();
     let scanned = vault.scan().unwrap_or_default();
     let messages: usize = scanned.iter().map(|(_, rows)| rows.len()).sum();

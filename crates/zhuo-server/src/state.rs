@@ -79,7 +79,10 @@ fn dir_has_cards(dir: &Path) -> bool {
     entries.flatten().any(|e| {
         let p = e.path();
         matches!(
-            p.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+            p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
             Some("json" | "png")
         ) && p.file_stem().and_then(|s| s.to_str()) != Some("world")
     })

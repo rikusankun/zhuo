@@ -4,8 +4,8 @@ use base64::Engine;
 use serde_json::json;
 
 use crate::config::{connection_settings, RegexScript};
-use crate::services::lore::card_lore_entries;
 use crate::routes::{CreateCardRequest, ExportQuery, ImportCardRequest};
+use crate::services::lore::card_lore_entries;
 use crate::state::ServerState;
 
 pub async fn cards(State(st): State<ServerState>) -> Json<serde_json::Value> {
@@ -342,10 +342,16 @@ pub async fn import_preset(
     if let Some(n) = v.get("top_p").and_then(serde_json::Value::as_f64) {
         cfg.top_p = n as f32
     }
-    if let Some(n) = v.get("frequency_penalty").and_then(serde_json::Value::as_f64) {
+    if let Some(n) = v
+        .get("frequency_penalty")
+        .and_then(serde_json::Value::as_f64)
+    {
         cfg.frequency_penalty = n as f32
     }
-    if let Some(n) = v.get("presence_penalty").and_then(serde_json::Value::as_f64) {
+    if let Some(n) = v
+        .get("presence_penalty")
+        .and_then(serde_json::Value::as_f64)
+    {
         cfg.presence_penalty = n as f32
     }
     if let Some(n) = v
@@ -382,7 +388,8 @@ pub async fn import_preset(
 pub async fn import_regex(
     State(st): State<ServerState>,
     Json(req): Json<ImportCardRequest>,
-) -> Json<serde_json::Value> {    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
+) -> Json<serde_json::Value> {
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
         Ok(v) => v,
         Err(e) => return Json(json!({"error":e.to_string()})),
     };

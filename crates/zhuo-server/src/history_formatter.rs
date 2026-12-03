@@ -5,10 +5,6 @@ use zhuo_llm::{estimate_tokens, Msg};
 use crate::lore_injector::MAX_RETRIEVAL_CHARS;
 use crate::system_prompt::MAX_SYSTEM_CHARS;
 
-/// 默认提示词预算（字符）。≈ 4000 token 的中文上下文，给输出留出空间。
-pub const MAX_PROMPT_CHARS: usize = 2600;
-pub const MAX_HISTORY_MESSAGES: usize = 6;
-
 /// 带显式预算的组装：budget 由模型上下文上限换算而来。
 pub fn assemble_rag_messages_with_budget(
     system: &str,
@@ -44,19 +40,48 @@ pub fn assemble_rag_messages_with_budget(
     };
     let budget = budget.saturating_sub(reserve);
 
-    while prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input)
-        > budget
+    while prompt_chars_parts(
+        &system,
+        retrieval.as_deref(),
+        state.as_deref(),
+        &history,
+        &input,
+    ) > budget
         && !history.is_empty()
     {
         history.remove(0);
     }
-    trim_optional(&mut state, &system, retrieval.as_deref(), &history, &input, budget);
-    trim_optional(&mut retrieval, &system, state.as_deref(), &history, &input, budget);
-    if prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input) > budget
+    trim_optional(
+        &mut state,
+        &system,
+        retrieval.as_deref(),
+        &history,
+        &input,
+        budget,
+    );
+    trim_optional(
+        &mut retrieval,
+        &system,
+        state.as_deref(),
+        &history,
+        &input,
+        budget,
+    );
+    if prompt_chars_parts(
+        &system,
+        retrieval.as_deref(),
+        state.as_deref(),
+        &history,
+        &input,
+    ) > budget
     {
-        let excess =
-            prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input)
-                - budget;
+        let excess = prompt_chars_parts(
+            &system,
+            retrieval.as_deref(),
+            state.as_deref(),
+            &history,
+            &input,
+        ) - budget;
         input = truncate(&input, input.chars().count().saturating_sub(excess));
     }
 
@@ -73,8 +98,7 @@ pub fn assemble_rag_messages_with_budget(
 }
 
 /// 背景块的说明行：提醒模型这是参考资料，别复述。
-const CONTEXT_HEADER: &str =
-    "【以下是背景资料，仅供你参考，不要在回复里复述或提到这段说明】";
+const CONTEXT_HEADER: &str = "【以下是背景资料，仅供你参考，不要在回复里复述或提到这段说明】";
 
 /// 检索到的记忆/设定/前情提要，拼成一段标注清楚的背景块。
 fn context_block(retrieval: Option<&str>, state: Option<&str>) -> Option<String> {
@@ -94,24 +118,6 @@ fn context_block(retrieval: Option<&str>, state: Option<&str>) -> Option<String>
     }
     Some(format!("{CONTEXT_HEADER}\n{out}"))
 }
-pub fn assemble_rag_messages(
-    system: &str,
-    retrieval: Option<&str>,
-    state: Option<&str>,
-    history: &[Msg],
-    input: &str,
-) -> Vec<Msg> {
-    assemble_rag_messages_with_budget(
-        system,
-        retrieval,
-        state,
-        history,
-        input,
-        MAX_PROMPT_CHARS,
-        MAX_HISTORY_MESSAGES,
-    )
-}
-
 pub fn prompt_chars(messages: &[Msg]) -> usize {
     messages
         .iter()

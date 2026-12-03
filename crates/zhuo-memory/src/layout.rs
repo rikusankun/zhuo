@@ -124,10 +124,16 @@ mod tests {
     #[test]
     fn standard_ids_map_to_readable_dirs() {
         let l = Layout::new("data");
-        assert_eq!(chat_dir_name("chat-1730000000000-1"), "chat-1730000000000-1");
+        assert_eq!(
+            chat_dir_name("chat-1730000000000-1"),
+            "chat-1730000000000-1"
+        );
         assert_eq!(
             l.chat_db("chat-1"),
-            PathBuf::from("data").join("chats").join("chat-1").join("chat.db")
+            PathBuf::from("data")
+                .join("chats")
+                .join("chat-1")
+                .join("chat.db")
         );
         assert_eq!(l.global_db(), PathBuf::from("data/global/zhuo-global.db"));
     }
@@ -136,7 +142,9 @@ mod tests {
     fn unsafe_ids_are_sanitised_and_stay_unique() {
         let a = chat_dir_name("legacy-苏菲");
         let b = chat_dir_name("legacy-冬堡");
-        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         assert_ne!(a, b, "不同 id 不能撞进同一个目录");
         assert_ne!(chat_dir_name(".."), "..");
         assert_ne!(chat_dir_name(""), "");

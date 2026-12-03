@@ -1,8 +1,8 @@
 //! 连接配置与模型提供商判定：供 routes 与 services 共同使用。
 //! 服务层不应依赖路由层，故此处下沉所有与连接设置相关的纯函数。
 
-use serde::{Deserialize, Serialize};
 use crate::state::ServerState;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionSettings {
@@ -104,7 +104,8 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
         }
         cfg.summary_model = saved.summary_model;
         cfg.num_gpu = saved.num_gpu;
-        if !st.env_api_key && !saved.api_key.trim().is_empty() && saved.api_key != "••••••••" {
+        if !st.env_api_key && !saved.api_key.trim().is_empty() && saved.api_key != "••••••••"
+        {
             cfg.api_key = saved.api_key;
         }
         cfg.temperature = saved.temperature;

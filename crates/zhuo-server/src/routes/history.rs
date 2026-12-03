@@ -125,7 +125,11 @@ pub async fn get_recap(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
-    let Some(chat) = q.get("chat").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+    let Some(chat) = q
+        .get("chat")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
         return Json(json!({"error": "缺少 chat 参数"}));
     };
     match st.hub.with_chat(&chat, |c| c.meta()) {
@@ -162,7 +166,11 @@ pub async fn delete_message(
     Path(id): Path<i64>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<serde_json::Value> {
-    let Some(chat) = q.get("chat").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+    let Some(chat) = q
+        .get("chat")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
         return Json(json!({"error": "缺少 chat 参数"}));
     };
     match st.hub.delete_chat_message(&chat, id) {

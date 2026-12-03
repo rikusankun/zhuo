@@ -1,27 +1,27 @@
 use axum::extract::{Path, Query, State};
 use axum::response::sse::Sse;
 use axum::Json;
-use std::sync::Arc;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::config::{api_base_url, connection_settings, uses_native_ollama, RegexScript};
-use crate::providers::{provider_for, LlmEvent};
-use crate::services::{lore, memory_service};
-use crate::services::lore::card_lore_entries;
 use crate::prompt::{
     assemble_rag_messages_with_budget, budget_chars, budget_history, estimate_prompt_tokens,
-    minimal_system_prompt, prompt_chars, retrieval_block, render_state,
+    minimal_system_prompt, prompt_chars, render_state, retrieval_block,
 };
-use crate::routes::{
-    ChatRequest, CreateChatRequest, DEFAULT_USER_NAME, RenameChatRequest,
-    generation_error_message, prompt_payload, sse_error, unfold_rx,
-};
+use crate::providers::{provider_for, LlmEvent};
 use crate::routes::SseStream;
+use crate::routes::{
+    generation_error_message, prompt_payload, sse_error, unfold_rx, ChatRequest, CreateChatRequest,
+    RenameChatRequest, DEFAULT_USER_NAME,
+};
+use crate::services::lore::card_lore_entries;
+use crate::services::{lore, memory_service};
 use crate::state::ServerState;
-use zhuo_llm::{StreamConfig, StreamOutcome};
 use serde_json::json;
+use zhuo_llm::{StreamConfig, StreamOutcome};
 
 pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -> Sse<SseStream> {
     if req.message.trim().is_empty() {
@@ -63,10 +63,9 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 Err(e) => return sse_error(format!("read chat: {e:#}")),
             }
         };
-        if let Err(e) = st
-            .hub
-            .with_chat(&chat_id, |c| c.ensure_meta(&chat_id, &card.id, &active_chat.title))
-        {
+        if let Err(e) = st.hub.with_chat(&chat_id, |c| {
+            c.ensure_meta(&chat_id, &card.id, &active_chat.title)
+        }) {
             return sse_error(format!("init chat db: {e:#}"));
         }
         let expected_last_id = match st.hub.with_chat(&chat_id, |c| c.last_message_id()) {
@@ -214,6 +213,10 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         if let Some(last) = msgs.last_mut() {
             if last.role == "user" {
                 for img in &req.images {
+                    // 只把真正的图片塞进 prompt，别让别的附件混进来
+                    if !img.mime.is_empty() && !img.mime.starts_with("image/") {
+                        continue;
+                    }
                     last.content.push_str(&format!("\n![Image]({})", img.url));
                 }
             }
@@ -225,10 +228,15 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         prompt_payload(&prompt_hits, prompt_size, estimated_tokens, history_count).to_string(),
     );
 
-    let connection_clone = connection.clone();    let native = uses_native_ollama(&connection, st.ollama_native);
+    let connection_clone = connection.clone();
+    let native = uses_native_ollama(&connection, st.ollama_native);
     let base = api_base_url(&connection, native);
     let key = connection_clone.api_key;
-    let model = req.model.as_deref().unwrap_or(&connection_clone.model).to_string();
+    let model = req
+        .model
+        .as_deref()
+        .unwrap_or(&connection_clone.model)
+        .to_string();
     let st2 = st.clone();
     let input = if req.display_message.trim().is_empty() {
         req.message.clone()
@@ -272,7 +280,9 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 frequency_penalty: Some(connection_clone.frequency_penalty),
                 presence_penalty: Some(connection_clone.presence_penalty),
                 repetition_penalty: Some(connection_clone.repetition_penalty),
-                num_gpu: (connection_clone.provider == "ollama").then_some(connection_clone.num_gpu).flatten(),
+                num_gpu: (connection_clone.provider == "ollama")
+                    .then_some(connection_clone.num_gpu)
+                    .flatten(),
                 ollama_native: native,
                 keep_alive: Some("30m"),
                 stop: Some(&stop_strings),
@@ -306,8 +316,11 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             );
             let tx2 = tx.clone();
             let should_stop = move || client_aborted_clone.load(Ordering::Relaxed);
-            let stream_result = provider.stream_chat(url, headers, body, Box::new(move |event| {
-                match event {
+            let stream_result = provider.stream_chat(
+                url,
+                headers,
+                body,
+                Box::new(move |event| match event {
                     LlmEvent::Token(tok) => {
                         let _ = tx2.send(json!({ "token": tok }).to_string());
                     }
@@ -318,12 +331,10 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                         let _ = tx2.send(json!({ "usage": { "total_tokens": n } }).to_string());
                     }
                     _ => {}
-                }
-            }), &should_stop);
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(300),
-                stream_result,
-            ).await {
+                }),
+                &should_stop,
+            );
+            match tokio::time::timeout(std::time::Duration::from_secs(300), stream_result).await {
                 Ok(Ok(full_text)) => {
                     partial = full_text.clone();
                     Some(Ok(zhuo_llm::StreamOutcome {
@@ -401,7 +412,8 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                                         .map(|m| m.summary.trim().is_empty())
                                         .unwrap_or(true);
                                     let upto: i64 = {
-                                        let mem = st3.memory.lock().unwrap_or_else(|e| e.into_inner());
+                                        let mem =
+                                            st3.memory.lock().unwrap_or_else(|e| e.into_inner());
                                         mem.get_setting(&format!("recap_upto:{chat_for_summary}"))
                                             .ok()
                                             .flatten()
@@ -426,7 +438,9 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                                             "[recap] {cn}: 更新 -> {}",
                                             recap.chars().take(40).collect::<String>()
                                         ),
-                                        Err(e) => eprintln!("[recap] {cn}: 更新失败(已跳过): {e:#}"),
+                                        Err(e) => {
+                                            eprintln!("[recap] {cn}: 更新失败(已跳过): {e:#}")
+                                        }
                                     }
                                 }
                             }

@@ -2,9 +2,9 @@
 //!
 //! Docs: https://ai.google.dev/api/rest/v1beta/models/streamGenerateContent
 
-use async_trait::async_trait;
 use super::{ChatProvider, EventCallback, LlmEvent, ProviderType};
 use crate::config::ConnectionSettings;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
 use zhuo_llm::Msg;
@@ -20,7 +20,11 @@ impl ChatProvider for GoogleProvider {
     fn chat_url(&self, connection: &ConnectionSettings, model: &str) -> String {
         let base = connection.base_url.trim_end_matches('/');
         let api_key = &connection.api_key;
-        let model_param = if model.is_empty() { "gemini-1.5-pro" } else { model };
+        let model_param = if model.is_empty() {
+            "gemini-1.5-pro"
+        } else {
+            model
+        };
         format!(
             "{}/v1beta/models/{}:streamGenerateContent?key={}",
             base, model_param, api_key
@@ -36,7 +40,7 @@ impl ChatProvider for GoogleProvider {
     fn build_request_body(
         &self,
         messages: Vec<Msg>,
-        model: &str,
+        _model: &str,
         temperature: f32,
         max_tokens: u32,
         top_p: f32,
@@ -57,7 +61,11 @@ impl ChatProvider for GoogleProvider {
             conversation
                 .into_iter()
                 .map(|m| {
-                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    let role = if m.role == "assistant" {
+                        "model"
+                    } else {
+                        "user"
+                    };
                     serde_json::json!({
                         "role": role,
                         "parts": [{"text": m.content}],
@@ -80,7 +88,8 @@ impl ChatProvider for GoogleProvider {
 
         if let Some(stop) = _stop {
             if !stop.is_empty() {
-                generation_config["stopSequences"] = serde_json::to_value(stop).unwrap_or(Value::Null);
+                generation_config["stopSequences"] =
+                    serde_json::to_value(stop).unwrap_or(Value::Null);
             }
         }
 
@@ -99,7 +108,10 @@ impl ChatProvider for GoogleProvider {
     }
 
     fn models_url(&self, connection: &ConnectionSettings) -> String {
-        format!("{}/v1beta/models", connection.base_url.trim_end_matches('/'))
+        format!(
+            "{}/v1beta/models",
+            connection.base_url.trim_end_matches('/')
+        )
     }
 
     async fn stream_chat(
@@ -120,7 +132,11 @@ impl ChatProvider for GoogleProvider {
         for (k, v) in &headers {
             req = req.header(k, v);
         }
-        let resp = req.json(&body).send().await.map_err(|e| format!("request failed: {e}"))?;
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -149,10 +165,14 @@ impl ChatProvider for GoogleProvider {
                     if let Ok(ev) = serde_json::from_str::<Value>(payload) {
                         if let Some(candidates) = ev.get("candidates").and_then(|c| c.as_array()) {
                             for candidate in candidates {
-                                if let Some(content) = candidate.get("content").and_then(|c| c.get("parts")) {
+                                if let Some(content) =
+                                    candidate.get("content").and_then(|c| c.get("parts"))
+                                {
                                     if let Some(parts) = content.as_array() {
                                         for part in parts {
-                                            if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                                            if let Some(text) =
+                                                part.get("text").and_then(|t| t.as_str())
+                                            {
                                                 if !text.is_empty() {
                                                     partial.push_str(text);
                                                     on_event(LlmEvent::Token(text.to_string()));

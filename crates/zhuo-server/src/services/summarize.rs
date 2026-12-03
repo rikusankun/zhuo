@@ -20,7 +20,14 @@ pub const RECAP_MAX_CHARS: usize = 420;
 
 /// 模型爱加的段落标签，逐句剥掉。
 const RECAP_TAGS: [&str; 8] = [
-    "前情提要：", "前情提要:", "前情：", "前情:", "剧情提要：", "记忆：", "记忆:", "摘要：",
+    "前情提要：",
+    "前情提要:",
+    "前情：",
+    "前情:",
+    "剧情提要：",
+    "记忆：",
+    "记忆:",
+    "摘要：",
 ];
 
 fn strip_think(raw: &str) -> &str {
@@ -39,7 +46,15 @@ fn strip_think(raw: &str) -> &str {
 pub fn clean_recap(raw: &str) -> Option<String> {
     let t = strip_think(raw);
     let mut t = t.trim().to_string();
-    for pre in ["前情提要：", "前情提要:", "前情：", "前情:", "剧情提要：", "摘要：", "摘要:"] {
+    for pre in [
+        "前情提要：",
+        "前情提要:",
+        "前情：",
+        "前情:",
+        "剧情提要：",
+        "摘要：",
+        "摘要:",
+    ] {
         if let Some(rest) = t.strip_prefix(pre) {
             t = rest.trim().to_string();
             break;
@@ -57,7 +72,7 @@ pub fn clean_recap(raw: &str) -> Option<String> {
     let t = t.replace("。。", "。");
     let mut out = String::new();
     let mut seen: Vec<String> = Vec::new();
-    for chunk in t.split_inclusive(|c| matches!(c, '。' | '！' | '？' | '\n')) {
+    for chunk in t.split_inclusive(['。', '！', '？', '\n']) {
         let mut line = chunk.replace('\n', "");
         line = line
             .trim()
@@ -290,15 +305,8 @@ async fn call_model(
 /// 调摘要小模型（记忆提取用：强制 CPU，不抢主模型显存）。
 async fn call_summary_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Result<String> {
     let model = crate::config::connection_settings(st).summary_model.clone();
-    call_model(
-        st,
-        msgs,
-        &model,
-        max_tokens,
-        Some(0),
-        0.0,
-    )
-    .await}
+    call_model(st, msgs, &model, max_tokens, Some(0), 0.0).await
+}
 
 /// 调主模型做提要（质量优先，temperature 低但不为 0，避免死板复读）。
 async fn call_main_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Result<String> {
@@ -311,7 +319,13 @@ async fn call_main_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Res
 
 /// 模型在复述原对话而不是写提要 —— 这种输出不能进上下文。
 fn looks_like_transcript(text: &str) -> bool {
-    let markers = ["用户说：", "角色说：", "对话记录：", "最近对话：", "已有提要"];
+    let markers = [
+        "用户说：",
+        "角色说：",
+        "对话记录：",
+        "最近对话：",
+        "已有提要",
+    ];
     let hits: usize = markers.iter().map(|m| text.matches(m).count()).sum();
     hits >= 1
 }
@@ -493,7 +507,8 @@ mod tests {
         assert!(clean_recap("").is_none());
         assert!(clean_recap("{\"summary\":").is_none());
         assert!(clean_recap("太短").is_none());
-        let ok = clean_recap("<think>想一下</think>苏菲被带进塔里，她不肯低头，气氛僵住了。").unwrap();
+        let ok =
+            clean_recap("<think>想一下</think>苏菲被带进塔里，她不肯低头，气氛僵住了。").unwrap();
         assert!(ok.starts_with("苏菲"));
         assert!(!ok.contains("think"));
     }

@@ -7,7 +7,12 @@ use zhuo_llm::Msg;
 pub struct MessageRepo;
 
 impl MessageRepo {
-    pub fn add_message(conn: &Connection, card_name: &str, role: &str, content: &str) -> Result<()> {
+    pub fn add_message(
+        conn: &Connection,
+        card_name: &str,
+        role: &str,
+        content: &str,
+    ) -> Result<()> {
         conn.execute(
             "INSERT INTO messages (card_name, role, content) VALUES (?1, ?2, ?3)",
             rusqlite::params![card_name, role, content],
@@ -47,15 +52,18 @@ impl MessageRepo {
     }
 
     pub fn count_unprocessed(conn: &Connection, card_name: &str) -> Result<usize> {
-        Ok(conn
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE card_name = ?1 AND processed = 0",
-                [card_name],
-                |r| r.get::<_, i64>(0),
-            )? as usize)
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE card_name = ?1 AND processed = 0",
+            [card_name],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
     }
 
-    pub fn unprocessed(conn: &Connection, card_name: &str, limit: usize) -> Result<Vec<(i64, Msg)>> {
+    pub fn unprocessed(
+        conn: &Connection,
+        card_name: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, Msg)>> {
         let mut stmt = conn.prepare(
             "SELECT id, role, content FROM (
                  SELECT id, role, content FROM messages
@@ -73,12 +81,11 @@ impl MessageRepo {
     }
 
     pub fn mark_processed(conn: &Connection, card_name: &str, upto_id: i64) -> Result<usize> {
-        Ok(conn
-            .execute(
-                "UPDATE messages SET processed = 1
+        Ok(conn.execute(
+            "UPDATE messages SET processed = 1
                  WHERE card_name = ?1 AND processed = 0 AND id <= ?2",
-                rusqlite::params![card_name, upto_id],
-            )?)
+            rusqlite::params![card_name, upto_id],
+        )?)
     }
 
     pub fn last_chat_message_id(conn: &Connection, chat_id: &str) -> Result<i64> {

@@ -1,9 +1,9 @@
-use axum::extract::{State};
+use axum::extract::State;
 use axum::Json;
 use serde_json::json;
 
 use crate::config::{api_key_source, connection_settings, ConnectionSettings};
-use crate::routes::{ConnectionModelsRequest};
+use crate::routes::ConnectionModelsRequest;
 use crate::state::ServerState;
 
 pub async fn ollama_tags(State(st): State<ServerState>) -> Json<serde_json::Value> {
@@ -44,8 +44,19 @@ pub async fn set_connection(
         return Json(json!({"error":"Base URL 和模型不能为空"}));
     }
     const ALLOWED_PROVIDERS: &[&str] = &[
-        "ollama", "openai", "openai_compatible", "anthropic", "google",
-        "openrouter", "azure", "deepseek", "moonshot", "baidu", "aliyun", "tencent", "custom"
+        "ollama",
+        "openai",
+        "openai_compatible",
+        "anthropic",
+        "google",
+        "openrouter",
+        "azure",
+        "deepseek",
+        "moonshot",
+        "baidu",
+        "aliyun",
+        "tencent",
+        "custom",
     ];
     if !ALLOWED_PROVIDERS.contains(&cfg.provider.as_str()) {
         return Json(json!({"error":"不支持的服务类型"}));

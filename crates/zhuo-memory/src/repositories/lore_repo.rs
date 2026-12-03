@@ -50,10 +50,16 @@ impl LoreRepo {
         }
 
         let tx = conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM lore_entries_fts WHERE card_name = ?1", [card_name])?;
+        tx.execute(
+            "DELETE FROM lore_entries_fts WHERE card_name = ?1",
+            [card_name],
+        )?;
         tx.execute("DELETE FROM lore_entries WHERE card_name = ?1", [card_name])?;
 
-        for entry in entries.iter().filter(|entry| !entry.content.trim().is_empty()) {
+        for entry in entries
+            .iter()
+            .filter(|entry| !entry.content.trim().is_empty())
+        {
             tx.execute(
                 "INSERT INTO lore_entries (card_name, source_key, title, triggers, secondary_triggers, content, constant, enabled, selective, case_sensitive, match_whole_words, order_val, scan_depth)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -111,7 +117,11 @@ impl LoreRepo {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    pub fn trigger_lore_entries(conn: &Connection, card_name: &str, history: &[zhuo_llm::Msg]) -> Result<Vec<LoreEntry>> {
+    pub fn trigger_lore_entries(
+        conn: &Connection,
+        card_name: &str,
+        history: &[zhuo_llm::Msg],
+    ) -> Result<Vec<LoreEntry>> {
         let entries = Self::load_lore_entries(conn, card_name)?;
         let history_text: Vec<String> = history.iter().map(|m| m.content.clone()).collect();
         Ok(activated_entries_internal(&entries, &history_text))

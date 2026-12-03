@@ -65,11 +65,7 @@ pub async fn search_memories(
     let unprocessed = match st.hub.list_chats(Some(&key)) {
         Ok(chats) => chats
             .iter()
-            .filter_map(|chat| {
-                st.hub
-                    .with_chat(&chat.id, |c| c.count_unprocessed())
-                    .ok()
-            })
+            .filter_map(|chat| st.hub.with_chat(&chat.id, |c| c.count_unprocessed()).ok())
             .sum(),
         Err(_) => 0,
     };

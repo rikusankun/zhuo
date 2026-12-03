@@ -1,21 +1,28 @@
-use crate::history_formatter::{
-    assemble_rag_messages, MAX_HISTORY_MESSAGES, MAX_PROMPT_CHARS,
-};
-use crate::system_prompt::{
-    MAX_SYSTEM_CHARS, minimal_system_prompt,
-};
+use crate::history_formatter::assemble_rag_messages_with_budget;
+use crate::system_prompt::{minimal_system_prompt, MAX_SYSTEM_CHARS};
 use zhuo_card::Card;
 use zhuo_llm::Msg;
 
-fn card() -> Card {
-    Card {
-        id: "deadbeef".into(),
-        name: "苏菲".into(),
-        description: "冬堡学院的学生".into(),
-        first_mes: "要来串糖葫芦吗？".into(),
-        mes_example: "<START>".into(),
-        ..Default::default()
-    }
+/// 测试用的默认预算：≈4000 token 的中文上下文，最近 6 条历史。
+const BUDGET: usize = 2600;
+const MAX_HISTORY: usize = 6;
+
+fn assemble_rag_messages(
+    system: &str,
+    retrieval: Option<&str>,
+    state: Option<&str>,
+    history: &[Msg],
+    input: &str,
+) -> Vec<Msg> {
+    assemble_rag_messages_with_budget(
+        system,
+        retrieval,
+        state,
+        history,
+        input,
+        BUDGET,
+        MAX_HISTORY,
+    )
 }
 
 #[test]
@@ -30,10 +37,8 @@ fn final_prompt_keeps_only_recent_six_and_never_exceeds_limit() {
         &history,
         &"当前".repeat(900),
     );
-    assert!(crate::history_formatter::prompt_chars(&messages) <= MAX_PROMPT_CHARS);
-    assert!(messages[0]
-        .content
-        .starts_with(&"系统".repeat(250)));
+    assert!(crate::history_formatter::prompt_chars(&messages) <= BUDGET);
+    assert!(messages[0].content.starts_with(&"系统".repeat(250)));
     assert_eq!(
         messages
             .iter()
@@ -41,7 +46,7 @@ fn final_prompt_keeps_only_recent_six_and_never_exceeds_limit() {
             .count(),
         1
     );
-    assert!(messages.len() <= MAX_HISTORY_MESSAGES + 2);
+    assert!(messages.len() <= MAX_HISTORY + 2);
     assert!(messages
         .last()
         .is_some_and(|message| message.content.contains("当前")));
@@ -162,10 +167,10 @@ fn assemble_rag_messages_keeps_writing_rules_under_long_persona() {
         MAX_SYSTEM_CHARS
     );
     assert!(
-        crate::history_formatter::prompt_chars(&messages) <= MAX_PROMPT_CHARS,
+        crate::history_formatter::prompt_chars(&messages) <= BUDGET,
         "总 prompt 长度 {} 超过上限 {}",
         crate::history_formatter::prompt_chars(&messages),
-        MAX_PROMPT_CHARS
+        BUDGET
     );
 }
 

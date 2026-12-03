@@ -1,15 +1,15 @@
 //! MemoryStore：SQLite 连接池管理器与事务协调器。
 //! 持有 Connection，对外委派给 repositories/ 下的各表仓储。
 
-use anyhow::{Context, ensure, Result};
+use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use std::path::Path;
 use zhuo_llm::Msg;
 
 use crate::config::{INDEX_MIGRATIONS, MIGRATIONS, SCHEMA_SQL};
 use crate::repositories::{
-    chat_repo::ChatRepo, memory_repo::MemoryRepo, message_repo::MessageRepo,
-    lore_repo::LoreRepo, settings_repo::SettingsRepo, state_repo::StateRepo,
+    chat_repo::ChatRepo, lore_repo::LoreRepo, memory_repo::MemoryRepo, message_repo::MessageRepo,
+    settings_repo::SettingsRepo, state_repo::StateRepo,
 };
 use crate::types::ChatRecord;
 
@@ -26,8 +26,8 @@ impl MemoryStore {
                     .with_context(|| format!("create db dir: {}", parent.display()))?;
             }
         }
-        let conn = Connection::open(path)
-            .with_context(|| format!("open sqlite: {}", path.display()))?;
+        let conn =
+            Connection::open(path).with_context(|| format!("open sqlite: {}", path.display()))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
             .context("configure sqlite concurrency")?;
         let me = Self { conn };
@@ -181,16 +181,15 @@ impl MemoryStore {
         summary: &str,
         upto_message_id: i64,
     ) -> Result<bool> {
-        MemoryRepo::commit_memory_batch_in(
-            &self.conn,
-            card_name,
-            chat_id,
-            summary,
-            upto_message_id,
-        )
+        MemoryRepo::commit_memory_batch_in(&self.conn, card_name, chat_id, summary, upto_message_id)
     }
 
-    pub fn search(&self, card_name: &str, query: &str, limit: usize) -> Result<Vec<crate::types::MemoryHit>> {
+    pub fn search(
+        &self,
+        card_name: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::types::MemoryHit>> {
         MemoryRepo::search(&self.conn, card_name, query, limit)
     }
 
@@ -206,7 +205,11 @@ impl MemoryStore {
         MemoryRepo::delete_memory(&self.conn, card_name, id)
     }
 
-    pub fn list_memories(&self, card_name: &str, limit: usize) -> Result<Vec<crate::types::MemoryHit>> {
+    pub fn list_memories(
+        &self,
+        card_name: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::types::MemoryHit>> {
         MemoryRepo::list_memories(&self.conn, card_name, limit)
     }
 
@@ -232,19 +235,36 @@ impl MemoryStore {
 
     // ---------- Lore 表（委派给 LoreRepo） ----------
 
-    pub fn replace_lore_entries(&self, card_name: &str, entries: &[crate::types::LoreEntry]) -> Result<()> {
+    pub fn replace_lore_entries(
+        &self,
+        card_name: &str,
+        entries: &[crate::types::LoreEntry],
+    ) -> Result<()> {
         LoreRepo::replace_lore_entries(&self.conn, card_name, entries)
     }
 
-    pub fn trigger_lore_entries(&self, card_name: &str, history: &[Msg]) -> Result<Vec<crate::types::LoreEntry>> {
+    pub fn trigger_lore_entries(
+        &self,
+        card_name: &str,
+        history: &[Msg],
+    ) -> Result<Vec<crate::types::LoreEntry>> {
         LoreRepo::trigger_lore_entries(&self.conn, card_name, history)
     }
 
-    pub fn search_prompt_context(&self, card_name: &str, query: &str) -> Result<Vec<crate::types::PromptHit>> {
+    pub fn search_prompt_context(
+        &self,
+        card_name: &str,
+        query: &str,
+    ) -> Result<Vec<crate::types::PromptHit>> {
         LoreRepo::search_prompt_context(&self.conn, card_name, query)
     }
 
-    pub fn memory_block(&self, card_name: &str, query: &str, max_chars: usize) -> Result<Option<String>> {
+    pub fn memory_block(
+        &self,
+        card_name: &str,
+        query: &str,
+        max_chars: usize,
+    ) -> Result<Option<String>> {
         LoreRepo::memory_block(&self.conn, card_name, query, max_chars)
     }
 
@@ -526,7 +546,8 @@ mod tests {
                 5,
             )
             .unwrap();
-        store.add_memory("苏菲", "冬堡学院图书馆的顶层藏着禁书区。", "学院,图书馆", 7)
+        store
+            .add_memory("苏菲", "冬堡学院图书馆的顶层藏着禁书区。", "学院,图书馆", 7)
             .unwrap();
     }
 

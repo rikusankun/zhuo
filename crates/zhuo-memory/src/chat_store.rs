@@ -52,8 +52,8 @@ impl ChatStore {
                     .with_context(|| format!("create chat dir: {}", parent.display()))?;
             }
         }
-        let conn = Connection::open(path)
-            .with_context(|| format!("open chat db: {}", path.display()))?;
+        let conn =
+            Connection::open(path).with_context(|| format!("open chat db: {}", path.display()))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
         let me = Self { conn };
         me.init_schema()?;
@@ -194,7 +194,9 @@ impl ChatStore {
 
     /// 软删除：剧情回溯用，不物理丢数据。
     pub fn soft_delete(&self, id: i64) -> Result<usize> {
-        Ok(self.conn.execute("UPDATE messages SET is_deleted = 1 WHERE id = ?1", [id])?)
+        Ok(self
+            .conn
+            .execute("UPDATE messages SET is_deleted = 1 WHERE id = ?1", [id])?)
     }
 
     /// 带 id 与时间的历史：供前端做单条编辑/删除。
@@ -375,9 +377,10 @@ impl ChatStore {
             matches!(status, "candidate" | "accepted" | "ignored"),
             "illegal fact status: {status}"
         );
-        Ok(self
-            .conn
-            .execute("UPDATE extracted_facts SET status = ?2 WHERE fact_id = ?1", params![fact_id, status])?)
+        Ok(self.conn.execute(
+            "UPDATE extracted_facts SET status = ?2 WHERE fact_id = ?1",
+            params![fact_id, status],
+        )?)
     }
 
     pub fn accepted_facts(&self, limit: usize) -> Result<Vec<ExtractedFact>> {
@@ -505,7 +508,9 @@ mod tests {
     #[test]
     fn facts_carry_status_lifecycle() {
         let s = seeded();
-        let a = s.add_fact(Some(1), "event", "主角在客栈打碎了一只杯子").unwrap();
+        let a = s
+            .add_fact(Some(1), "event", "主角在客栈打碎了一只杯子")
+            .unwrap();
         let b = s.add_fact(Some(2), "emotion", "主角有些不安").unwrap();
         assert_eq!(s.list_facts(None).unwrap().len(), 2);
         s.set_fact_status(a, "accepted").unwrap();

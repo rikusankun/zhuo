@@ -3,20 +3,23 @@
 
 pub mod memory;
 
-pub mod connection;
 pub mod cards;
 pub mod chat;
+pub mod compatibility;
+pub mod connection;
 pub mod history;
 pub mod state;
-pub mod compatibility;
 pub mod vault;
 
-pub use connection::{get_connection, ollama_tags, set_connection, connection_models};
-pub use cards::{create_card, delete_card, cards, export_card, import_card, import_preset, import_regex, import_worldbook, get_overrides, put_overrides};
-pub use chat::{chat, create_chat, delete_chat, list_chats, rename_chat};
+pub use cards::{
+    cards, create_card, delete_card, export_card, get_overrides, import_card, import_preset,
+    import_regex, import_worldbook, put_overrides,
+};
+pub use chat::{create_chat, delete_chat, list_chats, rename_chat};
+pub use compatibility::compatibility;
+pub use connection::{connection_models, get_connection, ollama_tags, set_connection};
 pub use history::{clear_history, history, reset};
 pub use state::{get_state, set_state};
-pub use compatibility::compatibility;
 pub use vault::{export_vault, get_vault, set_vault};
 
 use axum::response::sse::{Event, Sse};
@@ -28,7 +31,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-use crate::config::{ChatLoreEntry, ollama_root};
+use crate::config::{ollama_root, ChatLoreEntry};
 
 /// 统一 SSE 流类型：盒装动态流，保证所有返回路径是同一个具体类型。
 pub type SseStream = std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>;
@@ -58,6 +61,8 @@ pub struct ChatRequest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChatImage {
     pub url: String,
+    /// 前端会带 mime，目前按 url 直接嵌入 Markdown，先保留字段兼容旧客户端。
+    #[serde(default)]
     pub mime: String,
 }
 
@@ -224,7 +229,11 @@ pub async fn fetch_openai_models(base_url: &str, api_key: &str) -> Result<Vec<St
     Ok(extract_model_names(&payload))
 }
 
-pub async fn fetch_models(provider: &str, base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+pub async fn fetch_models(
+    provider: &str,
+    base_url: &str,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
     if provider.is_empty() {
         return Err("尚未选择服务类型".into());
     }
@@ -255,7 +264,10 @@ async fn fetch_anthropic_models(base_url: &str, api_key: &str) -> Result<Vec<Str
         let detail = response.text().await.unwrap_or_default();
         return Err(format!("Anthropic models returned HTTP {status}: {detail}"));
     }
-    let payload: Value = response.json().await.map_err(|e| format!("parse Anthropic models response: {e}"))?;
+    let payload: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("parse Anthropic models response: {e}"))?;
     Ok(payload
         .get("data")
         .and_then(Value::as_array)
@@ -267,7 +279,11 @@ async fn fetch_anthropic_models(base_url: &str, api_key: &str) -> Result<Vec<Str
 }
 
 async fn fetch_google_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let url = format!("{}/v1beta/models?key={}", base_url.trim_end_matches('/'), api_key);
+    let url = format!(
+        "{}/v1beta/models?key={}",
+        base_url.trim_end_matches('/'),
+        api_key
+    );
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))
@@ -283,7 +299,10 @@ async fn fetch_google_models(base_url: &str, api_key: &str) -> Result<Vec<String
         let detail = response.text().await.unwrap_or_default();
         return Err(format!("Google models returned HTTP {status}: {detail}"));
     }
-    let payload: Value = response.json().await.map_err(|e| format!("parse Google models response: {e}"))?;
+    let payload: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("parse Google models response: {e}"))?;
     Ok(payload
         .get("models")
         .and_then(Value::as_array)

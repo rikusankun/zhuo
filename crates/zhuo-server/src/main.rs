@@ -10,14 +10,14 @@
 //!   ZHUO_PORT       监听端口（默认 1120）
 //!   ZHUO_NO_USAGE=1 不请求 stream_options.include_usage
 
-mod prompt;
 mod config;
+mod history_formatter;
+mod lore_injector;
+mod prompt;
 mod providers;
 mod routes;
 pub mod services;
 mod state;
-mod history_formatter;
-mod lore_injector;
 mod system_prompt;
 
 #[cfg(test)]
@@ -112,12 +112,15 @@ async fn main() -> anyhow::Result<()> {
     } else {
         println!("  提取模型   : 未启用（可在设置面板选择记忆提取模型）");
     }
-    if configured && std::env::var("ZHUO_MODEL").is_err() && connection.model == "qwen2.5-coder:3b" {
+    if configured && std::env::var("ZHUO_MODEL").is_err() && connection.model == "qwen2.5-coder:3b"
+    {
         println!("  [提示] 未设置 ZHUO_MODEL，默认 qwen2.5-coder:3b；本机缓存的完整名可用 ollama list 查看");
     }
     println!(
         "  GPU 分流     : 主模型 num_gpu={} / 提取模型 num_gpu=0（强制 CPU）",
-        connection.num_gpu.map_or_else(|| "自动".to_string(), |n| n.to_string())
+        connection
+            .num_gpu
+            .map_or_else(|| "自动".to_string(), |n| n.to_string())
     );
     if configured {
         println!(
@@ -190,10 +193,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/summarize", post(routes::memory::summarize))
         .route("/api/state", get(routes::get_state).put(routes::set_state))
-        .route(
-            "/api/vault",
-            get(routes::get_vault).put(routes::set_vault),
-        )
+        .route("/api/vault", get(routes::get_vault).put(routes::set_vault))
         .route("/api/vault/export", post(routes::export_vault))
         .layer(middleware::from_fn(cors))
         .with_state(st.clone());
@@ -223,9 +223,9 @@ mod tests {
 
     #[test]
     fn allows_only_local_vite_origins() {
-    assert!(allowed_origin_header("http://localhost:3020").is_some());
-    assert!(allowed_origin_header("http://127.0.0.1:3020").is_some());
-    assert!(allowed_origin_header("http://192.168.1.2:3020").is_none());
-    assert!(allowed_origin_header("https://localhost:3020").is_none());
+        assert!(allowed_origin_header("http://localhost:3020").is_some());
+        assert!(allowed_origin_header("http://127.0.0.1:3020").is_some());
+        assert!(allowed_origin_header("http://192.168.1.2:3020").is_none());
+        assert!(allowed_origin_header("https://localhost:3020").is_none());
     }
 }

@@ -83,7 +83,11 @@ impl StoreHub {
         Ok(handle)
     }
 
-    pub fn with_chat<T>(&self, chat_id: &str, f: impl FnOnce(&ChatStore) -> Result<T>) -> Result<T> {
+    pub fn with_chat<T>(
+        &self,
+        chat_id: &str,
+        f: impl FnOnce(&ChatStore) -> Result<T>,
+    ) -> Result<T> {
         let handle = self.chat(chat_id)?;
         let store = handle.lock().unwrap_or_else(|e| e.into_inner());
         f(&store)
@@ -148,7 +152,10 @@ impl StoreHub {
     pub fn delete_card_chats(&self, card: &str, legacy_name: &str) -> Result<usize> {
         let chats = self.global().list_chats(None)?;
         let mut removed = 0;
-        for chat in chats.iter().filter(|c| c.card == card || c.card == legacy_name) {
+        for chat in chats
+            .iter()
+            .filter(|c| c.card == card || c.card == legacy_name)
+        {
             self.close_chat(&chat.id);
             let dir = self.layout().chat_dir(&chat.id);
             if dir.is_dir() {
@@ -286,11 +293,7 @@ impl StoreHub {
     }
 
     /// 按时间顺序取未处理消息，附带来源会话 id。
-    pub fn card_unprocessed_rows(
-        &self,
-        card: &str,
-        limit: usize,
-    ) -> Result<Vec<UnprocessedRow>> {
+    pub fn card_unprocessed_rows(&self, card: &str, limit: usize) -> Result<Vec<UnprocessedRow>> {
         let mut out = Vec::new();
         for chat in self.card_chats(card)? {
             if out.len() >= limit {
@@ -303,7 +306,11 @@ impl StoreHub {
                 msg,
             }));
         }
-        out.sort_by(|a, b| a.chat_id.cmp(&b.chat_id).then(a.message_id.cmp(&b.message_id)));
+        out.sort_by(|a, b| {
+            a.chat_id
+                .cmp(&b.chat_id)
+                .then(a.message_id.cmp(&b.message_id))
+        });
         out.truncate(limit);
         Ok(out)
     }
@@ -340,7 +347,10 @@ impl StoreHub {
     ) -> Result<()> {
         self.with_chat(chat_id, |chat| {
             if let Some(meta) = chat.meta()? {
-                anyhow::ensure!(meta.character_id == card, "chat belongs to a different card");
+                anyhow::ensure!(
+                    meta.character_id == card,
+                    "chat belongs to a different card"
+                );
             }
             chat.add_message(card, role, content).map(|_| ())
         })?;
@@ -353,7 +363,11 @@ impl StoreHub {
     }
 
     /// 带 id 的消息列表（前端编辑/删除用）。
-    pub fn chat_messages(&self, chat_id: &str, limit: usize) -> Result<Vec<crate::chat_store::MessageRow>> {
+    pub fn chat_messages(
+        &self,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::chat_store::MessageRow>> {
         self.with_chat(chat_id, |chat| chat.messages_with_ids(limit))
     }
 
@@ -433,9 +447,12 @@ mod tests {
         hub.create_chat("chat-a", "card", "甲").unwrap();
         hub.create_chat("chat-b", "card", "乙").unwrap();
         hub.create_chat("chat-other", "card-2", "别人").unwrap();
-        hub.add_chat_message("chat-a", "card", "user", "一").unwrap();
-        hub.add_chat_message("chat-b", "card", "user", "二").unwrap();
-        hub.add_chat_message("chat-other", "card-2", "user", "别人家的").unwrap();
+        hub.add_chat_message("chat-a", "card", "user", "一")
+            .unwrap();
+        hub.add_chat_message("chat-b", "card", "user", "二")
+            .unwrap();
+        hub.add_chat_message("chat-other", "card-2", "user", "别人家的")
+            .unwrap();
 
         assert_eq!(hub.card_unprocessed_count("card").unwrap(), 2);
         let rows = hub.card_unprocessed_rows("card", 10).unwrap();

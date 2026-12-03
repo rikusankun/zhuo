@@ -82,13 +82,21 @@ impl Vault {
 
     /// 一本书的目录：vault/<标题>
     pub fn book_dir(&self, book: &str) -> PathBuf {
-        let book = if book.trim().is_empty() { "未命名" } else { book };
+        let book = if book.trim().is_empty() {
+            "未命名"
+        } else {
+            book
+        };
         self.root.join(safe_name(book, 40))
     }
 
     /// 会话标题 → 目录名（供上层比对孤儿目录）。
     pub fn book_name(book: &str) -> String {
-        let book = if book.trim().is_empty() { "未命名" } else { book };
+        let book = if book.trim().is_empty() {
+            "未命名"
+        } else {
+            book
+        };
         safe_name(book, 40)
     }
 
@@ -119,7 +127,10 @@ impl Vault {
         if max > 0 {
             current = max;
             let path = dir.join(format!("卷{current}.md"));
-            let full = path.metadata().map(|m| m.len() > VOLUME_LIMIT_BYTES).unwrap_or(false);
+            let full = path
+                .metadata()
+                .map(|m| m.len() > VOLUME_LIMIT_BYTES)
+                .unwrap_or(false);
             if full {
                 current = max + 1;
             }
@@ -289,7 +300,8 @@ impl Vault {
     pub fn write_book(&self, book: &str, entries: &[BookEntry]) -> Result<usize> {
         let dir = self.ensure_book(book)?;
         // 已有条目按标题建索引：用户把文件挪到别的分类目录后，原地更新而不是再写一份
-        let mut existing: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+        let mut existing: std::collections::HashMap<String, PathBuf> =
+            std::collections::HashMap::new();
         if let Ok(rows) = self.read_book_with_paths(book) {
             for (entry, path) in rows {
                 existing.entry(entry.title).or_insert(path);
@@ -306,7 +318,11 @@ impl Vault {
                 continue;
             }
             let category = safe_name(
-                if entry.category.trim().is_empty() { "设定" } else { &entry.category },
+                if entry.category.trim().is_empty() {
+                    "设定"
+                } else {
+                    &entry.category
+                },
                 20,
             );
             let cat_dir = dir.join(&category);
@@ -334,7 +350,9 @@ impl Vault {
         }
         let mut stack = vec![dir.clone()];
         while let Some(cur) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&cur) else { continue };
+            let Ok(entries) = fs::read_dir(&cur) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -381,8 +399,8 @@ impl Vault {
                 continue;
             }
             // 书里一定有正文目录或某个分类目录；旧结构（会话/书架）没有
-            let is_book = path.join(BODY_DIR).is_dir()
-                || CATEGORIES.iter().any(|c| path.join(c).is_dir());
+            let is_book =
+                path.join(BODY_DIR).is_dir() || CATEGORIES.iter().any(|c| path.join(c).is_dir());
             if !is_book {
                 continue;
             }
@@ -552,7 +570,13 @@ fn parse_lore(text: &str) -> Option<BookEntry> {
         let unquoted = v.trim_matches('"').replace("\\\"", "\"");
         match k.trim() {
             "type" => is_lore = unquoted == "lore",
-            "category" => category = if unquoted.is_empty() { "条目".into() } else { unquoted },
+            "category" => {
+                category = if unquoted.is_empty() {
+                    "条目".into()
+                } else {
+                    unquoted
+                }
+            }
             "keys" => keys = serde_json::from_str(v).unwrap_or_default(),
             "secondary_keys" => secondary = serde_json::from_str(v).unwrap_or_default(),
             "constant" => constant = v == "true",
@@ -598,7 +622,11 @@ fn safe_name(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for ch in raw.trim().chars().take(max_chars) {
         let ok = ch.is_alphanumeric() || ch == ' ' || ch == '_' || ch == '-';
-        out.push(if ok && ch != '/' && ch != '\\' { ch } else { '-' });
+        out.push(if ok && ch != '/' && ch != '\\' {
+            ch
+        } else {
+            '-'
+        });
     }
     let trimmed = out.trim().trim_matches('-').to_string();
     if trimmed.is_empty() {
@@ -703,7 +731,12 @@ mod tests {
 
         // 追加只增不改
         vault
-            .append_rows("苏菲", "chat-1794867732162-1", "苏菲18", &[row(3, "user", "晚安")])
+            .append_rows(
+                "苏菲",
+                "chat-1794867732162-1",
+                "苏菲18",
+                &[row(3, "user", "晚安")],
+            )
             .unwrap();
         let parsed = Vault::parse_file(&path).unwrap();
         assert_eq!(parsed.len(), 3);
@@ -736,7 +769,10 @@ mod tests {
 
         let path = p.join("冬堡学院").join("角色").join("苏菲.md");
         assert!(path.exists(), "分类目录应自动建好");
-        assert!(p.join("冬堡学院").join("正文").is_dir(), "每本书要有正文目录");
+        assert!(
+            p.join("冬堡学院").join("正文").is_dir(),
+            "每本书要有正文目录"
+        );
         assert!(p.join("冬堡学院").join("道具").is_dir());
 
         let back = vault.read_book("冬堡学院").unwrap();

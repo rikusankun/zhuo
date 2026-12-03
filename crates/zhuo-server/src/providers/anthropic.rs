@@ -2,9 +2,9 @@
 //!
 //! Docs: https://docs.anthropic.com/claude/reference/messages-post
 
-use async_trait::async_trait;
 use super::{ChatProvider, EventCallback, LlmEvent, ProviderType};
 use crate::config::ConnectionSettings;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
 use zhuo_llm::Msg;
@@ -18,10 +18,7 @@ impl ChatProvider for AnthropicProvider {
     }
 
     fn chat_url(&self, connection: &ConnectionSettings, _model: &str) -> String {
-        format!(
-            "{}/v1/messages",
-            connection.base_url.trim_end_matches('/')
-        )
+        format!("{}/v1/messages", connection.base_url.trim_end_matches('/'))
     }
 
     fn build_headers(&self, api_key: &str) -> HashMap<String, String> {
@@ -114,7 +111,11 @@ impl ChatProvider for AnthropicProvider {
         for (k, v) in &headers {
             req = req.header(k, v);
         }
-        let resp = req.json(&body).send().await.map_err(|e| format!("request failed: {e}"))?;
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -156,7 +157,9 @@ impl ChatProvider for AnthropicProvider {
                             }
                             "message_delta" => {
                                 if let Some(usage) = ev.get("usage") {
-                                    if let Some(total) = usage.get("output_tokens").and_then(|t| t.as_u64()) {
+                                    if let Some(total) =
+                                        usage.get("output_tokens").and_then(|t| t.as_u64())
+                                    {
                                         on_event(LlmEvent::Usage(Some(total as u32)));
                                     }
                                 }

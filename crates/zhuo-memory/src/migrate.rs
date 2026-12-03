@@ -250,7 +250,9 @@ mod tests {
     fn seed_legacy(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let store = MemoryStore::open(path).unwrap();
-        store.set_setting("connection", r#"{"model":"qwen2.5:3b"}"#).unwrap();
+        store
+            .set_setting("connection", r#"{"model":"qwen2.5:3b"}"#)
+            .unwrap();
         store.create_chat("chat-a", "card-a", "甲线").unwrap();
         store.create_chat("chat-b", "card-b", "乙线").unwrap();
         store
@@ -262,9 +264,7 @@ mod tests {
         store
             .add_chat_message("chat-b", "card-b", "user", "乙的第一句")
             .unwrap();
-        store
-            .add_memory("card-a", "甲喜欢雨夜", "偏好", 1)
-            .unwrap();
+        store.add_memory("card-a", "甲喜欢雨夜", "偏好", 1).unwrap();
     }
 
     #[test]

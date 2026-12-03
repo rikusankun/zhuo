@@ -58,14 +58,13 @@ impl MemoryRepo {
         }
 
         let tx = conn.unchecked_transaction()?;
-        let inserted = tx
-            .execute(
-                "INSERT INTO memories
+        let inserted = tx.execute(
+            "INSERT INTO memories
                     (card_name, summary, source_round, source_message_id, source_chat_id)
                  VALUES (?1, ?2, ?3, ?3, ?4)
                  ON CONFLICT DO NOTHING",
-                rusqlite::params![card_name, summary.trim(), upto_message_id, chat_id],
-            )?;
+            rusqlite::params![card_name, summary.trim(), upto_message_id, chat_id],
+        )?;
         if inserted > 0 {
             let memory_id = tx.last_insert_rowid();
             let body = seg(summary);
@@ -117,18 +116,16 @@ impl MemoryRepo {
     }
 
     pub fn count_memories(conn: &Connection, card_name: &str) -> Result<usize> {
-        Ok(conn
-            .query_row(
-                "SELECT COUNT(*) FROM memories WHERE card_name = ?1",
-                [card_name],
-                |r| r.get::<_, i64>(0),
-            )? as usize)
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE card_name = ?1",
+            [card_name],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
     }
 
     pub fn clear_memories(conn: &Connection, card_name: &str) -> Result<usize> {
         let tx = conn.unchecked_transaction()?;
-        let n = tx
-            .execute("DELETE FROM memories WHERE card_name = ?1", [card_name])?;
+        let n = tx.execute("DELETE FROM memories WHERE card_name = ?1", [card_name])?;
         tx.execute("DELETE FROM memories_fts WHERE card_name = ?1", [card_name])?;
         tx.commit()?;
         Ok(n)
@@ -149,7 +146,11 @@ impl MemoryRepo {
         Ok(n)
     }
 
-    pub fn list_memories(conn: &Connection, card_name: &str, limit: usize) -> Result<Vec<MemoryHit>> {
+    pub fn list_memories(
+        conn: &Connection,
+        card_name: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryHit>> {
         let mut stmt = conn.prepare(
             "SELECT id, summary, keywords, source_round, created_at
              FROM memories WHERE card_name = ?1 ORDER BY id DESC LIMIT ?2",

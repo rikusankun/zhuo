@@ -14,10 +14,12 @@ impl SettingsRepo {
         )
         .map(Some)
         .map_err(|e| e.into())
-        .or_else(|e: anyhow::Error| match e.downcast_ref::<rusqlite::Error>() {
-            Some(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            _ => Err(e),
-        })
+        .or_else(
+            |e: anyhow::Error| match e.downcast_ref::<rusqlite::Error>() {
+                Some(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                _ => Err(e),
+            },
+        )
     }
 
     pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {

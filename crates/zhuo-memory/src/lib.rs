@@ -22,8 +22,8 @@ pub use jieba::{fts5_query, seg};
 pub use layout::{chat_dir_name, Layout};
 pub use lore_engine::activated_entries_internal;
 pub use repositories::{
-    chat_repo::ChatRepo, lore_repo::LoreRepo, memory_repo::MemoryRepo,
-    message_repo::MessageRepo, settings_repo::SettingsRepo, state_repo::StateRepo,
+    chat_repo::ChatRepo, lore_repo::LoreRepo, memory_repo::MemoryRepo, message_repo::MessageRepo,
+    settings_repo::SettingsRepo, state_repo::StateRepo,
 };
 pub use store::MemoryStore;
 pub use types::{ChatRecord, LoreEntry, MemoryHit, PromptHit};

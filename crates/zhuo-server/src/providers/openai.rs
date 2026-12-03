@@ -1,8 +1,8 @@
 //! OpenAI-compatible provider adapter (OpenAI, OpenRouter, DeepSeek, Moonshot, Aliyun, Ollama-native, Custom)
 
-use async_trait::async_trait;
 use super::{ChatProvider, EventCallback, LlmEvent, ProviderType};
 use crate::config::ConnectionSettings;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
 use zhuo_llm::Msg;
@@ -11,7 +11,10 @@ pub struct OpenAiProvider;
 
 /// 去掉 base_url 末尾可能已有的 /v1，避免拼接时重复
 fn strip_v1(base: &str) -> String {
-    base.trim_end_matches('/').strip_suffix("/v1").unwrap_or(base.trim_end_matches('/')).to_string()
+    base.trim_end_matches('/')
+        .strip_suffix("/v1")
+        .unwrap_or(base.trim_end_matches('/'))
+        .to_string()
 }
 
 #[async_trait]
@@ -20,7 +23,7 @@ impl ChatProvider for OpenAiProvider {
         ProviderType::OpenAI
     }
 
-    fn chat_url(&self, connection: &ConnectionSettings, model: &str) -> String {
+    fn chat_url(&self, connection: &ConnectionSettings, _model: &str) -> String {
         let base = strip_v1(&connection.base_url);
         if connection.provider == "ollama" {
             format!("{}/api/chat", base)
@@ -110,7 +113,11 @@ impl ChatProvider for OpenAiProvider {
         for (k, v) in &headers {
             req = req.header(k, v);
         }
-        let resp = req.json(&body).send().await.map_err(|e| format!("request failed: {e}"))?;
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -152,7 +159,8 @@ impl ChatProvider for OpenAiProvider {
                         }
                         // Usage
                         if let Some(usage) = ev.get("usage") {
-                            if let Some(total) = usage.get("total_tokens").and_then(|t| t.as_u64()) {
+                            if let Some(total) = usage.get("total_tokens").and_then(|t| t.as_u64())
+                            {
                                 on_event(LlmEvent::Usage(Some(total as u32)));
                             }
                         }
