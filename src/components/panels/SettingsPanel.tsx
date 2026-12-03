@@ -85,18 +85,46 @@ export function SettingsPanel({
   const worldInput = React.useRef<HTMLInputElement>(null);
   const presetInput = React.useRef<HTMLInputElement>(null);
   const regexInput = React.useRef<HTMLInputElement>(null);
-  const [vault, setVault] = React.useState<{ path?: string; files?: number; messages?: number; books?: { name: string; entries: number }[] } | null>(null);
+  const [vault, setVault] = React.useState<{ path?: string; default_path?: string; files?: number; messages?: number; books?: { name: string; entries: number }[] } | null>(null);
   const [vaultNote, setVaultNote] = React.useState('');
   const [exporting, setExporting] = React.useState(false);
+  const [vaultPath, setVaultPath] = React.useState('');
+  const [vaultSaving, setVaultSaving] = React.useState(false);
 
   React.useEffect(() => {
     let alive = true;
     void api.vault.get().then(v => {
       if (!alive || 'error' in v) return;
       setVault(v);
+      setVaultPath(v.path ?? '');
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
+
+  const saveVaultPath = async () => {
+    if (vaultSaving) return;
+    const next = vaultPath.trim();
+    if (!next) return;
+    setVaultSaving(true);
+    setVaultNote('切换目录中…');
+    try {
+      const r = await api.vault.setPath(next);
+      if ('error' in r) {
+        setVaultNote(r.error ?? '切换失败');
+      } else {
+        const info = await api.vault.get().catch(() => null);
+        if (info && !('error' in info)) {
+          setVault(info);
+          setVaultPath(info.path ?? next);
+        }
+        setVaultNote(`已切到 ${next}，点下面「导出全部对话」把内容铺进去`);
+      }
+    } catch {
+      setVaultNote('切换失败');
+    } finally {
+      setVaultSaving(false);
+    }
+  };
 
   const exportVault = async () => {
     if (exporting) return;
@@ -226,12 +254,21 @@ export function SettingsPanel({
       <label>
         文件夹
         <div className="field-row">
-          <input readOnly value={vault?.path ?? '读取中…'} title={vault?.path ?? ''} />
+          <input
+            value={vaultPath}
+            placeholder={vault?.default_path ?? 'D:\\我的库'}
+            onChange={e => setVaultPath(e.target.value)}
+            title={vault?.path ?? ''}
+          />
+          <button onClick={() => void saveVaultPath()} disabled={vaultSaving}>
+            {vaultSaving ? '切换中…' : '改到这儿'}
+          </button>
         </div>
       </label>
+      <small className="settings-help">填绝对路径，比如 `D:\我的库\zhuo`。可以是任何位置，不必在项目里；用 Obsidian 打开这个文件夹就行。</small>
       <small className="settings-help">
         {vault
-          ? `${vault.books?.length ?? 0} 本书 · ${vault.messages ?? 0} 条消息 · 每轮自动追加`
+          ? `当前：${vault.path ?? ''} · ${vault.books?.length ?? 0} 本书 · ${vault.messages ?? 0} 条消息`
           : '读取中'}
       </small>
       <div className="compat-grid">

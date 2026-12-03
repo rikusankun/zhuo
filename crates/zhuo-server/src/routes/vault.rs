@@ -25,6 +25,13 @@ pub struct ExportVaultRequest {
 
 fn vault_info(st: &ServerState) -> serde_json::Value {
     let root = st.hub.vault_root();
+    // 服务的工作目录可能变，回给前端一律用绝对路径（去掉 Windows 的 \\?\ 前缀）
+    let abs = root.canonicalize().unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&root))
+            .unwrap_or_else(|_| root.clone())
+    });
+    let abs_text = abs.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let vault = st.hub.vault();
     let scanned = vault.scan().unwrap_or_default();
     let messages: usize = scanned.iter().map(|(_, rows)| rows.len()).sum();
@@ -36,7 +43,7 @@ fn vault_info(st: &ServerState) -> serde_json::Value {
         .map(|(name, count)| json!({ "name": name, "entries": count }))
         .collect();
     json!({
-        "path": root.to_string_lossy(),
+        "path": abs_text,
         "default_path": st.layout.root().join(zhuo_memory::vault::VAULT_DIR).to_string_lossy(),
         "exists": root.is_dir(),
         "files": scanned.len(),
