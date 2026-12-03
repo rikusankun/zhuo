@@ -1,14 +1,22 @@
-//! Markdown 库（vault）：原文的可读落盘层。
+//! Markdown 库（vault）：原文与设定的可读落盘层。
 //!
 //! 设计原则：**Markdown 是唯一真相，SQLite 只做可重建的索引缓存。**
 //!
+//! **一个对话 = 一本书 = 一个世界**：
+//!
 //! ```text
 //! vault/
-//! ├─ 会话/<角色>/<标题>--<chat 短哈希>.md   # 每轮追加，只增不改
-//! ├─ 角色/<角色>/                           # 预留：人设、关系
-//! └─ 摘要/<角色>/                           # 预留：折叠层写入
+//! └─ 苏菲18/                 # 一本书（= 一条会话）
+//!    ├─ 正文/卷一.md          # 剧情原文，追加写入，满 2MB 自动开卷二
+//!    ├─ 角色/苏菲.md          # 世界里的角色
+//!    ├─ 道具/那本书.md        # 道具、武器同层
+//!    ├─ 地点/
+//!    ├─ 事件/
+//!    ├─ 设定/                # 导入的世界书条目先落这里
+//!    └─ 摘要/卷一.md          # 折叠层写入
 //! ```
 //!
+//! 条目 frontmatter 保留 SillyTavern 世界书的触发字段，导出时可按书合成 json。
 //! 消息块用 HTML 注释标记 id，Obsidian 阅读视图里不显示，解析时逐块读取。
 
 use anyhow::{Context, Result};
@@ -22,9 +30,28 @@ use crate::layout::Layout;
 /// 数据根目录下的默认库名。
 pub const VAULT_DIR: &str = "vault";
 
-const CHAT_DIR: &str = "会话";
-const CARD_DIR: &str = "角色";
+const BODY_DIR: &str = "正文";
 const SUMMARY_DIR: &str = "摘要";
+/// 每本书默认建好的分类目录；用户可自行增删。
+pub const CATEGORIES: [&str; 5] = ["角色", "道具", "地点", "事件", "设定"];
+/// 单卷上限：超过就开下一卷，避免一个 md 越写越大。
+const VOLUME_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 一条世界书条目在 Markdown 里的样子（对应 SillyTavern 的一条 entry）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookEntry {
+    pub title: String,
+    /// 分类即目录名：角色 / 地点 / 道具 / 事件 …（用户可自由改）
+    pub category: String,
+    pub keys: Vec<String>,
+    pub secondary_keys: Vec<String>,
+    pub content: String,
+    pub constant: bool,
+    pub selective: bool,
+    pub order: i64,
+    pub depth: Option<i64>,
+    pub enabled: bool,
+}
 
 pub struct Vault {
     root: PathBuf,
@@ -44,31 +71,57 @@ impl Vault {
         &self.root
     }
 
-    /// 建好固定目录（幂等）。
+    /// 建好库根目录（书按需自动创建）。
     pub fn ensure(&self) -> Result<()> {
-        for dir in [
-            self.root.join(CHAT_DIR),
-            self.root.join(CARD_DIR),
-            self.root.join(SUMMARY_DIR),
-        ] {
-            fs::create_dir_all(&dir)
-                .with_context(|| format!("create vault dir: {}", dir.display()))?;
-        }
+        fs::create_dir_all(&self.root)
+            .with_context(|| format!("create vault dir: {}", self.root.display()))?;
         Ok(())
     }
 
-    /// 会话文件：vault/会话/<角色>/<标题>--<短哈希>.md
-    pub fn chat_file(&self, card: &str, chat_id: &str, title: &str) -> PathBuf {
-        let title = if title.trim().is_empty() { chat_id } else { title };
-        let file = format!(
-            "{}--{:04x}",
-            safe_name(title, 40),
-            short_hash(chat_id)
-        );
-        self.root
-            .join(CHAT_DIR)
-            .join(safe_name(card, 24))
-            .join(format!("{file}.md"))
+    /// 一本书的目录：vault/<标题>
+    pub fn book_dir(&self, book: &str) -> PathBuf {
+        let book = if book.trim().is_empty() { "未命名" } else { book };
+        self.root.join(safe_name(book, 40))
+    }
+
+    /// 建好一本书的内部结构（幂等）。
+    pub fn ensure_book(&self, book: &str) -> Result<PathBuf> {
+        let dir = self.book_dir(book);
+        for sub in [BODY_DIR, SUMMARY_DIR] {
+            fs::create_dir_all(dir.join(sub))?;
+        }
+        for cat in CATEGORIES {
+            fs::create_dir_all(dir.join(cat))?;
+        }
+        Ok(dir)
+    }
+
+    /// 正文文件：<书>/正文/卷第N.md；当前卷写满就换下一卷。
+    pub fn body_file(&self, book: &str) -> PathBuf {
+        let dir = self.book_dir(book).join(BODY_DIR);
+        let mut current = 1usize;
+        let mut max = 0usize;
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if let Some(n) = volume_of(&entry.path()) {
+                    max = max.max(n);
+                }
+            }
+        }
+        if max > 0 {
+            current = max;
+            let path = dir.join(format!("卷{current}.md"));
+            let full = path.metadata().map(|m| m.len() > VOLUME_LIMIT_BYTES).unwrap_or(false);
+            if full {
+                current = max + 1;
+            }
+        }
+        dir.join(format!("卷{current}.md"))
+    }
+
+    /// 兼容旧签名：会话文件就是该书当前卷的正文。
+    pub fn chat_file(&self, _card: &str, _chat_id: &str, title: &str) -> PathBuf {
+        self.body_file(title)
     }
 
     /// 全量写入（首次导出、或重新生成某轮时用）。
@@ -79,6 +132,8 @@ impl Vault {
         title: &str,
         rows: &[MessageRow],
     ) -> Result<PathBuf> {
+        self.ensure()?;
+        self.ensure_book(title)?;
         let path = self.chat_file(card, chat_id, title);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -101,6 +156,8 @@ impl Vault {
         title: &str,
         rows: &[MessageRow],
     ) -> Result<PathBuf> {
+        self.ensure()?;
+        self.ensure_book(title)?;
         let path = self.chat_file(card, chat_id, title);
         if rows.is_empty() {
             return Ok(path);
@@ -128,11 +185,10 @@ impl Vault {
     /// 扫全库（给后续索引层用）：返回 (文件, 消息块)。
     pub fn scan(&self) -> Result<Vec<(PathBuf, Vec<MessageRow>)>> {
         let mut out = Vec::new();
-        let chat_root = self.root.join(CHAT_DIR);
-        if !chat_root.is_dir() {
+        if !self.root.is_dir() {
             return Ok(out);
         }
-        let mut stack = vec![chat_root];
+        let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
@@ -149,6 +205,117 @@ impl Vault {
                     }
                 }
             }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    // ---------- 世界设定：一条条目 = 一条 SillyTavern 世界书 entry ----------
+
+    /// 把条目写进这本书的分类目录，返回写入条数。
+    /// 已存在的同名条目原地更新；用户自己加的文件不动。
+    pub fn write_book(&self, book: &str, entries: &[BookEntry]) -> Result<usize> {
+        let dir = self.ensure_book(book)?;
+        // 已有条目按标题建索引：用户把文件挪到别的分类目录后，原地更新而不是再写一份
+        let mut existing: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+        if let Ok(rows) = self.read_book_with_paths(book) {
+            for (entry, path) in rows {
+                existing.entry(entry.title).or_insert(path);
+            }
+        }
+        for entry in entries {
+            if let Some(path) = existing.get(&entry.title) {
+                let category = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("设定");
+                write_atomic(path, lore_block(book, category, entry).as_bytes())?;
+                continue;
+            }
+            let category = safe_name(
+                if entry.category.trim().is_empty() { "设定" } else { &entry.category },
+                20,
+            );
+            let cat_dir = dir.join(&category);
+            fs::create_dir_all(&cat_dir)?;
+            let path = unique_path(&cat_dir, &safe_name(&entry.title, 60));
+            write_atomic(&path, lore_block(book, &category, entry).as_bytes())?;
+        }
+        Ok(entries.len())
+    }
+
+    /// 读回一本书的设定条目（供导出成 SillyTavern 世界书 JSON）。
+    pub fn read_book(&self, book: &str) -> Result<Vec<BookEntry>> {
+        Ok(self
+            .read_book_with_paths(book)?
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect())
+    }
+
+    fn read_book_with_paths(&self, book: &str) -> Result<Vec<(BookEntry, PathBuf)>> {
+        let dir = self.book_dir(book);
+        let mut out = Vec::new();
+        if !dir.is_dir() {
+            return Ok(out);
+        }
+        let mut stack = vec![dir.clone()];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&cur) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    // 正文与摘要是剧情，不是设定
+                    let skip = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|n| n == BODY_DIR || n == SUMMARY_DIR)
+                        .unwrap_or(false);
+                    if !skip {
+                        stack.push(path);
+                    }
+                } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+                    if let Ok(text) = fs::read_to_string(&path) {
+                        if let Some(parsed) = parse_lore(&text) {
+                            out.push((parsed, path));
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.order.cmp(&b.0.order).then(a.0.title.cmp(&b.0.title)));
+        Ok(out)
+    }
+
+    /// 书架上有什么书：(书名, 设定条目数)。只认真正的书，不把旧目录/隐藏目录算进去。
+    pub fn list_books(&self) -> Result<Vec<(String, usize)>> {
+        let shelf = &self.root;
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(shelf) else {
+            return Ok(out);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            // 书里一定有正文目录或某个分类目录；旧结构（会话/书架）没有
+            let is_book = path.join(BODY_DIR).is_dir()
+                || CATEGORIES.iter().any(|c| path.join(c).is_dir());
+            if !is_book {
+                continue;
+            }
+            let count = self.read_book(&name).map(|v| v.len()).unwrap_or(0);
+            out.push((name, count));
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
@@ -252,6 +419,108 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// 同名文件已存在时加序号，绝不覆盖别人的笔记。
+fn unique_path(dir: &Path, stem: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.md"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..1000 {
+        let candidate = dir.join(format!("{stem} {n}.md"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}.md", short_hash(stem)))
+}
+
+/// 一条世界书条目的 Markdown 形态：frontmatter 保留 ST 的全部触发字段。
+fn lore_block(book: &str, category: &str, entry: &BookEntry) -> String {
+    let keys = serde_json::to_string(&entry.keys).unwrap_or_else(|_| "[]".into());
+    let secondary = serde_json::to_string(&entry.secondary_keys).unwrap_or_else(|_| "[]".into());
+    let depth = entry
+        .depth
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    format!(
+        "---\ntype: lore\nbook: \"{}\"\ncategory: \"{}\"\nkeys: {}\nsecondary_keys: {}\nconstant: {}\nselective: {}\norder: {}\ndepth: {}\nenabled: {}\n---\n\n{}\n",
+        escape(book),
+        escape(category),
+        keys,
+        secondary,
+        entry.constant,
+        entry.selective,
+        entry.order,
+        depth,
+        entry.enabled,
+        entry.content.trim()
+    )
+}
+
+/// 解析一条世界书条目；不是 lore 文件返回 None。
+fn parse_lore(text: &str) -> Option<BookEntry> {
+    let rest = text.strip_prefix("---")?;
+    let (front, body) = rest.split_once("\n---")?;
+    let mut category = String::from("条目");
+    let mut keys: Vec<String> = Vec::new();
+    let mut secondary: Vec<String> = Vec::new();
+    let mut constant = false;
+    let mut selective = false;
+    let mut order = 0i64;
+    let mut depth: Option<i64> = None;
+    let mut enabled = true;
+    let mut is_lore = false;
+
+    for line in front.lines() {
+        let line = line.trim();
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        let unquoted = v.trim_matches('"').replace("\\\"", "\"");
+        match k.trim() {
+            "type" => is_lore = unquoted == "lore",
+            "category" => category = if unquoted.is_empty() { "条目".into() } else { unquoted },
+            "keys" => keys = serde_json::from_str(v).unwrap_or_default(),
+            "secondary_keys" => secondary = serde_json::from_str(v).unwrap_or_default(),
+            "constant" => constant = v == "true",
+            "selective" => selective = v == "true",
+            "order" => order = v.parse().unwrap_or(0),
+            "depth" => depth = v.parse().ok(),
+            "enabled" => enabled = v != "false",
+            _ => {}
+        }
+    }
+    if !is_lore {
+        return None;
+    }
+
+    let title = keys
+        .first()
+        .cloned()
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or_else(|| {
+            body.trim()
+                .chars()
+                .take(12)
+                .collect::<String>()
+                .replace('\n', " ")
+        });
+
+    Some(BookEntry {
+        title,
+        category,
+        keys,
+        secondary_keys: secondary,
+        content: body.trim_start_matches('\n').trim_end().to_string(),
+        constant,
+        selective,
+        order,
+        depth,
+        enabled,
+    })
+}
+
 /// 文件名安全化：保留中英文、数字、空格、下划线、短横线，其余换成 '-'。
 fn safe_name(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
@@ -272,6 +541,13 @@ fn short_hash(s: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut hasher);
     hasher.finish() & 0xffff
+}
+
+/// 从「卷3.md」里取出卷号。
+fn volume_of(path: &Path) -> Option<usize> {
+    let stem = path.file_stem()?.to_str()?;
+    let digits = stem.strip_prefix('卷')?;
+    digits.parse().ok()
 }
 
 #[cfg(test)]
@@ -319,6 +595,47 @@ mod tests {
         let parsed = Vault::parse_file(&path).unwrap();
         assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[2].content, "晚安");
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn book_entries_round_trip() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_shelf_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(&p);
+        vault.ensure().unwrap();
+
+        let entries = vec![BookEntry {
+            title: "苏菲".into(),
+            category: "角色".into(),
+            keys: vec!["苏菲".into(), "sophie".into()],
+            secondary_keys: vec!["学院".into()],
+            content: "冬堡学院的学生，怕黑。".into(),
+            constant: false,
+            selective: true,
+            order: 100,
+            depth: Some(4),
+            enabled: true,
+        }];
+        vault.write_book("冬堡学院", &entries).unwrap();
+
+        let path = p.join("冬堡学院").join("角色").join("苏菲.md");
+        assert!(path.exists(), "分类目录应自动建好");
+        assert!(p.join("冬堡学院").join("正文").is_dir(), "每本书要有正文目录");
+        assert!(p.join("冬堡学院").join("道具").is_dir());
+
+        let back = vault.read_book("冬堡学院").unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].title, "苏菲");
+        assert_eq!(back[0].category, "角色");
+        assert_eq!(back[0].keys, vec!["苏菲", "sophie"]);
+        assert_eq!(back[0].order, 100);
+        assert!(back[0].content.contains("怕黑"));
+
+        let books = vault.list_books().unwrap();
+        assert_eq!(books, vec![("冬堡学院".to_string(), 1)]);
 
         let _ = fs::remove_dir_all(&p);
     }

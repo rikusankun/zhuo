@@ -29,6 +29,12 @@ fn vault_info(st: &ServerState) -> serde_json::Value {
     let scanned = vault.scan().unwrap_or_default();
     let messages: usize = scanned.iter().map(|(_, rows)| rows.len()).sum();
     let chats = st.hub.list_chats(None).map(|v| v.len()).unwrap_or(0);
+    let books: Vec<serde_json::Value> = vault
+        .list_books()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, count)| json!({ "name": name, "entries": count }))
+        .collect();
     json!({
         "path": root.to_string_lossy(),
         "default_path": st.layout.root().join(zhuo_memory::vault::VAULT_DIR).to_string_lossy(),
@@ -36,7 +42,95 @@ fn vault_info(st: &ServerState) -> serde_json::Value {
         "files": scanned.len(),
         "messages": messages,
         "chats": chats,
+        "books": books,
     })
+}
+
+/// 世界书 → 书架条目：标题取第一个触发词，分类留给用户自己整理。
+pub fn shelf_entries(book: &zhuo_card::WorldBook) -> Vec<zhuo_memory::vault::BookEntry> {
+    book.entries
+        .iter()
+        .map(|e| {
+            let title = e
+                .keys
+                .first()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| {
+                    e.content
+                        .trim()
+                        .chars()
+                        .take(12)
+                        .collect::<String>()
+                        .replace('\n', " ")
+                });
+            zhuo_memory::vault::BookEntry {
+                title,
+                category: "设定".to_string(),
+                keys: e.keys.clone(),
+                secondary_keys: e.secondary_keys.clone(),
+                content: e.content.clone(),
+                constant: e.constant,
+                selective: e.selective,
+                order: e.order,
+                depth: e.scan_depth.map(|d| d as i64),
+                enabled: e.enabled,
+            }
+        })
+        .collect()
+}
+
+/// 把条目铺进书里：每张角色卡只铺它最近的一条会话，避免同一份世界书复制到所有对话。
+/// 返回写入条目数。
+pub fn spread_worldbook_to_books(
+    st: &ServerState,
+    entries: &[zhuo_memory::vault::BookEntry],
+) -> usize {
+    if entries.is_empty() {
+        return 0;
+    }
+    let Ok(chats) = st.hub.list_chats(None) else {
+        return 0;
+    };
+    let vault = st.hub.vault();
+    // 每张卡挑"正文最厚"的那本书：世界设定落到真正在写的那条剧情里
+    let mut best: Vec<(String, String, u64)> = Vec::new();
+    for chat in chats {
+        let size = vault
+            .body_file(&chat.title)
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or(0);
+        match best.iter_mut().find(|(card, _, _)| card == &chat.card) {
+            Some(slot) if size > slot.2 => {
+                slot.1 = chat.title.clone();
+                slot.2 = size;
+            }
+            Some(_) => {}
+            None => best.push((chat.card.clone(), chat.title.clone(), size)),
+        }
+    }
+    let mut total = 0;
+    for (_, title, _) in best {
+        total += vault.write_book(&title, entries).unwrap_or_default();
+    }
+    total
+}
+
+/// 导出时顺带把已保存的世界书补进书里。
+fn sync_worldbook_to_shelf(st: &ServerState) -> usize {
+    let raw = {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        mem.get_setting("worldbook").ok().flatten()
+    };
+    let Some(raw) = raw else { return 0 };
+    let Ok(book) = serde_json::from_str::<zhuo_card::WorldBook>(&raw) else {
+        return 0;
+    };
+    if book.entries.is_empty() {
+        return 0;
+    }
+    spread_worldbook_to_books(st, &shelf_entries(&book))
 }
 
 /// GET /api/vault —— 当前库位置与规模
@@ -78,11 +172,14 @@ pub async fn export_vault(
         for card in st.list_cards() {
             let _ = st.hub.remember_card_label(&card.id, &card.name);
         }
+        // 世界书同步进书架
+        let shelf_files = sync_worldbook_to_shelf(&st);
         return match st.hub.export_all_md() {
             Ok((chats, messages)) => Json(json!({
                 "ok": true,
                 "chats": chats,
                 "messages": messages,
+                "shelf_files": shelf_files,
                 "vault": vault_info(&st),
             })),
             Err(e) => Json(json!({"error": format!("{e:#}")})),

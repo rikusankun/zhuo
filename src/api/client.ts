@@ -181,7 +181,7 @@ export const api = {
   },
   vault: {
     get: () =>
-      requestJson<{ path?: string; default_path?: string; exists?: boolean; files?: number; messages?: number; chats?: number }>(
+      requestJson<{ path?: string; default_path?: string; exists?: boolean; files?: number; messages?: number; chats?: number; books?: { name: string; entries: number }[] }>(
         '/api/vault',
       ),
     setPath: (path: string) =>

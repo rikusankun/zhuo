@@ -85,7 +85,7 @@ export function SettingsPanel({
   const worldInput = React.useRef<HTMLInputElement>(null);
   const presetInput = React.useRef<HTMLInputElement>(null);
   const regexInput = React.useRef<HTMLInputElement>(null);
-  const [vault, setVault] = React.useState<{ path?: string; files?: number; messages?: number } | null>(null);
+  const [vault, setVault] = React.useState<{ path?: string; files?: number; messages?: number; books?: { name: string; entries: number }[] } | null>(null);
   const [vaultNote, setVaultNote] = React.useState('');
   const [exporting, setExporting] = React.useState(false);
 
@@ -222,7 +222,7 @@ export function SettingsPanel({
         <button onClick={() => exportCard('json')}><Database size={16} />导出 V2 JSON</button>
         <button onClick={() => exportCard('png')}><Sparkles size={16} />导出 V2 PNG</button>
       </div>
-      <div className="panel-section-title">Markdown 库（原文）</div>
+      <div className="panel-section-title">Markdown 库（一本书 = 一条对话）</div>
       <label>
         文件夹
         <div className="field-row">
@@ -230,7 +230,9 @@ export function SettingsPanel({
         </div>
       </label>
       <small className="settings-help">
-        {vault ? `${vault.files ?? 0} 个文件 · ${vault.messages ?? 0} 条消息 · 每轮对话自动追加` : '读取中'}
+        {vault
+          ? `${vault.books?.length ?? 0} 本书 · ${vault.messages ?? 0} 条消息 · 每轮自动追加`
+          : '读取中'}
       </small>
       <div className="compat-grid">
         <button onClick={() => void exportVault()} disabled={exporting}>
@@ -238,7 +240,7 @@ export function SettingsPanel({
         </button>
       </div>
       {vaultNote && <small className="settings-help">{vaultNote}</small>}
-      <small className="settings-help">用 Obsidian 打开这个文件夹即可直接阅读、搜索、双链；数据是纯 Markdown，随时可搬。</small>
+      <small className="settings-help">每条对话是一个文件夹（一本书）：正文/ 放剧情，角色/ 道具/ 地点/ 事件/ 设定/ 放这个世界的东西，摘要/ 放折叠后的提要。用 Obsidian 打开这个文件夹即可阅读、搜索、双链。</small>
     </div>
   );
 }

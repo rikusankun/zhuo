@@ -304,6 +304,7 @@ pub async fn import_worldbook(
     };
     let raw = serde_json::to_string(&book).unwrap_or_default();
     let count = book.entries.len();
+    let shelf = crate::routes::vault::shelf_entries(&book);
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match mem.set_setting("worldbook", &raw) {
         Ok(()) => {
@@ -313,7 +314,10 @@ pub async fn import_worldbook(
                     return Json(json!({"error": format!("保存世界书索引失败：{e:#}")}));
                 }
             }
-            Json(json!({"ok":true,"name":book.name,"entries":count}))
+            drop(mem);
+            // 一个对话 = 一本书：只铺进每张卡最近的那条会话，不复制到所有会话
+            let shelf_files = crate::routes::vault::spread_worldbook_to_books(&st, &shelf);
+            Json(json!({"ok":true,"name":book.name,"entries":count,"shelf_files":shelf_files}))
         }
         Err(e) => Json(json!({"error":format!("{e:#}")})),
     }
