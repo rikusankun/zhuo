@@ -75,6 +75,25 @@ vault/
 - 库目录可以在设置面板里改成任意绝对路径（比如 `D:\我的库\zhuo`），不必放在项目里。改完点一次「导出全部对话」把现有内容铺过去。
 - 用 Obsidian 打开这个文件夹即可阅读、搜索、双链；`.obsidian/` 配置也留在这里，换机器拷走即可。
 
+每个正文文件的 frontmatter 是固定的，装了 Dataview 就能直接当数据库查：
+
+```yaml
+---
+type: chat
+book: "苏菲18"                 # 哪本书（= 哪条对话）
+chat: "chat-1794867732162-1"
+title: "苏菲18"
+card: "苏菲"
+volume: 1
+start: "2026-11-17T06:22:12"   # 本卷第一条
+end: "2026-12-03T07:59:42"     # 本卷最后一条
+messages: 167
+characters: ["苏菲"]
+---
+```
+
+`messages` / `end` 每轮对话结束后由程序刷新，所以「最近在写哪本」「哪本三十天没动」这类统计不用额外维护。现成的六个查询语句见 [`docs/obsidian-dataview.md`](docs/obsidian-dataview.md)。
+
 ### 旧库迁移
 
 - 启动时若发现旧的单库 `zhuo.db`（可用 `ZHUO_DB` 指定路径），且 `data/global/zhuo-global.db` 还不存在，会自动迁移。
@@ -260,7 +279,7 @@ cargo test --workspace
 src/                         React 前端
 src/api/                     前端 HTTP API 客户端
 design/                      单文件说明页（记忆架构、体验流程、UI 概念）
-docs/                        开发笔记与对比文档
+docs/                        开发笔记、Dataview 查询示例
 scripts/                     本地开发启动脚本
 crates/zhuo-server/          Axum HTTP 服务和 API 路由
 crates/zhuo-server/src/routes/ 按领域组织的 HTTP handlers（connection/cards/chat/history/state/compatibility/vault）

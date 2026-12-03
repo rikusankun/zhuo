@@ -20,8 +20,7 @@
 //! 消息块用 HTML 注释标记 id，Obsidian 阅读视图里不显示，解析时逐块读取。
 
 use anyhow::{Context, Result};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::chat_store::MessageRow;
@@ -213,8 +212,19 @@ impl Vault {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let volume = volume_of(&path).unwrap_or(1);
+        let start = rows.first().map(|r| r.created_at.as_str()).unwrap_or("");
+        let end = rows.last().map(|r| r.created_at.as_str()).unwrap_or("");
         let mut out = String::new();
-        out.push_str(&header(card, chat_id, title, rows));
+        out.push_str(&header(
+            card,
+            chat_id,
+            title,
+            volume,
+            start,
+            end,
+            rows.len(),
+        ));
         for row in rows {
             out.push('\n');
             out.push_str(&block(row, card));
@@ -240,13 +250,40 @@ impl Vault {
         if !path.exists() {
             return self.write_chat(card, chat_id, title, rows);
         }
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .with_context(|| format!("open vault file: {}", path.display()))?;
+        // 追加时顺手刷新 frontmatter 的统计字段，Dataview 的数字才不会停在第一次导出。
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("read vault file: {}", path.display()))?;
+        let (front, body) = split_front(&text);
+        let before = front_field(front, "messages")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or_else(|| parse_markdown(body).len());
+        let start = match front_field(front, "start") {
+            Some(v) if !v.is_empty() => v.to_string(),
+            _ => parse_markdown(body)
+                .first()
+                .map(|r| r.created_at.clone())
+                .unwrap_or_default(),
+        };
+        let end = rows
+            .last()
+            .map(|r| r.created_at.clone())
+            .unwrap_or_else(|| start.clone());
+        let mut out = String::new();
+        out.push_str(&header(
+            card,
+            chat_id,
+            title,
+            volume_of(&path).unwrap_or(1),
+            &start,
+            &end,
+            before + rows.len(),
+        ));
+        out.push_str(body);
         for row in rows {
-            writeln!(file, "\n{}", block(row, card))?;
+            out.push('\n');
+            out.push_str(&block(row, card));
         }
+        write_atomic(&path, out.as_bytes())?;
         Ok(path)
     }
 
@@ -414,17 +451,78 @@ impl Vault {
 
 // ---------- 序列化 ----------
 
-fn header(card: &str, chat_id: &str, title: &str, rows: &[MessageRow]) -> String {
-    let updated = rows.last().map(|r| r.created_at.as_str()).unwrap_or("");
+/// 正文文件的 frontmatter。字段固定下来后，Obsidian 的 Dataview 就能直接
+/// 按 book / volume / start / end / messages / characters 查询和排序。
+fn header(
+    card: &str,
+    chat_id: &str,
+    title: &str,
+    volume: usize,
+    start: &str,
+    end: &str,
+    messages: usize,
+) -> String {
+    let book = Vault::book_name(title);
+    let characters = if card.trim().is_empty() {
+        "[]".to_string()
+    } else {
+        format!("[\"{}\"]", escape(card))
+    };
     format!(
-        "---\ntype: chat\ncard: \"{}\"\nchat: \"{}\"\ntitle: \"{}\"\nupdated: \"{}\"\nmessages: {}\n---\n\n# {}\n",
-        escape(card),
-        chat_id,
+        "---\ntype: chat\nbook: \"{}\"\nchat: \"{}\"\ntitle: \"{}\"\ncard: \"{}\"\nvolume: {}\nstart: \"{}\"\nend: \"{}\"\nmessages: {}\ncharacters: {}\n---\n\n# {}\n",
+        escape(&book),
+        escape(chat_id),
         escape(title),
-        updated,
-        rows.len(),
+        escape(card),
+        volume,
+        iso_time(start),
+        iso_time(end),
+        messages,
+        characters,
         title
     )
+}
+
+/// 时间写成 ISO（`2026-12-03T21:14:00`），Dataview 才认成日期类型。
+fn iso_time(t: &str) -> String {
+    let t = t.trim();
+    if t.len() > 10 && t.as_bytes()[10] == b' ' {
+        let mut out = String::with_capacity(t.len());
+        out.push_str(&t[..10]);
+        out.push('T');
+        out.push_str(&t[11..]);
+        out
+    } else {
+        t.to_string()
+    }
+}
+
+/// 切出 frontmatter（含首尾 `---`）与正文；没有 frontmatter 时前半为空。
+fn split_front(text: &str) -> (&str, &str) {
+    let Some(rest) = text.strip_prefix("---") else {
+        return ("", text);
+    };
+    let Some(idx) = rest.find("\n---") else {
+        return ("", text);
+    };
+    let Some(nl) = rest[idx + 4..].find('\n') else {
+        return (text, "");
+    };
+    let end = 3 + idx + 4 + nl + 1;
+    (&text[..end], &text[end..])
+}
+
+/// 读 frontmatter 里的单个标量字段（去掉包裹的引号）。
+fn front_field<'a>(front: &'a str, key: &str) -> Option<&'a str> {
+    for line in front.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.trim() == key {
+            return Some(v.trim().trim_matches('"'));
+        }
+    }
+    None
 }
 
 fn block(row: &MessageRow, card: &str) -> String {
@@ -741,6 +839,17 @@ mod tests {
         let parsed = Vault::parse_file(&path).unwrap();
         assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[2].content, "晚安");
+
+        // frontmatter 要留成 Dataview 能查的形状，且追加后统计字段同步更新
+        let text = fs::read_to_string(&path).unwrap();
+        let (front, _) = split_front(&text);
+        assert_eq!(front_field(front, "type"), Some("chat"));
+        assert_eq!(front_field(front, "book"), Some("苏菲18"));
+        assert_eq!(front_field(front, "chat"), Some("chat-1794867732162-1"));
+        assert_eq!(front_field(front, "volume"), Some("1"));
+        assert_eq!(front_field(front, "start"), Some("2026-12-03T21:14:00"));
+        assert_eq!(front_field(front, "messages"), Some("3"));
+        assert_eq!(front_field(front, "characters"), Some("[\"苏菲\"]"));
 
         let _ = fs::remove_dir_all(&p);
     }
