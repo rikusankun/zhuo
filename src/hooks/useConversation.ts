@@ -15,6 +15,8 @@ export type UseConversationData = {
   usage: number | null;
   promptChars: number | null;
   promptTokens: number | null;
+  /** 正在流入的最新一段文字。单独存放，避免每个 token 都把整段历史重渲染一遍。 */
+  streamText: string;
   abort: React.MutableRefObject<AbortController | null>;
 };
 
@@ -50,6 +52,7 @@ export function useConversation(
   const [usage, setUsage] = useState<number | null>(null);
   const [promptChars, setPromptChars] = useState<number | null>(null);
   const [promptTokens, setPromptTokens] = useState<number | null>(null);
+  const [streamText, setStreamText] = useState<string>('');
   // 被重生成替换掉的旧回复，按消息 id 存：{ "12": ["旧版1", "旧版2"] }
   const [swipes, setSwipes] = useState<Record<string, string[]>>({});
 
@@ -72,6 +75,7 @@ export function useConversation(
   // Refs 用于解决闭包陷阱和引用不稳定问题
   const abort = useRef<AbortController | null>(null);
   const locked = useRef(false);
+  const streamRef = useRef('');
   const selection = useRef({ cardId, chatId });
   const historyVersion = useRef(0);
   
@@ -104,6 +108,8 @@ export function useConversation(
     setUsage(null); 
     setPromptChars(null); 
     setPromptTokens(null);
+    streamRef.current = '';
+    setStreamText('');
     setLoading(Boolean(cardId));
     
     if (cardId) {
@@ -130,6 +136,8 @@ export function useConversation(
     setUsage(null); 
     setPromptChars(null); 
     setPromptTokens(null);
+    streamRef.current = '';
+    setStreamText('');
     
     if (!chatId) {
       setLoading(false);
@@ -267,6 +275,8 @@ export function useConversation(
       setUsage(null); 
       setPromptChars(null); 
       setPromptTokens(null);
+      streamRef.current = '';
+      setStreamText('');
       
       // 乐观更新 UI
       setMessages(regenerate 
@@ -294,18 +304,16 @@ export function useConversation(
         
         if (typeof event.token === 'string') {
           received = true;
-          setMessages(rows => rows.map((m, i) => 
-            i === rows.length - 1 ? { ...m, content: m.content + event.token } : m
-          ));
+          // 只更新这一小段，历史消息数组保持不动
+          streamRef.current += event.token;
+          setStreamText(streamRef.current);
         }
         
         // 应用正则替换：仅在尚未收到任何 token 时，才用 raw_content/processed 作为兜底。
         // 已收到 token 时，以 token 累积为准，避免 raw_content 覆盖已累积的内容导致“只显示一个字符”。
         if (!received && (typeof event.raw_content === 'string' || typeof event.processed === 'string')) {
-          setMessages(rows => rows.map((m, i) => i === rows.length - 1
-            ? { ...m, content: applyRegex(event.processed ?? event.raw_content ?? '', regexRef.current) } 
-            : m
-          ));
+          streamRef.current = applyRegex(event.processed ?? event.raw_content ?? '', regexRef.current);
+          setStreamText(streamRef.current);
         }
         
         if (typeof event.usage?.total_tokens === 'number') setUsage(event.usage.total_tokens);
@@ -319,6 +327,8 @@ export function useConversation(
         void api.history.get(active).then(rows => {
           if (!isApiError(rows) && isCurrent()) setMessages(display(rows));
         }).catch(() => {});
+        setStreamText('');
+        streamRef.current = '';
       }
       
     } catch (e) {
@@ -326,11 +336,17 @@ export function useConversation(
         if ((e as Error).name === 'AbortError') addToast('info', '已停止生成');
         else addToast('error', String(e));
         
-        // 如果完全没收到内容，回滚 UI
-        if (!received) { 
+        // 已经流出了一部分：留在气泡里，别凭空消失
+        if (received && streamRef.current) {
+          const partial = streamRef.current;
+          setMessages(rows => rows.map((m, i) =>
+            i === rows.length - 1 ? { ...m, content: partial } : m));
+        } else if (!received) { 
           setMessages(previous); 
           if (!regenerate) setInput(text); 
         }
+        setStreamText('');
+        streamRef.current = '';
       }
     } finally {
       locked.current = false; 
@@ -435,7 +451,7 @@ export function useConversation(
   return {
     data: { 
       chats, chatId, messages, input, busy, loading, 
-      usage, promptChars, promptTokens, abort 
+      usage, promptChars, promptTokens, streamText, abort 
     },
     actions: { 
       setInput, newChat, deleteChat, renameChat, selectChat, send, regenerate,

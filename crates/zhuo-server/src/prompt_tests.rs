@@ -43,13 +43,13 @@ fn final_prompt_keeps_only_recent_six_and_never_exceeds_limit() {
     );
     assert!(messages.len() <= MAX_HISTORY_MESSAGES + 2);
     assert!(messages
-        .iter()
-        .any(|message| message.content.starts_with("当前")));
+        .last()
+        .is_some_and(|message| message.content.contains("当前")));
     assert_eq!(messages.last().unwrap().role, "user");
 }
 
 #[test]
-fn retrieved_context_and_state_share_the_first_system_message() {
+fn retrieved_context_and_state_ride_in_the_last_user_message() {
     let messages = assemble_rag_messages(
         "base",
         Some("[检索]\n设定"),
@@ -57,9 +57,9 @@ fn retrieved_context_and_state_share_the_first_system_message() {
         &[],
         "hi",
     );
+    // system 只放人设与写作规则，多轮之间保持不变，命中 Ollama 前缀缓存
     assert_eq!(messages[0].role, "system");
-    assert!(messages[0].content.starts_with("base\n\n[检索]"));
-    assert!(messages[0].content.contains("[当前状态]\n位置：冬堡"));
+    assert_eq!(messages[0].content, "base");
     assert_eq!(
         messages
             .iter()
@@ -67,6 +67,11 @@ fn retrieved_context_and_state_share_the_first_system_message() {
             .count(),
         1
     );
+    let last = messages.last().unwrap();
+    assert_eq!(last.role, "user");
+    assert!(last.content.contains("[检索]\n设定"));
+    assert!(last.content.contains("[当前状态]\n位置：冬堡"));
+    assert!(last.content.ends_with("hi"));
 }
 
 #[test]

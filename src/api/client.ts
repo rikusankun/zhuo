@@ -177,6 +177,7 @@ export const api = {
   },
   ollama: {
     models: () => requestJson<{ models?: string[] }>('/api/ollama/tags'),
+    warmup: () => requestJson<{ ok: boolean; model?: string }>('/api/warmup', jsonBody('POST', {})),
   },
   compatibility: {
     get: () => requestJson<{

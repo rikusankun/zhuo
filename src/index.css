@@ -492,3 +492,8 @@ body::before{
 .persona-tools .danger-icon{padding:4px 6px}
 .persona-tools .danger-icon:hover{color:#ff9aa4;border-color:rgba(229,102,122,.5)}
 
+
+/* v4：长对话分段与流式光标 */
+.show-earlier{align-self:center;margin:10px auto 4px;font-size:12px;display:inline-flex;align-items:center;gap:6px}
+.message.streaming .message-content .caret{display:inline-block;width:7px;height:15px;margin-left:2px;background:currentColor;opacity:.5;vertical-align:-2px;animation:zhuo-caret 1s steps(2) infinite}
+@keyframes zhuo-caret{50%{opacity:0}}

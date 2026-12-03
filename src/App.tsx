@@ -44,7 +44,7 @@ function AppContent() {
   const { data: { memories, memoryTotal, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory } } = useMemory(cardId);
   const { data: { compat, regexScripts }, actions: { importAsset, exportCard } } = useAssetManager({ connection, cardId });
   const context = useMemo(() => ({ persona, lore_entries: lore }), [persona, lore]);
-  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
+  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
 
   const handleDeleteCard = useCallback(async (item: Card) => {
     await characterDeleteCard(item);
@@ -66,6 +66,9 @@ function AppContent() {
       })
       .catch(() => addToast('error', '无法连接后端，请先运行 npm run start。')); 
   }, []);
+
+  // 提前把模型读进显存：读 18GB 权重比生成还慢，别让第一条消息等
+  useEffect(() => { void api.ollama.warmup().catch(() => {}); }, []);
 
   useEffect(() => { 
     if (!panel) { 
@@ -138,7 +141,7 @@ function AppContent() {
         )}
 
         <ChatView
-          messages={messages} card={card} busy={busy} loading={loading} cardId={cardId}
+          messages={messages} card={card} busy={busy} loading={loading} streaming={streamText} cardId={cardId}
           newChat={newChat} regenerate={regenerate}
           onEdit={editMessage} onDelete={(id) => { void deleteMessage(id); }}
           onSwipe={cycleSwipe} swipeCount={swipeCount}

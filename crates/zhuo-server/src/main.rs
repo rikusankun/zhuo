@@ -151,7 +151,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/compatibility/preset", post(routes::import_preset))
         .route("/api/compatibility/regex", post(routes::import_regex))
-        .route("/api/chat", post(routes::chat))
+        .route("/api/chat", post(routes::chat::chat))
+        .route("/api/warmup", post(routes::chat::warmup))
         .route(
             "/api/chats",
             get(routes::list_chats).post(routes::create_chat),

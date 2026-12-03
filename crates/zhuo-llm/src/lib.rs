@@ -253,6 +253,7 @@ pub struct StreamConfig<'a> {
     /// 建议：["\n{user_name}:", "\n{user_name}：", "\n{char_name}:", "\n{char_name}："]。
     /// 带 \n 前缀和冒号后缀，只匹配发言标记，不会把角色名字出现在对话正文中时误切。
     /// OpenAI 兼容层最多 4 个，内部自动截断；Ollama 原生无此限制。
+    pub keep_alive: Option<&'a str>,
     pub stop: Option<&'a [String]>,
 }
 
@@ -334,6 +335,10 @@ fn ollama_native_body(cfg: &StreamConfig<'_>, messages: &[Msg], num_gpu: i64) ->
     });
     if cfg.response_format == Some("json_object") {
         body["format"] = json!("json");
+    }
+    // 闲置后不要立刻卸载模型：重读 18GB 权重比生成本身还慢。
+    if let Some(keep) = cfg.keep_alive {
+        body["keep_alive"] = json!(keep);
     }
     body
 }
@@ -608,6 +613,7 @@ pub async fn stream_chat(
         repetition_penalty: None,
         num_gpu: None,
         ollama_native: false,
+        keep_alive: None,
         stop: None,
     };
     stream_chat_ex(&cfg, messages, on_token).await.map(|_| ())
@@ -880,6 +886,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: Some(99),
             ollama_native: true,
+            keep_alive: None,
             stop: None,
         };
         let err = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -929,6 +936,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: None,
         };
         let msgs = vec![Msg::user("hi")];
@@ -989,6 +997,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: None,
         };
         let msgs = vec![Msg::user("hi")];
@@ -1055,6 +1064,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: Some(0),
             ollama_native: true,
+            keep_alive: None,
             stop: None,
         };
         let out = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -1100,6 +1110,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: Some(99),
             ollama_native: true,
+            keep_alive: None,
             stop: None,
         };
         let out = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -1128,6 +1139,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: Some(99),
             ollama_native: false,
+            keep_alive: None,
             stop: None,
         };
         let out = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -1170,6 +1182,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: None,
         };
         let error = stream_chat_ex_with_first_token_timeout(
@@ -1231,6 +1244,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: None,
         };
         let result = stream_chat_ex_with_first_token_timeout(
@@ -1264,6 +1278,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: Some(&stop_strings),
         };
         let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -1293,6 +1308,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: None,
         };
         let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -1326,6 +1342,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: Some(empty),
         };
         let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
@@ -1366,6 +1383,7 @@ mod tests {
             repetition_penalty: None,
             num_gpu: None,
             ollama_native: false,
+            keep_alive: None,
             stop: Some(&stop_strings),
         };
         let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)

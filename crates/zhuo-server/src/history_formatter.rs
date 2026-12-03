@@ -36,6 +36,14 @@ pub fn assemble_rag_messages_with_budget(
     history.reverse();
     let mut input = input.to_string();
 
+    // 背景块前面那句说明也算进预算，否则最终体积会超出上限
+    let reserve = if retrieval.is_some() || state.is_some() {
+        CONTEXT_HEADER.chars().count() + 3
+    } else {
+        0
+    };
+    let budget = budget.saturating_sub(reserve);
+
     while prompt_chars_parts(&system, retrieval.as_deref(), state.as_deref(), &history, &input)
         > budget
         && !history.is_empty()
@@ -52,13 +60,40 @@ pub fn assemble_rag_messages_with_budget(
         input = truncate(&input, input.chars().count().saturating_sub(excess));
     }
 
-    let system = combined_system(&system, retrieval.as_deref(), state.as_deref());
+    // 稳定前缀优先：system 与历史在多轮之间基本不变，Ollama 才能复用 KV 缓存、
+    // 只预填新增的那几段。检索块每轮都在变，放进最后一条 user 消息，不再污染前缀。
+    let context = context_block(retrieval.as_deref(), state.as_deref());
     let mut messages = vec![Msg::system(system)];
     messages.extend(history);
-    messages.push(Msg::user(input));
+    messages.push(Msg::user(match context {
+        Some(ctx) => format!("{ctx}\n\n{input}"),
+        None => input,
+    }));
     messages
 }
 
+/// 背景块的说明行：提醒模型这是参考资料，别复述。
+const CONTEXT_HEADER: &str =
+    "【以下是背景资料，仅供你参考，不要在回复里复述或提到这段说明】";
+
+/// 检索到的记忆/设定/前情提要，拼成一段标注清楚的背景块。
+fn context_block(retrieval: Option<&str>, state: Option<&str>) -> Option<String> {
+    let mut out = String::new();
+    for text in [retrieval, state]
+        .into_iter()
+        .flatten()
+        .filter(|text| !text.trim().is_empty())
+    {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(text);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(format!("{CONTEXT_HEADER}\n{out}"))
+}
 pub fn assemble_rag_messages(
     system: &str,
     retrieval: Option<&str>,

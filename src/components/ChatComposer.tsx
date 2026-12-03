@@ -15,7 +15,7 @@ export type ChatComposerProps = {
   promptTokens: number | null;
   usage: number | null;
   loreHits: (text: string) => import('../api/client').Lore[];
-  connection?: { provider?: string; base_url?: string; model?: string };
+  connection?: { provider?: string; base_url?: string; model?: string; context_tokens?: number | null };
 };
 
 const shortModel = (model?: string) => {
@@ -66,13 +66,15 @@ export function ChatComposer({
       setImages([]);
     }
   }, [input, images]);
+  // 与后端 budget_chars 保持一致：context_tokens * 62 / 100，下限 1200
+  const budgetChars = Math.max(1200, Math.floor(((connection?.context_tokens ?? 4096) * 62) / 100));
   return (
     <div className="composer-wrap">
       {(promptChars !== null || usage) && (
         <div className="usage">
           {promptChars !== null && (
             <>
-              提示词 {promptChars}/1500 字
+              提示词 {promptChars}/{budgetChars} 字
               {promptTokens !== null ? ` · 估算 ${promptTokens} tokens` : ''}
             </>
           )}

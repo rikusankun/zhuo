@@ -274,6 +274,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 repetition_penalty: Some(connection_clone.repetition_penalty),
                 num_gpu: (connection_clone.provider == "ollama").then_some(connection_clone.num_gpu).flatten(),
                 ollama_native: native,
+                keep_alive: Some("30m"),
                 stop: Some(&stop_strings),
             };
             let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
@@ -597,6 +598,41 @@ fn strip_speaker<'a>(line: &'a str, speaker: &str) -> Option<&'a str> {
     } else {
         None
     }
+}
+
+/// 预热：打开会话时把主模型先读进显存，免得第一条消息干等二十秒。
+/// 只发一个两字请求，结果丢弃；失败无所谓（比如服务没开）。
+pub async fn warmup(State(st): State<ServerState>) -> Json<serde_json::Value> {
+    let connection = connection_settings(&st);
+    if connection.provider != "ollama" {
+        return Json(json!({ "ok": false, "skipped": "only ollama needs warmup" }));
+    }
+    let native = uses_native_ollama(&connection, st.ollama_native);
+    let base = api_base_url(&connection, native);
+    let model = connection.model.clone();
+    let reported = model.clone();
+    tokio::spawn(async move {
+        let cfg = StreamConfig {
+            base_url: base.as_str(),
+            api_key: connection.api_key.as_str(),
+            model: model.as_str(),
+            include_usage: false,
+            dump_path: None,
+            response_format: None,
+            temperature: Some(0.0),
+            max_tokens: Some(1),
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            repetition_penalty: None,
+            num_gpu: connection.num_gpu,
+            ollama_native: native,
+            keep_alive: Some("30m"),
+            stop: None,
+        };
+        let _ = zhuo_llm::stream_chat_ex(&cfg, &[zhuo_llm::Msg::user("hi")], |_| true).await;
+    });
+    Json(json!({ "ok": true, "model": reported }))
 }
 
 #[cfg(test)]

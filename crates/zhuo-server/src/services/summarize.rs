@@ -275,6 +275,7 @@ async fn call_model(
         repetition_penalty: None,
         num_gpu,
         ollama_native: native,
+        keep_alive: None,
         stop: None,
     };
     let outcome = tokio::time::timeout(
