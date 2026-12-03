@@ -115,19 +115,31 @@ impl StoreHub {
     }
 
     pub fn rename_chat(&self, id: &str, title: &str) -> Result<usize> {
+        let old = self.global().get_chat(id).ok().flatten().map(|c| c.title);
         let n = self.global().rename_chat(id, title)?;
         let _ = self.with_chat(id, |chat| chat.set_title(title));
+        if let Some(old) = old {
+            if old != title {
+                let _ = self.vault().rename_book(&old, title);
+            }
+        }
         Ok(n)
     }
 
-    /// 删除会话：全局索引 + 会话库目录一起清掉。
+    /// 删除会话：全局索引 + 会话库目录一起清掉，Markdown 里的书移进回收站。
     pub fn delete_chat(&self, id: &str) -> Result<usize> {
+        let title = self.global().get_chat(id).ok().flatten().map(|c| c.title);
         self.close_chat(id);
         let n = self.global().delete_chat(id)?;
         let dir = self.layout().chat_dir(id);
         if dir.is_dir() {
             std::fs::remove_dir_all(&dir)
                 .with_context(|| format!("remove chat dir: {}", dir.display()))?;
+        }
+        if let Some(title) = title {
+            if let Err(e) = self.vault().trash_book(&title) {
+                eprintln!("[vault] 会话已删，但 Markdown 书没移进回收站：{e:#}");
+            }
         }
         Ok(n)
     }
@@ -142,6 +154,7 @@ impl StoreHub {
             if dir.is_dir() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            let _ = self.vault().trash_book(&chat.title);
             removed += 1;
         }
         Ok(removed)

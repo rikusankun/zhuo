@@ -196,10 +196,23 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/vault/export", post(routes::export_vault))
         .layer(middleware::from_fn(cors))
-        .with_state(st);
+        .with_state(st.clone());
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("  监听       : http://127.0.0.1:{port}");
+
+    // 启动时顺手清一次：上次删除会话时被 Obsidian 占住、没移走的书
+    {
+        let bg = st.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let n = routes::vault::prune_orphan_books(&bg);
+            if n > 0 {
+                println!("[vault] 启动清理：{n} 本已删会话的旧目录移进 _回收站");
+            }
+        });
+    }
+
     axum::serve(listener, app).await?;
     Ok(())
 }

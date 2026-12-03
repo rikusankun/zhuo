@@ -240,7 +240,7 @@ export function SettingsPanel({
         </button>
       </div>
       {vaultNote && <small className="settings-help">{vaultNote}</small>}
-      <small className="settings-help">每条对话是一个文件夹（一本书）：正文/ 放剧情，角色/ 道具/ 地点/ 事件/ 设定/ 放这个世界的东西，摘要/ 放折叠后的提要。用 Obsidian 打开这个文件夹即可阅读、搜索、双链。</small>
+      <small className="settings-help">每条对话是一个文件夹（一本书）：正文/ 放剧情，角色/ 道具/ 地点/ 事件/ 设定/ 放这个世界的东西，摘要/ 放折叠后的提要。删对话时书会移进 _回收站/，不会直接删掉。</small>
     </div>
   );
 }

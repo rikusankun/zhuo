@@ -32,6 +32,8 @@ pub const VAULT_DIR: &str = "vault";
 
 const BODY_DIR: &str = "正文";
 const SUMMARY_DIR: &str = "摘要";
+/// 删掉的会话放这里，不直接抹盘。
+const TRASH_DIR: &str = "_回收站";
 /// 每本书默认建好的分类目录；用户可自行增删。
 pub const CATEGORIES: [&str; 5] = ["角色", "道具", "地点", "事件", "设定"];
 /// 单卷上限：超过就开下一卷，避免一个 md 越写越大。
@@ -84,6 +86,12 @@ impl Vault {
         self.root.join(safe_name(book, 40))
     }
 
+    /// 会话标题 → 目录名（供上层比对孤儿目录）。
+    pub fn book_name(book: &str) -> String {
+        let book = if book.trim().is_empty() { "未命名" } else { book };
+        safe_name(book, 40)
+    }
+
     /// 建好一本书的内部结构（幂等）。
     pub fn ensure_book(&self, book: &str) -> Result<PathBuf> {
         let dir = self.book_dir(book);
@@ -122,6 +130,62 @@ impl Vault {
     /// 兼容旧签名：会话文件就是该书当前卷的正文。
     pub fn chat_file(&self, _card: &str, _chat_id: &str, title: &str) -> PathBuf {
         self.body_file(title)
+    }
+
+    /// 改名：目录跟着会话标题走。
+    pub fn rename_book(&self, old: &str, new: &str) -> Result<()> {
+        let from = self.book_dir(old);
+        let to = self.book_dir(new);
+        if !from.is_dir() || from == to || to.exists() {
+            return Ok(());
+        }
+        if fs::rename(&from, &to).is_ok() {
+            return Ok(());
+        }
+        // 目录被占用时逐个搬
+        fs::create_dir_all(&to)?;
+        let mut failed = 0usize;
+        move_children(&from, &to, &mut failed)?;
+        prune_empty_dirs(&from);
+        Ok(())
+    }
+
+    /// 删会话：书移进 `vault/_回收站/`，不直接抹掉，随时能翻回去。
+    pub fn trash_book(&self, book: &str) -> Result<bool> {
+        let from = self.book_dir(book);
+        if !from.is_dir() {
+            return Ok(false);
+        }
+        let trash = self.root.join(TRASH_DIR);
+        fs::create_dir_all(&trash)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let name = from
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("未命名")
+            .to_string();
+        let mut to = trash.join(format!("{name} {stamp}"));
+        let mut i = 2;
+        while to.exists() {
+            to = trash.join(format!("{name} {stamp} ({i})"));
+            i += 1;
+        }
+        // 首选整体改名；Obsidian 常会占住目录导致改名被拒，那就逐个文件搬过去。
+        if fs::rename(&from, &to).is_ok() {
+            return Ok(true);
+        }
+        fs::create_dir_all(&to)?;
+        let mut failed = 0usize;
+        move_children(&from, &to, &mut failed)?;
+        // 搬空的目录自底向上删掉
+        prune_empty_dirs(&from);
+        if failed > 0 {
+            anyhow::bail!("{failed} 个文件被占用，留在原处：{}", from.display());
+        }
+        Ok(true)
     }
 
     /// 全量写入（首次导出、或重新生成某轮时用）。
@@ -196,7 +260,15 @@ impl Vault {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    stack.push(path);
+                    // 回收站、Obsidian 配置不参与统计
+                    let skip = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|n| n.starts_with('.') || n == TRASH_DIR)
+                        .unwrap_or(false);
+                    if !skip {
+                        stack.push(path);
+                    }
                 } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
                     if let Ok(rows) = Self::parse_file(&path) {
                         if !rows.is_empty() {
@@ -305,7 +377,7 @@ impl Vault {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_string();
-            if name.starts_with('.') {
+            if name.starts_with('.') || name == TRASH_DIR {
                 continue;
             }
             // 书里一定有正文目录或某个分类目录；旧结构（会话/书架）没有
@@ -534,6 +606,47 @@ fn safe_name(raw: &str, max_chars: usize) -> String {
     } else {
         trimmed
     }
+}
+
+/// 目录改名被占用时的退路：逐个把文件和子目录搬到目标，搬不动的留下并计数。
+fn move_children(from: &Path, to: &Path, failed: &mut usize) -> Result<()> {
+    let Ok(entries) = fs::read_dir(from) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            fs::create_dir_all(&dst)?;
+            move_children(&src, &dst, failed)?;
+            let _ = fs::remove_dir(&src);
+        } else if fs::rename(&src, &dst).is_err() {
+            // 跨盘或被占用：复制后删源，删不掉也算失败（源还在，不会丢）
+            match fs::copy(&src, &dst) {
+                Ok(_) => {
+                    if fs::remove_file(&src).is_err() {
+                        *failed += 1;
+                    }
+                }
+                Err(_) => *failed += 1,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 自底向上删掉空目录（非空就留着）。
+fn prune_empty_dirs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            prune_empty_dirs(&path);
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 fn short_hash(s: &str) -> u64 {

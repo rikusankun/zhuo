@@ -133,6 +133,32 @@ fn sync_worldbook_to_shelf(st: &ServerState) -> usize {
     spread_worldbook_to_books(st, &shelf_entries(&book))
 }
 
+/// 清理孤儿书：会话已经不在了，库里的目录移进回收站。
+pub fn prune_orphan_books(st: &ServerState) -> usize {
+    let Ok(chats) = st.hub.list_chats(None) else {
+        return 0;
+    };
+    let expected: Vec<String> = chats
+        .iter()
+        .map(|c| zhuo_memory::vault::Vault::book_name(&c.title))
+        .collect();
+    let vault = st.hub.vault();
+    let Ok(books) = vault.list_books() else {
+        return 0;
+    };
+    let mut n = 0;
+    for (name, _) in books {
+        if !expected.iter().any(|e| e == &name) {
+            match vault.trash_book(&name) {
+                Ok(true) => n += 1,
+                Ok(false) => {}
+                Err(e) => eprintln!("[vault] 旧书 {name} 没能移进 _回收站：{e:#}"),
+            }
+        }
+    }
+    n
+}
+
 /// GET /api/vault —— 当前库位置与规模
 pub async fn get_vault(State(st): State<ServerState>) -> Json<serde_json::Value> {
     Json(vault_info(&st))
@@ -172,14 +198,17 @@ pub async fn export_vault(
         for card in st.list_cards() {
             let _ = st.hub.remember_card_label(&card.id, &card.name);
         }
-        // 世界书同步进书架
+        // 世界书同步进书里
         let shelf_files = sync_worldbook_to_shelf(&st);
+        // 已删掉的会话，书也一起收进回收站
+        let trashed = prune_orphan_books(&st);
         return match st.hub.export_all_md() {
             Ok((chats, messages)) => Json(json!({
                 "ok": true,
                 "chats": chats,
                 "messages": messages,
                 "shelf_files": shelf_files,
+                "trashed": trashed,
                 "vault": vault_info(&st),
             })),
             Err(e) => Json(json!({"error": format!("{e:#}")})),
