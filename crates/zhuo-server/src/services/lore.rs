@@ -146,6 +146,109 @@ pub fn vault_lore_entries(book: &str, entries: &[zhuo_memory::vault::BookEntry])
         .collect()
 }
 
+/// 实体档案：从角色/地点/道具/事件笔记里挑出跟这句话最相关的几份，塞进提示词。
+/// 关键词检索抓不到「苏菲的师父」这种关系提问，实体笔记里有「维尔 是 苏菲的导师」就能命中。
+pub fn entity_block(
+    vault: &zhuo_memory::vault::Vault,
+    book: &str,
+    query: &str,
+    limit: usize,
+    max_chars: usize,
+) -> Option<String> {
+    const STOP: [&str; 10] = [
+        "什么", "怎么", "一下", "这个", "那个", "我们", "他们", "自己", "现在", "还是",
+    ];
+    let tokens: Vec<String> = zhuo_memory::seg(query)
+        .split_whitespace()
+        .filter(|t| t.chars().count() >= 2 && !STOP.contains(t))
+        .map(|t| t.to_string())
+        .collect();
+    if tokens.is_empty() || book.trim().is_empty() {
+        return None;
+    }
+    let root = vault.book_dir(book);
+    let mut scored: Vec<(i32, String, String)> = Vec::new();
+    for category in ["角色", "地点", "道具", "事件"] {
+        let dir = root.join(category);
+        let Ok(files) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !text.contains("type: entity") {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let mut score = 0;
+            if !name.is_empty() && query.contains(&name) {
+                score += 6; // 问句里直接点了名
+            }
+            for token in &tokens {
+                if name.contains(token.as_str()) {
+                    score += 3;
+                } else if text.contains(token.as_str()) {
+                    score += 1;
+                }
+            }
+            if score > 0 {
+                scored.push((score, name, category.to_string()));
+            }
+        }
+    }
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut out = String::from("【实体档案】\n");
+    let mut used = 0usize;
+    for (_, name, category) in scored.into_iter().take(limit) {
+        let Ok(text) = std::fs::read_to_string(root.join(&category).join(format!("{name}.md")))
+        else {
+            continue;
+        };
+        let mut body = String::new();
+        let mut in_memory = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("## 记忆") {
+                in_memory = true;
+                continue;
+            }
+            if line.starts_with("## ") {
+                in_memory = false;
+            }
+            if in_memory && line.starts_with("- ") && body.lines().count() < 8 {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        if body.trim().is_empty() {
+            continue;
+        }
+        let block = format!("### {name}（{category}）\n{body}");
+        let len = block.chars().count();
+        if used + len > max_chars {
+            break;
+        }
+        used += len;
+        out.push_str(&block);
+    }
+    if used == 0 {
+        return None;
+    }
+    Some(out)
+}
+
 fn push_lore_entry(
     out: &mut Vec<LoreEntry>,
     source_key: String,
@@ -267,6 +370,31 @@ mod tests {
             depth: Some(2),
             enabled,
         }
+    }
+
+    #[test]
+    fn entity_block_finds_people_by_relation_words() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_eblock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::vault::Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+        vault
+            .append_entity_fact("测试书", "角色", "维尔", "[关系] 维尔 是 苏菲的导师 #角色")
+            .unwrap();
+        vault
+            .append_entity_fact("测试书", "地点", "冬堡", "[设定] 冬堡 在 北境 #地点")
+            .unwrap();
+
+        // 问句没出现「维尔」，但提到苏菲和师父 → 命中维尔的档案
+        let block = entity_block(&vault, "测试书", "苏菲的师父是谁？", 2, 800).unwrap();
+        assert!(block.contains("维尔"), "{block}");
+        assert!(block.contains("苏菲的导师"), "{block}");
+        // 空查询、无关查询都不硬塞
+        assert!(entity_block(&vault, "测试书", "", 2, 800).is_none());
+        assert!(entity_block(&vault, "测试书", "今天天气不错", 2, 800).is_none());
+
+        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]

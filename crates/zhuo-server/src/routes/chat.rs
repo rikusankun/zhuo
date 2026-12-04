@@ -157,10 +157,22 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             .map(|m| m.summary.trim().to_string())
             .filter(|s| !s.is_empty());
         let recap_chars = recap.as_ref().map(|s| s.chars().count()).unwrap_or(0);
-        let retrieval = match (recap, retrieval) {
-            (Some(recap), Some(rb)) => Some(format!("【前情提要】\n{recap}\n\n{rb}")),
-            (Some(recap), None) => Some(format!("【前情提要】\n{recap}")),
-            (None, other) => other,
+        // 实体档案：问句里点名或提到的人/地/物，直接把它的笔记摘进来
+        let entity = if book_title.trim().is_empty() {
+            None
+        } else {
+            lore::entity_block(&st.hub.vault(), &book_title, &req.message, 2, 800)
+        };
+        let retrieval = match (recap, entity, retrieval) {
+            (Some(recap), Some(entity), Some(rb)) => {
+                Some(format!("【前情提要】\n{recap}\n\n{entity}\n{rb}"))
+            }
+            (Some(recap), Some(entity), None) => Some(format!("【前情提要】\n{recap}\n\n{entity}")),
+            (Some(recap), None, Some(rb)) => Some(format!("【前情提要】\n{recap}\n\n{rb}")),
+            (Some(recap), None, None) => Some(format!("【前情提要】\n{recap}")),
+            (None, Some(entity), Some(rb)) => Some(format!("{entity}\n{rb}")),
+            (None, Some(entity), None) => Some(entity),
+            (None, None, other) => other,
         };
         let state = match mem.get_state(&card.id) {
             Ok(state) => state.and_then(|state| render_state(&state)),
