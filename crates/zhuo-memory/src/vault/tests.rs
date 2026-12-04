@@ -1,0 +1,485 @@
+use super::*;
+
+fn row(id: i64, role: &str, content: &str) -> MessageRow {
+    MessageRow {
+        id,
+        role: role.into(),
+        content: content.into(),
+        created_at: "2026-12-03 21:14:00".into(),
+    }
+}
+
+#[test]
+fn round_trip_preserves_messages() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_vault_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let rows = vec![
+        row(1, "user", "你还记得那件事吗？"),
+        row(2, "assistant", "记得。\n\n那本你不该碰的书。"),
+    ];
+    let path = vault
+        .write_chat("苏菲", "chat-1794867732162-1", "苏菲18", &rows)
+        .unwrap();
+    assert!(path.exists());
+    assert!(path.to_string_lossy().contains("苏菲18"));
+
+    let parsed = Vault::parse_file(&path).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].id, 1);
+    assert_eq!(parsed[0].content, "你还记得那件事吗？");
+    assert_eq!(parsed[1].role, "assistant");
+    assert!(parsed[1].content.contains("那本你不该碰的书"));
+
+    // 追加只增不改
+    vault
+        .append_rows(
+            "苏菲",
+            "chat-1794867732162-1",
+            "苏菲18",
+            &[row(3, "user", "晚安")],
+        )
+        .unwrap();
+    let parsed = Vault::parse_file(&path).unwrap();
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[2].content, "晚安");
+
+    // frontmatter 要留成 Dataview 能查的形状，且追加后统计字段同步更新
+    let text = fs::read_to_string(&path).unwrap();
+    let (front, _) = split_front(&text);
+    assert_eq!(front_field(front, "type"), Some("chat"));
+    assert_eq!(front_field(front, "book"), Some("苏菲18"));
+    assert_eq!(front_field(front, "chat"), Some("chat-1794867732162-1"));
+    assert_eq!(front_field(front, "volume"), Some("1"));
+    assert_eq!(front_field(front, "start"), Some("2026-12-03T21:14:00"));
+    assert_eq!(front_field(front, "messages"), Some("3"));
+    assert_eq!(front_field(front, "characters"), Some("[\"苏菲\"]"));
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn book_entries_round_trip() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_shelf_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let entries = vec![BookEntry {
+        title: "苏菲".into(),
+        category: "角色".into(),
+        keys: vec!["苏菲".into(), "sophie".into()],
+        secondary_keys: vec!["学院".into()],
+        content: "冬堡学院的学生，怕黑。".into(),
+        constant: false,
+        selective: true,
+        order: 100,
+        depth: Some(4),
+        enabled: true,
+    }];
+    vault.write_book("冬堡学院", &entries).unwrap();
+
+    let path = p.join("冬堡学院").join("角色").join("苏菲.md");
+    assert!(path.exists(), "分类目录应自动建好");
+    assert!(
+        p.join("冬堡学院").join("正文").is_dir(),
+        "每本书要有正文目录"
+    );
+    assert!(p.join("冬堡学院").join("道具").is_dir());
+
+    let back = vault.read_book("冬堡学院").unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].title, "苏菲");
+    assert_eq!(back[0].category, "角色");
+    assert_eq!(back[0].keys, vec!["苏菲", "sophie"]);
+    assert_eq!(back[0].order, 100);
+    assert!(back[0].content.contains("怕黑"));
+
+    let books = vault.list_books().unwrap();
+    assert_eq!(books, vec![("冬堡学院".to_string(), 1)]);
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn recap_lands_in_summary_dir() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_recap_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let path = vault
+        .write_summary(
+            "苏菲18",
+            "chat-1",
+            42,
+            "2026-12-03 21:14:00",
+            "两人从冬堡走到镇上。",
+        )
+        .unwrap();
+    assert!(path.ends_with("摘要/提要.md") || path.ends_with("摘要\\提要.md"));
+
+    let text = fs::read_to_string(&path).unwrap();
+    let (front, body) = split_front(&text);
+    assert_eq!(front_field(front, "type"), Some("recap"));
+    assert_eq!(front_field(front, "book"), Some("苏菲18"));
+    assert_eq!(front_field(front, "up_to_message"), Some("42"));
+    assert_eq!(front_field(front, "updated"), Some("2026-12-03T21:14:00"));
+    assert!(body.contains("冬堡"));
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn wikilinks_stay_in_store_and_strip_on_prompt() {
+    let lore = "---\ntype: lore\nbook: \"苏菲18\"\ncategory: \"设定\"\nkeys: [\"灵根\"]\nsecondary_keys: []\nconstant: true\nselective: true\norder: 0\ndepth: null\nenabled: true\n---\n\n[[灵根]]分五行，[[修真境界|境界]]共九层，见 [[万界大陆]]。\n";
+    let entry = parse_lore(lore).unwrap();
+    // 进库时保留双链，这样导出写回文件不会丢关系
+    assert_eq!(
+        entry.content,
+        "[[灵根]]分五行，[[修真境界|境界]]共九层，见 [[万界大陆]]。"
+    );
+    // 进提示词前才剥成纯文字
+    assert_eq!(
+        strip_wikilinks(&entry.content),
+        "灵根分五行，境界共九层，见 万界大陆。"
+    );
+    // 没有闭合的括号原样保留，不吞字
+    assert_eq!(strip_wikilinks("前 [[未闭合"), "前 [[未闭合");
+}
+
+#[test]
+fn manual_link_section_survives_reimport_and_reexport() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_links_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let entry = BookEntry {
+        title: "灵根".into(),
+        category: "设定".into(),
+        keys: vec!["灵根".into()],
+        secondary_keys: vec![],
+        content: "灵根分五行。".into(),
+        constant: true,
+        selective: true,
+        order: 0,
+        depth: None,
+        enabled: true,
+    };
+    vault
+        .write_book("测试书", std::slice::from_ref(&entry))
+        .unwrap();
+    let path = vault.book_dir("测试书").join("设定").join("灵根.md");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("\n## 相关\n\n- [[修真境界]] — 境界进阶的前提\n");
+    fs::write(&path, &text).unwrap();
+
+    // 读进库：关系段不进 content，双链保留
+    let read = vault.read_book("测试书").unwrap();
+    assert_eq!(read[0].content, "灵根分五行。");
+
+    // 再导出：手写的关系段必须还在
+    vault.write_book("测试书", &read).unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("## 相关"), "导出后丢掉了相关段");
+    assert!(after.contains("[[修真境界]]"), "导出后丢掉了双链");
+    assert!(after.contains("灵根分五行。"));
+
+    // 正文里带双链时，导出也不能把它们抹掉
+    let mut with_inline = read[0].clone();
+    with_inline.content = "灵根分五行，见 [[修真境界]]。".into();
+    let mut body = fs::read_to_string(&path).unwrap();
+    body = body.replace("灵根分五行。", "灵根分五行，见 [[修真境界]]。");
+    fs::write(&path, &body).unwrap();
+    vault
+        .write_book("测试书", std::slice::from_ref(&with_inline))
+        .unwrap();
+    let after_inline = fs::read_to_string(&path).unwrap();
+    assert!(
+        after_inline.contains("见 [[修真境界]]。"),
+        "导出把正文里的双链抹掉了"
+    );
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn snapshot_copies_books_and_prunes_old_ones() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_snap_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+    let book = vault.book_dir("测试书").join("设定");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(book.join("灵根.md"), "---\ntype: lore\n---\n\n灵根分五行。").unwrap();
+
+    // 造假的三份旧快照；新的一份进来后最老的 100 被裁掉
+    let snaps = p.join(SNAPSHOT_DIR);
+    for old in ["100", "200", "300"] {
+        fs::create_dir_all(snaps.join(old)).unwrap();
+    }
+    let created = vault.snapshot(3).unwrap().unwrap();
+    assert!(created.join("测试书").join("设定").join("灵根.md").exists());
+    assert!(!snaps.join("100").exists(), "最老的快照应被裁掉");
+    assert!(snaps.join("200").exists() && snaps.join("300").exists());
+    assert_eq!(
+        fs::read_dir(&snaps).unwrap().flatten().count(),
+        3,
+        "快照数量应被裁到 keep 份"
+    );
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn aliases_merge_into_existing_note() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_alias_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+    let dir = vault.book_dir("测试书").join("角色");
+    fs::create_dir_all(&dir).unwrap();
+
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "维尔", "- [关系] 维尔 是 导师 #角色")
+        .unwrap());
+    // 前缀包含 → 并入「维尔」
+    assert!(vault
+        .append_entity_fact(
+            "测试书",
+            "角色",
+            "维尔老师",
+            "- [关系] 维尔老师 教 魔法 #角色"
+        )
+        .unwrap());
+    // 两个字差一个字：保守不合并（可能是两个人），另开一份
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "维乐", "- [身份] 维乐 是 商贩 #角色")
+        .unwrap());
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["维乐.md".to_string(), "维尔.md".to_string()],
+        "两字名不合并: {names:?}"
+    );
+    let text = fs::read_to_string(dir.join("维尔.md")).unwrap();
+    assert!(text.contains("维尔老师 教 魔法"));
+
+    // 完全不同的名字照旧新开
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "- [身份] 苏菲 是 学生 #角色")
+        .unwrap());
+    assert!(dir.join("苏菲.md").is_file());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn edit_distance_is_char_based() {
+    assert_eq!(edit_distance("维尔", "维乐"), 1);
+    assert_eq!(edit_distance("冬堡", "冬堡城"), 1);
+    assert_eq!(edit_distance("苏菲", "苏菲儿"), 1);
+    assert_eq!(edit_distance("苏菲", "维尔"), 2);
+}
+
+#[test]
+fn entity_facts_append_once_per_file() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_entity_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "苏菲 是 冬堡学院的学生")
+        .unwrap());
+    // 同一句不重复写
+    assert!(!vault
+        .append_entity_fact("测试书", "角色", "苏菲", "苏菲 是 冬堡学院的学生")
+        .unwrap());
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "苏菲 住在 冬堡")
+        .unwrap());
+
+    let path = vault.book_dir("测试书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("type: entity"));
+    assert!(text.contains("category: \"角色\""));
+    assert_eq!(text.matches("冬堡学院的学生").count(), 1);
+    assert!(text.contains("苏菲 住在 冬堡"));
+    // 实体笔记不是世界书条目，不该被当成设定读回来
+    assert!(vault.read_book("测试书").unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn reclassify_moves_file_and_keeps_links() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_reclass_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    let entry = BookEntry {
+        title: "灵根".into(),
+        category: "设定".into(),
+        keys: vec!["灵根".into()],
+        secondary_keys: vec![],
+        content: "灵根分五行，见 [[修真境界]]。".into(),
+        constant: true,
+        selective: true,
+        order: 0,
+        depth: None,
+        enabled: true,
+    };
+    vault.write_book("测试书", &[entry]).unwrap();
+    let text = fs::read_to_string(vault.book_dir("测试书").join("设定").join("灵根.md")).unwrap();
+    assert!(
+        text.contains("tags: [\"lore\", \"设定\", \"灵根\"]"),
+        "{text}"
+    );
+
+    assert!(vault.move_to_category("测试书", "灵根", "道具").unwrap());
+    let moved = vault.book_dir("测试书").join("道具").join("灵根.md");
+    assert!(moved.is_file());
+    assert!(!vault
+        .book_dir("测试书")
+        .join("设定")
+        .join("灵根.md")
+        .exists());
+    let text = fs::read_to_string(&moved).unwrap();
+    assert!(text.contains("category: \"道具\""));
+    assert!(text.contains("tags: [\"lore\", \"道具\", \"灵根\"]"));
+    assert!(text.contains("[[修真境界]]"), "双链不能丢");
+    // 读回来还是同一条，只是类目变了
+    let back = vault.read_book("测试书").unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].category, "道具");
+    // 类目不在五类里就不动
+    assert!(!vault
+        .move_to_category("测试书", "灵根", "乱七八糟")
+        .unwrap());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn unsafe_names_stay_on_disk_safely() {
+    assert!(!safe_name("../etc/passwd", 40).contains('/'));
+    assert_ne!(safe_name("", 10), "");
+    assert_eq!(safe_name("苏菲18", 10), "苏菲18");
+}
+
+#[test]
+fn deleted_entity_note_is_not_resurrected() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_tomb_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "维尔", "[关系] 维尔 是 苏菲的导师")
+        .unwrap());
+    let path = vault.book_dir("测试书").join("角色").join("维尔.md");
+    assert!(path.is_file());
+
+    // 用户在 Obsidian 里删掉这份档案
+    fs::remove_file(&path).unwrap();
+    let sync = vault.sync_note_state("测试书").unwrap();
+    assert_eq!(sync.deleted, vec!["角色/维尔".to_string()]);
+    assert!(sync.restored.is_empty());
+
+    // 下一轮提取又提到维尔：不再重建，等于删除生效
+    assert!(!vault
+        .append_entity_fact("测试书", "角色", "维尔", "[关系] 维尔 是 苏菲的导师")
+        .unwrap());
+    assert!(!path.exists(), "删掉的笔记不该被复活");
+
+    // 换一条内容也不行，墓碑是按实体而不是按句子记的
+    assert!(!vault
+        .append_entity_fact("测试书", "角色", "维尔", "[事件] 维尔 离开了北境")
+        .unwrap());
+    assert!(!path.exists());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn restored_entity_note_clears_tombstone() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_restore_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    vault
+        .append_entity_fact("测试书", "地点", "冬堡", "[设定] 冬堡 在 北境")
+        .unwrap();
+    let path = vault.book_dir("测试书").join("地点").join("冬堡.md");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        vault.sync_note_state("测试书").unwrap().deleted,
+        vec!["地点/冬堡".to_string()]
+    );
+
+    // 用户自己把笔记放回来（内容照旧）
+    fs::write(&path, &original).unwrap();
+    let sync = vault.sync_note_state("测试书").unwrap();
+    assert_eq!(sync.restored, vec!["地点/冬堡".to_string()]);
+    assert!(sync.deleted.is_empty());
+
+    // 恢复之后又能正常追加
+    assert!(vault
+        .append_entity_fact("测试书", "地点", "冬堡", "[设定] 冬堡 有座法师学院")
+        .unwrap());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("法师学院"), "{text}");
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn user_written_entity_notes_are_adopted_once() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_adopt_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    let dir = vault.book_dir("测试书").join("事件");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("雪夜.md"),
+        "---\ntype: entity\ncategory: \"事件\"\n---\n\n# 雪夜\n\n## 记忆\n\n- 维尔的剑断在雪里\n",
+    )
+    .unwrap();
+
+    let first = vault.sync_note_state("测试书").unwrap();
+    assert_eq!(first.adopted, 1);
+    assert!(first.deleted.is_empty());
+    // 收编过的笔记，用户删掉也能被记账
+    fs::remove_file(dir.join("雪夜.md")).unwrap();
+    assert_eq!(
+        vault.sync_note_state("测试书").unwrap().deleted,
+        vec!["事件/雪夜".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&p);
+}

@@ -1,0 +1,507 @@
+//! 纯文本/文件小工具：frontmatter 读写、文件名安全化、正文块解析、快照与搬运。
+//! 只依赖标准库与 serde，不持有状态——状态都在 Vault 里。
+
+use super::*;
+
+// ---------- 序列化 ----------
+
+/// 正文文件的 frontmatter。字段固定下来后，Obsidian 的 Dataview 就能直接
+/// 按 book / volume / start / end / messages / characters 查询和排序。
+pub(crate) fn header(
+    card: &str,
+    chat_id: &str,
+    title: &str,
+    volume: usize,
+    start: &str,
+    end: &str,
+    messages: usize,
+) -> String {
+    let book = Vault::book_name(title);
+    let characters = if card.trim().is_empty() {
+        "[]".to_string()
+    } else {
+        format!("[\"{}\"]", escape(card))
+    };
+    format!(
+        "---\ntype: chat\nbook: \"{}\"\nchat: \"{}\"\ntitle: \"{}\"\ncard: \"{}\"\nvolume: {}\nstart: \"{}\"\nend: \"{}\"\nmessages: {}\ncharacters: {}\n---\n\n# {}\n",
+        escape(&book),
+        escape(chat_id),
+        escape(title),
+        escape(card),
+        volume,
+        iso_time(start),
+        iso_time(end),
+        messages,
+        characters,
+        title
+    )
+}
+
+/// 时间写成 ISO（`2026-12-03T21:14:00`），Dataview 才认成日期类型。
+pub(crate) fn iso_time(t: &str) -> String {
+    let t = t.trim();
+    if t.len() > 10 && t.as_bytes()[10] == b' ' {
+        let mut out = String::with_capacity(t.len());
+        out.push_str(&t[..10]);
+        out.push('T');
+        out.push_str(&t[11..]);
+        out
+    } else {
+        t.to_string()
+    }
+}
+
+/// 切出 frontmatter（含首尾 `---`）与正文；没有 frontmatter 时前半为空。
+pub(crate) fn split_front(text: &str) -> (&str, &str) {
+    let Some(rest) = text.strip_prefix("---") else {
+        return ("", text);
+    };
+    let Some(idx) = rest.find("\n---") else {
+        return ("", text);
+    };
+    let Some(nl) = rest[idx + 4..].find('\n') else {
+        return (text, "");
+    };
+    let end = 3 + idx + 4 + nl + 1;
+    (&text[..end], &text[end..])
+}
+
+/// 读 frontmatter 里的单个标量字段（去掉包裹的引号）。
+pub(crate) fn front_field<'a>(front: &'a str, key: &str) -> Option<&'a str> {
+    for line in front.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.trim() == key {
+            return Some(v.trim().trim_matches('"'));
+        }
+    }
+    None
+}
+
+pub(crate) fn block(row: &MessageRow, card: &str) -> String {
+    let speaker = if row.role == "assistant" { card } else { "我" };
+    format!(
+        "<!-- id:{} role:{} time:{} -->\n**{}**\n\n{}\n",
+        row.id,
+        row.role,
+        row.created_at,
+        speaker,
+        row.content.trim_end()
+    )
+}
+
+pub(crate) fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// 解析：以 `<!-- id:... -->` 为块边界，跳过首行的说话人。
+pub fn parse_markdown(text: &str) -> Vec<MessageRow> {
+    let mut out = Vec::new();
+    let mut cur: Option<(i64, String, String, String)> = None;
+
+    for line in text.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("<!-- id:") {
+            if let Some(done) = cur.take() {
+                out.push(finish(done));
+            }
+            let attrs = rest.trim_end_matches("-->").trim();
+            let mut id = 0i64;
+            let mut role = String::new();
+            let mut time = String::new();
+            for (i, part) in attrs.split_whitespace().enumerate() {
+                if i == 0 {
+                    id = part.parse().unwrap_or(0);
+                    continue;
+                }
+                if let Some((k, v)) = part.split_once(':') {
+                    match k {
+                        "role" => role = v.to_string(),
+                        "time" => time = v.to_string(),
+                        _ => {}
+                    }
+                }
+            }
+            cur = Some((id, role, time, String::new()));
+            continue;
+        }
+        if let Some(slot) = cur.as_mut() {
+            slot.3.push_str(line);
+            slot.3.push('\n');
+        }
+    }
+    if let Some(done) = cur.take() {
+        out.push(finish(done));
+    }
+    out
+}
+
+pub(crate) fn finish((id, role, time, body): (i64, String, String, String)) -> MessageRow {
+    let mut content = body.trim().to_string();
+    // 去掉开头一行 **说话人**
+    if content.starts_with("**") {
+        if let Some((first, rest)) = content.split_once('\n') {
+            if first.trim().ends_with("**") && first.matches("**").count() == 2 {
+                content = rest.trim().to_string();
+            }
+        }
+    }
+    MessageRow {
+        id,
+        role,
+        content,
+        created_at: time,
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("md.tmp");
+    fs::write(&tmp, bytes).with_context(|| format!("write tmp: {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("rename to: {}", path.display()))?;
+    Ok(())
+}
+
+/// 同名文件已存在时加序号，绝不覆盖别人的笔记。
+pub(crate) fn unique_path(dir: &Path, stem: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.md"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..1000 {
+        let candidate = dir.join(format!("{stem} {n}.md"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}.md", short_hash(stem)))
+}
+
+/// 一条世界书条目的 Markdown 形态：frontmatter 保留 ST 的全部触发字段。
+pub(crate) fn lore_block(book: &str, category: &str, entry: &BookEntry) -> String {
+    let keys = serde_json::to_string(&entry.keys).unwrap_or_else(|_| "[]".into());
+    let secondary = serde_json::to_string(&entry.secondary_keys).unwrap_or_else(|_| "[]".into());
+    let depth = entry
+        .depth
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    format!(
+        "---\ntype: lore\nbook: \"{}\"\ncategory: \"{}\"\ntags: {}\nkeys: {}\nsecondary_keys: {}\nconstant: {}\nselective: {}\norder: {}\ndepth: {}\nenabled: {}\n---\n\n{}\n",
+        escape(book),
+        escape(category),
+        lore_tags(category, entry),
+        keys,
+        secondary,
+        entry.constant,
+        entry.selective,
+        entry.order,
+        depth,
+        entry.enabled,
+        entry.content.trim()
+    )
+}
+
+/// 世界书条目的标签：`[lore, 类目, 标题]`，Obsidian 里能直接按类目筛。
+/// YAML 数组元素加引号，避免标题里的冒号/括号把 frontmatter 弄坏。
+pub(crate) fn lore_tags(category: &str, entry: &BookEntry) -> String {
+    let title = entry
+        .keys
+        .first()
+        .map(|k| k.as_str())
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or(entry.title.as_str());
+    let mut out = String::from("[\"lore\"");
+    for tag in [category, title] {
+        let tag = tag.trim();
+        if tag.is_empty() || tag.contains(['"', '\n', '\r', '[', ']']) {
+            continue;
+        }
+        out.push_str(", \"");
+        out.push_str(tag);
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+/// 编辑距离（按字符算，中文友好）。用于实体别名归一的「差一个字」判断。
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+pub(crate) fn remove_empty_dirs(mut dir: Option<&std::path::Path>) {
+    while let Some(d) = dir {
+        if fs::read_dir(d)
+            .map(|mut i| i.next().is_none())
+            .unwrap_or(false)
+        {
+            if fs::remove_dir(d).is_err() {
+                return;
+            }
+        } else {
+            return;
+        }
+        dir = d.parent();
+    }
+}
+
+/// 去掉正文里的 Obsidian 双链，只留显示文字：`[[灵根]]` → `灵根`，`[[a|b]]` → `b`。
+/// 设定文件用双链做关系图，但进提示词时要还原成纯文本。
+pub fn strip_wikilinks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after[..end];
+        out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 快照目录名，放在库的上级目录，Obsidian 不会把它当笔记扫进来。
+pub(crate) const SNAPSHOT_DIR: &str = "_vault_snapshots";
+
+/// 递归复制库；跳过隐藏目录和回收站，免得快照一份备份又套一份。
+pub(crate) fn copy_dir_skipping(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "_回收站" || name == SNAPSHOT_DIR {
+            continue;
+        }
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_dir_skipping(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst).with_context(|| format!("copy {}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 只留最近 `keep` 份快照（目录名是 unix 秒，按名排序即按时间）。
+pub(crate) fn prune_snapshots(dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    // 目录名是 unix 秒；按数值排，避免 "100" 排在 "1764..." 后面
+    names.sort_by_key(|n| {
+        n.split('-')
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    });
+    let keep = keep.max(1);
+    while names.len() > keep {
+        let oldest = names.remove(0);
+        let _ = fs::remove_dir_all(dir.join(oldest));
+    }
+}
+
+/// 手写关系段的标题；这一段只给人看，不进提示词。
+pub(crate) const LINKS_HEADING: &str = "## 相关";
+
+/// 摘掉文件末尾的「## 相关」段（读进库时用，避免双链说明混进提示词）。
+pub(crate) fn strip_link_section(text: &str) -> &str {
+    match text.find(LINKS_HEADING) {
+        Some(i) if i == 0 || text[..i].ends_with('\n') => text[..i].trim_end(),
+        _ => text,
+    }
+}
+
+/// 只差双链、只差「相关」段时视为同一份内容 —— 这种情况不重写文件，
+/// 免得把 Obsidian 里手写的链接和关系说明冲掉。
+pub(crate) fn same_ignoring_links(new_block: &str, old_text: &str) -> bool {
+    let normalize = |s: &str| -> String {
+        let body = s.split_once("\n---").map(|(_, b)| b).unwrap_or(s);
+        strip_wikilinks(strip_link_section(body))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    normalize(new_block) == normalize(old_text)
+}
+
+/// 导出重写正文时，把原文件里手写的「## 相关」段接回去，避免一次导出就丢双链。
+pub(crate) fn with_kept_links(new_block: &str, old_text: &str) -> String {
+    if new_block.contains(LINKS_HEADING) {
+        return new_block.to_string();
+    }
+    let Some(i) = old_text.find(LINKS_HEADING) else {
+        return new_block.to_string();
+    };
+    if i != 0 && !old_text[..i].ends_with('\n') {
+        return new_block.to_string();
+    }
+    format!("{}\n\n{}\n", new_block.trim_end(), old_text[i..].trim_end())
+}
+
+/// 解析一条世界书条目；不是 lore 文件返回 None。
+pub(crate) fn parse_lore(text: &str) -> Option<BookEntry> {
+    let rest = text.strip_prefix("---")?;
+    let (front, body) = rest.split_once("\n---")?;
+    let mut category = String::from("条目");
+    let mut keys: Vec<String> = Vec::new();
+    let mut secondary: Vec<String> = Vec::new();
+    let mut constant = false;
+    let mut selective = false;
+    let mut order = 0i64;
+    let mut depth: Option<i64> = None;
+    let mut enabled = true;
+    let mut is_lore = false;
+
+    for line in front.lines() {
+        let line = line.trim();
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        let unquoted = v.trim_matches('"').replace("\\\"", "\"");
+        match k.trim() {
+            "type" => is_lore = unquoted == "lore",
+            "category" => {
+                category = if unquoted.is_empty() {
+                    "条目".into()
+                } else {
+                    unquoted
+                }
+            }
+            "keys" => keys = serde_json::from_str(v).unwrap_or_default(),
+            "secondary_keys" => secondary = serde_json::from_str(v).unwrap_or_default(),
+            "constant" => constant = v == "true",
+            "selective" => selective = v == "true",
+            "order" => order = v.parse().unwrap_or(0),
+            "depth" => depth = v.parse().ok(),
+            "enabled" => enabled = v != "false",
+            _ => {}
+        }
+    }
+    if !is_lore {
+        return None;
+    }
+
+    let title = keys
+        .first()
+        .cloned()
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or_else(|| {
+            body.trim()
+                .chars()
+                .take(12)
+                .collect::<String>()
+                .replace('\n', " ")
+        });
+
+    Some(BookEntry {
+        title,
+        category,
+        keys,
+        secondary_keys: secondary,
+        // 双链留在库内容里，导出才能原样写回；进提示词前再剥（见 retrieval_block）
+        content: strip_link_section(body.trim_start_matches('\n').trim_end()).to_string(),
+        constant,
+        selective,
+        order,
+        depth,
+        enabled,
+    })
+}
+
+/// 文件名安全化：保留中英文、数字、空格、下划线、短横线，其余换成 '-'。
+pub(crate) fn safe_name(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars().take(max_chars) {
+        let ok = ch.is_alphanumeric() || ch == ' ' || ch == '_' || ch == '-';
+        out.push(if ok && ch != '/' && ch != '\\' {
+            ch
+        } else {
+            '-'
+        });
+    }
+    let trimmed = out.trim().trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "未命名".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// 目录改名被占用时的退路：逐个把文件和子目录搬到目标，搬不动的留下并计数。
+pub(crate) fn move_children(from: &Path, to: &Path, failed: &mut usize) -> Result<()> {
+    let Ok(entries) = fs::read_dir(from) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            fs::create_dir_all(&dst)?;
+            move_children(&src, &dst, failed)?;
+            let _ = fs::remove_dir(&src);
+        } else if fs::rename(&src, &dst).is_err() {
+            // 跨盘或被占用：复制后删源，删不掉也算失败（源还在，不会丢）
+            match fs::copy(&src, &dst) {
+                Ok(_) => {
+                    if fs::remove_file(&src).is_err() {
+                        *failed += 1;
+                    }
+                }
+                Err(_) => *failed += 1,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 自底向上删掉空目录（非空就留着）。
+pub(crate) fn prune_empty_dirs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            prune_empty_dirs(&path);
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+pub(crate) fn short_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish() & 0xffff
+}
+
+/// 从「卷3.md」里取出卷号。
+pub(crate) fn volume_of(path: &Path) -> Option<usize> {
+    let stem = path.file_stem()?.to_str()?;
+    let digits = stem.strip_prefix('卷')?;
+    digits.parse().ok()
+}
