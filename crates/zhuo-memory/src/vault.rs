@@ -91,6 +91,31 @@ impl Vault {
         Ok(())
     }
 
+    /// 给整个库拍一份快照，放在库的上级目录（不会出现在 Obsidian 的库里）。
+    /// 只保留最近 `keep` 份，超出的从旧到新删掉。
+    pub fn snapshot(&self, keep: usize) -> Result<Option<PathBuf>> {
+        if !self.root.is_dir() {
+            return Ok(None);
+        }
+        let parent = self.root.parent().unwrap_or_else(|| Path::new("."));
+        let dir = parent.join(SNAPSHOT_DIR);
+        fs::create_dir_all(&dir)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // 同一秒内重复拍快照时加序号，别用 unique_path（那个会给文件名补 .md）
+        let mut target = dir.join(stamp.to_string());
+        let mut n = 2;
+        while target.exists() {
+            target = dir.join(format!("{stamp}-{n}"));
+            n += 1;
+        }
+        copy_dir_skipping(&self.root, &target)?;
+        prune_snapshots(&dir, keep);
+        Ok(Some(target))
+    }
+
     /// 一本书的目录：vault/<标题>
     pub fn book_dir(&self, book: &str) -> PathBuf {
         let book = if book.trim().is_empty() {
@@ -775,6 +800,53 @@ pub fn strip_wikilinks(text: &str) -> String {
     out
 }
 
+/// 快照目录名，放在库的上级目录，Obsidian 不会把它当笔记扫进来。
+const SNAPSHOT_DIR: &str = "_vault_snapshots";
+
+/// 递归复制库；跳过隐藏目录和回收站，免得快照一份备份又套一份。
+fn copy_dir_skipping(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "_回收站" || name == SNAPSHOT_DIR {
+            continue;
+        }
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_dir_skipping(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst).with_context(|| format!("copy {}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 只留最近 `keep` 份快照（目录名是 unix 秒，按名排序即按时间）。
+fn prune_snapshots(dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    // 目录名是 unix 秒；按数值排，避免 "100" 排在 "1764..." 后面
+    names.sort_by_key(|n| {
+        n.split('-')
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    });
+    let keep = keep.max(1);
+    while names.len() > keep {
+        let oldest = names.remove(0);
+        let _ = fs::remove_dir_all(dir.join(oldest));
+    }
+}
+
 /// 手写关系段的标题；这一段只给人看，不进提示词。
 const LINKS_HEADING: &str = "## 相关";
 
@@ -1167,6 +1239,35 @@ mod tests {
         assert!(
             after_inline.contains("见 [[修真境界]]。"),
             "导出把正文里的双链抹掉了"
+        );
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn snapshot_copies_books_and_prunes_old_ones() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_snap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+        let book = vault.book_dir("测试书").join("设定");
+        fs::create_dir_all(&book).unwrap();
+        fs::write(book.join("灵根.md"), "---\ntype: lore\n---\n\n灵根分五行。").unwrap();
+
+        // 造假的三份旧快照；新的一份进来后最老的 100 被裁掉
+        let snaps = p.join(SNAPSHOT_DIR);
+        for old in ["100", "200", "300"] {
+            fs::create_dir_all(snaps.join(old)).unwrap();
+        }
+        let created = vault.snapshot(3).unwrap().unwrap();
+        assert!(created.join("测试书").join("设定").join("灵根.md").exists());
+        assert!(!snaps.join("100").exists(), "最老的快照应被裁掉");
+        assert!(snaps.join("200").exists() && snaps.join("300").exists());
+        assert_eq!(
+            fs::read_dir(&snaps).unwrap().flatten().count(),
+            3,
+            "快照数量应被裁到 keep 份"
         );
 
         let _ = fs::remove_dir_all(&p);

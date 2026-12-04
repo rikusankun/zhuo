@@ -227,6 +227,14 @@ pub async fn export_vault(
         }
         // 世界书同步进书里
         let shelf_files = sync_worldbook_to_shelf(&st);
+        // 导出会重写 Markdown，先给整个库拍一份快照（保留最近 10 份）
+        let snapshot = match st.hub.vault().snapshot(10) {
+            Ok(path) => path.map(|p| p.to_string_lossy().to_string()),
+            Err(e) => {
+                eprintln!("[vault] 导出前快照失败(继续导出): {e:#}");
+                None
+            }
+        };
         // 已删掉的会话，书也一起收进回收站
         let trashed = prune_orphan_books(&st);
         return match st.hub.export_all_md() {
@@ -235,6 +243,7 @@ pub async fn export_vault(
                 "chats": chats,
                 "messages": messages,
                 "shelf_files": shelf_files,
+                "snapshot": snapshot,
                 "trashed": trashed,
                 "vault": vault_info(&st),
             })),

@@ -118,6 +118,34 @@ pub fn card_lore_entries(
     entries
 }
 
+/// 库里这本书的设定文件 → 检索条目。
+/// 直接把 Markdown 当数据库读：在 Obsidian 里改完设定，下一句对话就生效，不用手动导入。
+pub fn vault_lore_entries(book: &str, entries: &[zhuo_memory::vault::BookEntry]) -> Vec<LoreEntry> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.enabled && !e.content.trim().is_empty())
+        .map(|(index, e)| LoreEntry {
+            source_key: format!("vault:{book}:{index}"),
+            title: if e.title.trim().is_empty() {
+                format!("{book} 条目 {}", index + 1)
+            } else {
+                e.title.clone()
+            },
+            triggers: e.keys.join(","),
+            secondary_triggers: e.secondary_keys.join(","),
+            content: e.content.clone(),
+            constant: e.constant,
+            enabled: true,
+            selective: e.selective,
+            case_sensitive: false,
+            match_whole_words: true,
+            order: e.order,
+            scan_depth: e.depth.map(|d| d as usize),
+        })
+        .collect()
+}
+
 fn push_lore_entry(
     out: &mut Vec<LoreEntry>,
     source_key: String,
@@ -219,4 +247,39 @@ pub fn apply_output_regex(input: &str, scripts: &[RegexScript]) -> String {
                 re.replace(&text, replacement.as_str()).to_string()
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zhuo_memory::vault::BookEntry;
+
+    fn entry(title: &str, content: &str, enabled: bool) -> BookEntry {
+        BookEntry {
+            title: title.into(),
+            category: "设定".into(),
+            keys: vec![title.into()],
+            secondary_keys: vec![],
+            content: content.into(),
+            constant: true,
+            selective: true,
+            order: 3,
+            depth: Some(2),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn vault_entries_become_retrievable_lore() {
+        let entries = vec![
+            entry("灵根", "灵根分五行。", true),
+            entry("废弃", "不该进索引", false),
+        ];
+        let lore = vault_lore_entries("苏菲18", &entries);
+        assert_eq!(lore.len(), 1, "禁用的条目不该进索引");
+        assert_eq!(lore[0].title, "灵根");
+        assert_eq!(lore[0].triggers, "灵根");
+        assert!(lore[0].source_key.starts_with("vault:苏菲18:"));
+        assert_eq!(lore[0].scan_depth, Some(2));
+    }
 }
