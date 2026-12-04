@@ -372,10 +372,17 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 keep_alive: Some("30m"),
                 stop: Some(&stop_strings),
             };
+            // 首字超时按通道区分：本地大模型冷加载要读十几 GB 权重（实测 19GB 模型
+            // 首次进显存远超 30 秒），云端只是网络往返，卡住就是真挂了。
+            let first_token_timeout = if connection_clone.provider == "ollama" {
+                std::time::Duration::from_secs(240)
+            } else {
+                std::time::Duration::from_secs(30)
+            };
             let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
                 &cfg,
                 &msgs,
-                Some(std::time::Duration::from_secs(30)),
+                Some(first_token_timeout),
                 |tok| {
                     if client_aborted.load(Ordering::Relaxed) {
                         return false;
