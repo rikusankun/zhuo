@@ -1,0 +1,854 @@
+use super::*;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn sse(data: &[&str]) -> Vec<u8> {
+    let mut body = String::new();
+    for d in data {
+        body.push_str("data: ");
+        body.push_str(d);
+        body.push_str("\r\n\r\n");
+    }
+    body.push_str("data: [DONE]\r\n\r\n");
+    body.into_bytes()
+}
+
+fn delta(s: &str) -> String {
+    serde_json::json!({"choices":[{"delta":{"content":s}}]}).to_string()
+}
+
+fn tokens(events: &[SseEvent]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SseEvent::Token(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn parser_separates_reasoning_from_content() {
+    let frames = [
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"先想"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"再想"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{"content":"你好"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}).to_string(),
+        ];
+    let mut parser = SseParser::new();
+    let refs: Vec<&str> = frames.iter().map(|s| s.as_str()).collect();
+    let events = parser.push(&sse(&refs)).unwrap();
+
+    let reasoning: String = events
+        .iter()
+        .filter_map(|e| match e {
+            SseEvent::Reasoning(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, "先想再想", "思考不该混进正文");
+    assert_eq!(tokens(&events), "你好");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SseEvent::FinishReason(r) if r == "stop")),
+        "结束原因要能读到"
+    );
+}
+
+#[tokio::test]
+async fn reasoning_eating_the_budget_reports_a_clear_error() {
+    let frames = [
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"想了很久很久"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"length"}]}).to_string(),
+        ];
+    let refs: Vec<&str> = frames.iter().map(|s| s.as_str()).collect();
+    let base = mock_server(sse(&refs)).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: Some(300),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let err = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("思考"), "{msg}");
+    assert!(msg.contains("max_tokens"), "{msg}");
+}
+
+#[tokio::test]
+async fn empty_content_without_reasoning_is_not_an_error() {
+    // 上游直接空终止（不是被截断）：交给上层决定怎么处理，不在这里误报
+    let base = mock_server(sse(&[])).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let outcome = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .expect("空流不算错误");
+    assert!(outcome.content.is_empty());
+    assert!(outcome.empty_content_error().is_none());
+}
+
+#[test]
+fn parser_handles_split_lines_and_utf8() {
+    let body = sse(&[&delta("你"), &delta("好"), &delta("，世界")]);
+    let mut parser = SseParser::new();
+    let mut out = String::new();
+    // 逐字节喂入：模拟最极端的 TCP 分包（含中文多字节被切开）
+    for b in &body {
+        out.push_str(&tokens(&parser.push(&[*b]).unwrap()));
+    }
+    assert_eq!(out, "你好，世界");
+    assert!(parser.done);
+}
+
+#[test]
+fn parser_handles_chunk_boundaries() {
+    let body = sse(&[&delta("A"), &delta("B")]);
+    let mid = body.len() / 2;
+    let mut parser = SseParser::new();
+    let mut out = String::new();
+    for part in [&body[..mid], &body[mid..]] {
+        out.push_str(&tokens(&parser.push(part).unwrap()));
+    }
+    assert_eq!(out, "AB");
+}
+
+#[test]
+fn parser_ignores_non_data_and_broken_json() {
+    let body = b": ping\r\n\r\nevent: message\r\ndata: {broken}\r\n\r\ndata: {\"choices\":[{\"delta\":{}}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+    let mut parser = SseParser::new();
+    let events = parser.push(body).unwrap();
+    assert!(tokens(&events).is_empty());
+    assert!(parser.done);
+}
+
+#[test]
+fn parser_accepts_no_space_after_data() {
+    let mut parser = SseParser::new();
+    let events = parser
+        .push(format!("data:{}\n\n", delta("X")).as_bytes())
+        .unwrap();
+    assert_eq!(tokens(&events), "X");
+}
+
+#[test]
+fn error_frame_is_an_error() {
+    let body = b"data: {\"error\":{\"message\":\"rate limited\",\"type\":\"rate_limit\"}}\r\n\r\n";
+    let mut parser = SseParser::new();
+    let err = parser.push(body).unwrap_err();
+    assert!(err.to_string().contains("rate limited"));
+}
+
+#[test]
+fn usage_frame_and_string_numbers() {
+    let body = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":\"128\",\"completion_tokens\":7,\"total_tokens\":135}}\r\n\r\ndata: [DONE]\r\n\r\n";
+    let mut parser = SseParser::new();
+    let events = parser.push(body).unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(SseEvent::Usage(Usage {
+            prompt_tokens: Some(128),
+            ..
+        }))
+    ));
+    assert_eq!(events.last(), Some(&SseEvent::Done));
+}
+
+/// 读完整个请求（含 body）再回包，否则过早关闭连接会触发 RST
+async fn read_request(sock: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        let n = sock.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            return buf;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+    let len = headers
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while buf.len() < header_end + len {
+        let n = sock.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    buf
+}
+
+/// 回包前把完整请求（含 body）记下来，供断言 options.num_gpu 与请求路径。
+async fn capture_mock_server(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = captured.clone();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let raw = read_request(&mut sock).await;
+        *sink.lock().unwrap() = String::from_utf8_lossy(&raw).to_string();
+        let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+        let _ = sock.write_all(head.as_bytes()).await;
+        let _ = sock.write_all(&body).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mut sink = [0u8; 1024];
+            loop {
+                match sock.read(&mut sink).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    });
+    (format!("http://{}", addr), captured)
+}
+
+fn request_json(captured: &std::sync::Arc<std::sync::Mutex<String>>) -> serde_json::Value {
+    let raw = captured.lock().unwrap().clone();
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    serde_json::from_str(body).expect("request body is valid JSON")
+}
+
+async fn mock_server(body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _request = read_request(&mut sock).await;
+        let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+        let _ = sock.write_all(head.as_bytes()).await;
+        let mid = body.len() / 2;
+        let _ = sock.write_all(&body[..mid]).await;
+        let _ = sock.write_all(&body[mid..]).await;
+        // 等客户端读完并关闭再收连接：直接 shutdown 会因未读数据触发 RST
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mut sink = [0u8; 1024];
+            loop {
+                match sock.read(&mut sink).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    });
+    format!("http://{}", addr)
+}
+
+async fn mock_error_server(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _request = read_request(&mut sock).await;
+        let head = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+        let _ = sock.write_all(head.as_bytes()).await;
+        let _ = sock.write_all(body.as_bytes()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mut sink = [0u8; 1024];
+            loop {
+                match sock.read(&mut sink).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    });
+    format!("http://{}", addr)
+}
+
+#[tokio::test]
+async fn upstream_http_error_includes_response_body() {
+    let base = mock_error_server(r#"{"error":"CUDA out of memory"}"#).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: Some(99),
+        ollama_native: true,
+        keep_alive: None,
+        stop: None,
+    };
+    let err = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("HTTP 500"), "{err}");
+    assert!(err.to_string().contains("CUDA out of memory"), "{err}");
+}
+
+#[tokio::test]
+async fn stream_chat_against_mock_sse() {
+    let base = mock_server(sse(&[&delta("你"), &delta("好")])).await;
+    let msgs = vec![Msg::system("sys"), Msg::user("hi")];
+    let mut out = String::new();
+    stream_chat(&base, "test-key", "mock-model", &msgs, |t| {
+        out.push_str(t);
+        true
+    })
+    .await
+    .unwrap();
+    assert_eq!(out, "你好");
+}
+
+#[tokio::test]
+async fn stream_chat_ex_collects_usage_and_dumps_bytes() {
+    let mut body = format!("data: {}\r\n\r\n", delta("糖葫芦")).into_bytes();
+    // usage 帧必须在 [DONE] 之前
+    body.extend_from_slice(
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":3,\"total_tokens\":45}}\r\n\r\n",
+        );
+    body.extend_from_slice(b"data: [DONE]\r\n\r\n");
+    let base = mock_server(body.clone()).await;
+    let mut path = std::env::temp_dir();
+    path.push(format!("zhuo_dump_test_{}.sse", std::process::id()));
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: true,
+        dump_path: Some(&path),
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let msgs = vec![Msg::user("hi")];
+    let out = stream_chat_ex(&cfg, &msgs, |_| true).await.unwrap();
+    assert_eq!(out.content, "糖葫芦");
+    assert_eq!(out.usage.unwrap().prompt_tokens, Some(42));
+    assert_eq!(std::fs::read(&path).unwrap(), body);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 慢速 mock：逐字节写入（每字节 yield），用于测试「中断发生在确定的事件边界」
+async fn mock_server_slow(body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _ = read_request(&mut sock).await;
+        let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+        let _ = sock.write_all(head.as_bytes()).await;
+        for b in &body {
+            let _ = sock.write_all(std::slice::from_ref(b)).await;
+            tokio::task::yield_now().await;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mut sink = [0u8; 1024];
+            loop {
+                match sock.read(&mut sink).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    });
+    format!("http://{}", addr)
+}
+
+/// 用户点「停止生成」：回调返回 false → 立刻断开上游、保留已收内容、不报错
+#[tokio::test]
+async fn abort_mid_stream_keeps_partial_content() {
+    let body = sse(&[&delta("冬"), &delta("堡"), &delta("下"), &delta("雪")]);
+    let base = mock_server_slow(body).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let msgs = vec![Msg::user("hi")];
+    let mut seen = 0usize;
+    let out = stream_chat_ex(&cfg, &msgs, |_| {
+        seen += 1;
+        seen < 2 // 第 2 个 token 时中断
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        out.content, "冬堡",
+        "中断前已投递的 token 全部保留（含触发中断的那个）"
+    );
+    assert_eq!(seen, 2, "回调被调用 2 次（第 2 次返回 false）");
+    assert!(out.aborted, "aborted 标记为 true");
+    assert!(!out.done, "中断的流不算正常收尾");
+    assert!(out.usage.is_none(), "中断后不再收 usage");
+}
+
+#[test]
+fn estimate_tokens_mixes_cjk_and_latin() {
+    // 纯中文：每字约 1 token
+    assert_eq!(estimate_tokens("冬堡下雪"), 4);
+    // 纯拉丁：约每 4 字符 1 token（向上取整）
+    assert_eq!(estimate_tokens("hello world"), 3); // 11 非空白字符 -> (11+3)/4 = 3
+                                                   // 混合
+    let mixed = estimate_tokens("冬堡 hello");
+    // 2 个 CJK + 5 个拉丁非空白 -> 2 + (5+3)/4 = 2+2 = 4
+    assert_eq!(mixed, 4);
+    // 空白不计
+    assert_eq!(estimate_tokens("a b c"), 1); // 3 非空白 -> (3+3)/4=1
+}
+
+#[test]
+fn default_base_points_to_local_ollama() {
+    assert_eq!(DEFAULT_BASE, "http://localhost:11434/v1");
+    assert_eq!(DEFAULT_API_KEY, "ollama");
+}
+
+/// GPU/CPU 分流：原生 /api/chat 请求体必须带 options.num_gpu，且 NDJSON 中文流正确解析
+#[tokio::test]
+async fn native_channel_sends_num_gpu_and_parses_ndjson() {
+    let body = concat!(
+            "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"冬\"},\"done\":false}\n",
+            "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"堡\"},\"done\":false}\n",
+            "{\"model\":\"m\",\"done\":true,\"prompt_eval_count\":42,\"eval_count\":2}\n",
+        )
+        .as_bytes()
+        .to_vec();
+    let (base, captured) = capture_mock_server(body).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: true,
+        dump_path: None,
+        response_format: None,
+        temperature: Some(0.0),
+        max_tokens: Some(64),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: Some(0),
+        ollama_native: true,
+        keep_alive: None,
+        stop: None,
+    };
+    let out = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "冬堡");
+    assert!(out.done);
+    assert_eq!(out.usage.as_ref().unwrap().prompt_tokens, Some(42));
+    let raw = captured.lock().unwrap().clone();
+    assert!(
+        raw.starts_with("POST /api/chat "),
+        "必须走 Ollama 原生端点: {raw:?}"
+    );
+    let req = request_json(&captured);
+    assert_eq!(req["options"]["num_gpu"], 0, "提取模型强制纯 CPU");
+    assert_eq!(req["options"]["num_predict"], 64);
+    assert_eq!(req["stream"], true);
+}
+
+/// 原生通道按字节缓冲：中文被逐字节分包也不会切出半个 UTF-8 字符
+#[tokio::test]
+async fn native_channel_survives_byte_by_byte_utf8_split() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"糖\"},\"done\":false}\n",
+        "{\"message\":{\"content\":\"葫芦\"},\"done\":false}\n",
+        "{\"done\":true,\"prompt_eval_count\":7,\"eval_count\":3}\n",
+    )
+    .as_bytes()
+    .to_vec();
+    let base = mock_server_slow(body).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: Some(99),
+        ollama_native: true,
+        keep_alive: None,
+        stop: None,
+    };
+    let out = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "糖葫芦");
+    assert!(out.done);
+}
+
+/// 关闭原生通道时，标准 /chat/completions 请求体同样带 options.num_gpu
+#[tokio::test]
+async fn compat_channel_also_carries_options_num_gpu() {
+    let (base, captured) = capture_mock_server(sse(&[&delta("好")])).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: Some(99),
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let out = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "好");
+    let req = request_json(&captured);
+    assert_eq!(req["options"]["num_gpu"], 99, "主模型全量上 GPU");
+}
+
+#[tokio::test]
+async fn first_token_deadline_returns_a_distinct_timeout_error() {
+    let body = sse(&[&delta("迟")]);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = read_request(&mut socket).await;
+        let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+        let _ = socket.write_all(header.as_bytes()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = socket.write_all(&body).await;
+    });
+    let base = format!("http://{addr}");
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let error = stream_chat_ex_with_first_token_timeout(
+        &cfg,
+        &[Msg::user("hi")],
+        Some(Duration::from_millis(20)),
+        |_| true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), FIRST_TOKEN_TIMEOUT_ERROR);
+}
+
+#[tokio::test]
+async fn first_token_deadline_does_not_limit_later_generation() {
+    let body = sse(&[&delta("首"), &delta("尾")]);
+    let split = body
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = read_request(&mut socket).await;
+        let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+        let _ = socket.write_all(header.as_bytes()).await;
+        let _ = socket.write_all(&body[..split]).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = socket.write_all(&body[split..]).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut sink = [0u8; 1024];
+            loop {
+                match socket.read(&mut sink).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    });
+    let base = format!("http://{addr}");
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let result = stream_chat_ex_with_first_token_timeout(
+        &cfg,
+        &[Msg::user("hi")],
+        Some(Duration::from_millis(40)),
+        |_| true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.content, "首尾");
+}
+
+/// 兼容通道发送 stop strings：请求体 options.stop 等于传入数组
+#[tokio::test]
+async fn compat_channel_sends_stop_strings() {
+    let (base, captured) = capture_mock_server(sse(&[&delta("好")])).await;
+    let stop_strings = vec!["\n旅人:".into(), "\n旅人：".into()];
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: Some(&stop_strings),
+    };
+    let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    let stop = req.get("stop").expect("stop 字段应存在");
+    assert_eq!(stop, &serde_json::json!(stop_strings));
+}
+
+/// stop = None 时请求体不含 stop 字段
+#[tokio::test]
+async fn stop_none_omits_field() {
+    let (base, captured) = capture_mock_server(sse(&[&delta("好")])).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    assert!(
+        !req.as_object().unwrap().contains_key("stop"),
+        "stop=None 时不应有 stop 字段: {:?}",
+        req
+    );
+}
+
+/// stop = Some(&[]) 空切片时请求体不含 stop 字段
+#[tokio::test]
+async fn stop_empty_omits_field() {
+    let (base, captured) = capture_mock_server(sse(&[&delta("好")])).await;
+    let empty: &[String] = &[];
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: Some(empty),
+    };
+    let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    assert!(
+        !req.as_object().unwrap().contains_key("stop"),
+        "stop=Some(&[]) 时不应有 stop 字段: {:?}",
+        req
+    );
+}
+
+/// OpenAI 兼容路径：传 6 个 stop strings，请求体只保留前 4 个
+#[tokio::test]
+async fn compat_channel_truncates_stop_to_four() {
+    let (base, captured) = capture_mock_server(sse(&[&delta("好")])).await;
+    let stop_strings = vec![
+        "a".into(),
+        "b".into(),
+        "c".into(),
+        "d".into(),
+        "e".into(),
+        "f".into(),
+    ];
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: Some(&stop_strings),
+    };
+    let _ = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    let stop = req
+        .get("stop")
+        .expect("stop 字段应存在")
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        stop.len(),
+        4,
+        "OpenAI 兼容层最多 4 个 stop strings: {:?}",
+        stop
+    );
+    assert_eq!(
+        stop.as_slice(),
+        serde_json::json!(["a", "b", "c", "d"])
+            .as_array()
+            .unwrap()
+            .as_slice()
+    );
+}
