@@ -77,7 +77,11 @@ pub async fn set_connection(
     }
     cfg.model = cfg.model.trim().to_string();
     cfg.summary_model = cfg.summary_model.trim().to_string();
-    cfg.summary_base_url = cfg.summary_base_url.trim().trim_end_matches('/').to_string();
+    cfg.summary_base_url = cfg
+        .summary_base_url
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if !cfg.summary_base_url.is_empty() {
         let ok = reqwest::Url::parse(&cfg.summary_base_url)
             .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
