@@ -5,7 +5,6 @@
 //! work with any provider.
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -18,30 +17,13 @@ mod google;
 pub use anthropic::AnthropicProvider;
 pub use google::GoogleProvider;
 
-/// Provider type enum
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProviderType {
-    Ollama,
-    OpenAI,
-    Anthropic,
-    Google,
-    OpenRouter,
-    DeepSeek,
-    Moonshot,
-    Aliyun,
-    Baidu,
-    Tencent,
-    Custom,
-}
-
-/// Event yielded by provider stream to the SSE channel
-#[allow(dead_code)]
+/// Event yielded by provider stream to the SSE channel.
+/// 只保留真正会被发出的两种：增量 token 与上游用量。
+/// 错误通过 `Result<String, String>` 返回，流结束由 `stream_chat` 返回隐式表达，
+/// 因此不再需要 Error / Done 变体。
 #[derive(Debug, Clone)]
 pub enum LlmEvent {
     Token(String),
-    Done,
-    Error(String),
     Usage(Option<u32>),
 }
 
@@ -49,11 +31,8 @@ pub enum LlmEvent {
 pub type EventCallback = Box<dyn Fn(LlmEvent) + Send + Sync>;
 
 /// Trait for LLM chat providers
-#[allow(dead_code)]
 #[async_trait]
 pub trait ChatProvider: Send + Sync {
-    fn provider_type(&self) -> ProviderType;
-
     /// Build the chat completion URL
     fn chat_url(&self, connection: &ConnectionSettings, model: &str) -> String;
 
@@ -70,9 +49,6 @@ pub trait ChatProvider: Send + Sync {
         top_p: f32,
         stop: Option<Vec<String>>,
     ) -> Value;
-
-    /// Build the models listing URL
-    fn models_url(&self, connection: &ConnectionSettings) -> String;
 
     /// Stream chat completion, yielding events via callback.
     /// Returns the full accumulated text content.
@@ -98,24 +74,5 @@ pub fn provider_for(name: &str) -> Option<Box<dyn ChatProvider>> {
         "anthropic" => Some(Box::new(AnthropicProvider)),
         "google" => Some(Box::new(GoogleProvider)),
         _ => None,
-    }
-}
-
-/// Get provider type from name string
-#[allow(dead_code)]
-pub fn provider_type(name: &str) -> ProviderType {
-    match name {
-        "ollama" => ProviderType::Ollama,
-        "openai" => ProviderType::OpenAI,
-        "anthropic" => ProviderType::Anthropic,
-        "google" => ProviderType::Google,
-        "openrouter" => ProviderType::OpenRouter,
-        "deepseek" => ProviderType::DeepSeek,
-        "moonshot" => ProviderType::Moonshot,
-        "aliyun" => ProviderType::Aliyun,
-        "baidu" => ProviderType::Baidu,
-        "tencent" => ProviderType::Tencent,
-        "custom" => ProviderType::Custom,
-        _ => ProviderType::OpenAI,
     }
 }

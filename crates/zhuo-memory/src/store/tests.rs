@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::types::*;
 use zhuo_card::{activated_entries, WorldBook, WorldEntry};

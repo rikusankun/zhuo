@@ -2,7 +2,7 @@
 //!
 //! Docs: https://docs.anthropic.com/claude/reference/messages-post
 
-use super::{ChatProvider, EventCallback, LlmEvent, ProviderType};
+use super::{ChatProvider, EventCallback, LlmEvent};
 use crate::config::ConnectionSettings;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -13,10 +13,6 @@ pub struct AnthropicProvider;
 
 #[async_trait]
 impl ChatProvider for AnthropicProvider {
-    fn provider_type(&self) -> ProviderType {
-        ProviderType::Anthropic
-    }
-
     fn chat_url(&self, connection: &ConnectionSettings, _model: &str) -> String {
         format!("{}/v1/messages", connection.base_url.trim_end_matches('/'))
     }
@@ -87,10 +83,6 @@ impl ChatProvider for AnthropicProvider {
         }
 
         body
-    }
-
-    fn models_url(&self, connection: &ConnectionSettings) -> String {
-        format!("{}/v1/models", connection.base_url.trim_end_matches('/'))
     }
 
     async fn stream_chat(

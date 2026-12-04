@@ -328,9 +328,6 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                     LlmEvent::Token(tok) => {
                         let _ = tx2.send(json!({ "token": tok }).to_string());
                     }
-                    LlmEvent::Error(err) => {
-                        let _ = tx2.send(json!({ "error": err }).to_string());
-                    }
                     LlmEvent::Usage(Some(n)) => {
                         let _ = tx2.send(json!({ "usage": { "total_tokens": n } }).to_string());
                     }

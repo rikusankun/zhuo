@@ -2,7 +2,7 @@
 //!
 //! Docs: https://ai.google.dev/api/rest/v1beta/models/streamGenerateContent
 
-use super::{ChatProvider, EventCallback, LlmEvent, ProviderType};
+use super::{ChatProvider, EventCallback, LlmEvent};
 use crate::config::ConnectionSettings;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -13,10 +13,6 @@ pub struct GoogleProvider;
 
 #[async_trait]
 impl ChatProvider for GoogleProvider {
-    fn provider_type(&self) -> ProviderType {
-        ProviderType::Google
-    }
-
     fn chat_url(&self, connection: &ConnectionSettings, model: &str) -> String {
         let base = connection.base_url.trim_end_matches('/');
         let api_key = &connection.api_key;
@@ -105,13 +101,6 @@ impl ChatProvider for GoogleProvider {
         }
 
         body
-    }
-
-    fn models_url(&self, connection: &ConnectionSettings) -> String {
-        format!(
-            "{}/v1beta/models",
-            connection.base_url.trim_end_matches('/')
-        )
     }
 
     async fn stream_chat(
