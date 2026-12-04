@@ -223,6 +223,8 @@ pub async fn import_vault(State(st): State<ServerState>) -> Json<serde_json::Val
             "skipped": report.skipped,
             "unmatched": report.unmatched,
             "failed": report.failed,
+            "deleted_notes": report.deleted,
+            "restored_notes": report.restored,
             "vault": vault_info(&st),
         })),
         Err(e) => Json(json!({"error": format!("{e:#}")})),

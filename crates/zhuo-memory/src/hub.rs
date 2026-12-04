@@ -311,11 +311,15 @@ impl StoreHub {
     ///
     /// 只做「补齐」和「覆盖」，不删库里的消息——在 Obsidian 里手滑删掉一段，
     /// 不该把剧情从聊天里抹掉。认不回来的书（找不到对应会话）列出来，不猜。
+    ///
+    /// 设定与实体笔记本来就是每轮直接读文件（文件即数据库），这里只结算
+    /// 笔记账本：盘上没了的实体笔记记墓碑，下次提取不再重建。
     pub fn import_from_vault(&self) -> Result<ImportReport> {
         let vault = self.vault();
         let files = vault.read_body_files()?;
         let records = self.list_chats(None)?;
         let mut report = ImportReport::default();
+        let mut touched_books: Vec<String> = Vec::new();
         for file in files {
             let target = records
                 .iter()
@@ -347,6 +351,29 @@ impl StoreHub {
                     }
                 }
                 Err(e) => report.failed.push(format!("{}: {e:#}", file.book)),
+            }
+            let book = crate::vault::Vault::book_name(&chat.title);
+            if !book.is_empty() && !touched_books.contains(&book) {
+                touched_books.push(book);
+            }
+        }
+        // 正文读不出内容（比如库里只有实体笔记）的书，也要结算笔记账本
+        for (book, _) in vault.list_books().unwrap_or_default() {
+            if !touched_books.contains(&book) {
+                touched_books.push(book);
+            }
+        }
+        for book in touched_books {
+            match vault.sync_note_state(&book) {
+                Ok(note) => {
+                    report
+                        .deleted
+                        .extend(note.deleted.into_iter().map(|k| format!("{book}/{k}")));
+                    report
+                        .restored
+                        .extend(note.restored.into_iter().map(|k| format!("{book}/{k}")));
+                }
+                Err(e) => report.failed.push(format!("{book}: 笔记账本 {e:#}")),
             }
         }
         Ok(report)
@@ -466,11 +493,20 @@ pub struct ImportReport {
     /// 找不到对应会话的书名（不猜，交给用户判断）
     pub unmatched: Vec<String>,
     pub failed: Vec<String>,
+    /// 这次判定为用户删掉的实体笔记（`书/类目/标题`），程序不再复活
+    pub deleted: Vec<String>,
+    /// 墓碑被撤销的实体笔记（用户把文件放回来了）
+    pub restored: Vec<String>,
 }
 
 impl ImportReport {
     pub fn changed(&self) -> bool {
         self.inserted > 0 || self.updated > 0
+    }
+
+    /// 笔记账本有没有变化（删掉 / 恢复）。
+    pub fn notes_changed(&self) -> bool {
+        !self.deleted.is_empty() || !self.restored.is_empty()
     }
 }
 

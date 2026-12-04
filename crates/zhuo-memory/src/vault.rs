@@ -20,6 +20,7 @@
 //! 消息块用 HTML 注释标记 id，Obsidian 阅读视图里不显示，解析时逐块读取。
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,34 @@ const TRASH_DIR: &str = "_回收站";
 pub const CATEGORIES: [&str; 5] = ["角色", "道具", "地点", "事件", "设定"];
 /// 单卷上限：超过就开下一卷，避免一个 md 越写越大。
 const VOLUME_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+/// 每本书的程序状态：记录程序写过哪些实体笔记、用户删掉了哪些。
+/// 放在书目录里随库一起走，Obsidian 默认不显示点开头的文件。
+const STATE_FILE: &str = ".zhuo-state.json";
+
+/// 一本书的笔记账本。
+///
+/// `notes` 是程序写过（或收编过）的实体笔记，`deleted` 是用户删掉、
+/// 程序答应不再复活的笔记。删掉一个笔记等于「这条记忆不再参与对话」，
+/// 但数据不抹：文件进 Obsidian 回收站，账本里留个名字，想恢复就自己新建同名笔记。
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct BookState {
+    /// 形如 `角色/苏菲`（类目目录名 / 文件名去扩展名）。
+    #[serde(default)]
+    notes: Vec<String>,
+    #[serde(default)]
+    deleted: Vec<String>,
+}
+
+/// 一次笔记账本结算的结果。
+#[derive(Debug, Default, Clone)]
+pub struct NoteSync {
+    /// 这次判定为用户删掉的笔记（程序不再复活）。
+    pub deleted: Vec<String>,
+    /// 用户把笔记放回来了、墓碑被撤销的笔记。
+    pub restored: Vec<String>,
+    /// 用户自己建、被程序收编进账本的笔记条数。
+    pub adopted: usize,
+}
 
 /// 一条世界书条目在 Markdown 里的样子（对应 SillyTavern 的一条 entry）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +241,9 @@ impl Vault {
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
     /// 写入前先做一次别名归一：同一类目里已有高度相似的笔记，就并进去，不另开一份。
     /// 同一句话只写一次；返回 false 表示已存在、没动文件。
+    ///
+    /// 用户在 Obsidian 里删掉的笔记会进墓碑：同一个实体再被提到也不重建，
+    /// 否则「删了又自己回来」等于没删。想恢复就在书里新建同名笔记。
     pub fn append_entity_fact(
         &self,
         book: &str,
@@ -224,12 +256,20 @@ impl Vault {
         if name.is_empty() || line.is_empty() {
             return Ok(false);
         }
-        let dir = self.book_dir(book).join(safe_name(category, 20));
+        let category_dir = safe_name(category, 20);
+        let dir = self.book_dir(book).join(&category_dir);
         fs::create_dir_all(&dir)?;
         let name = self
             .resolve_note_name(&dir, name)
             .unwrap_or_else(|| name.to_string());
-        let path = dir.join(format!("{}.md", safe_name(&name, 60)));
+        let stem = safe_name(&name, 60);
+        let key = format!("{category_dir}/{stem}");
+        let mut state = self.read_state(book);
+        if state.deleted.iter().any(|k| k == &key) {
+            eprintln!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
+            return Ok(false);
+        }
+        let path = dir.join(format!("{stem}.md"));
         let bullet = format!("- {line}");
         if path.is_file() {
             let text = fs::read_to_string(&path)?;
@@ -241,6 +281,7 @@ impl Vault {
             next.push_str(&bullet);
             next.push('\n');
             write_atomic(&path, next.as_bytes())?;
+            self.remember_note(book, &mut state, key)?;
             return Ok(true);
         }
         let body = format!(
@@ -254,7 +295,126 @@ impl Vault {
             bullet
         );
         write_atomic(&path, body.as_bytes())?;
+        self.remember_note(book, &mut state, key)?;
         Ok(true)
+    }
+
+    /// 结算一本书的笔记账本：盘上没有的记墓碑，墓碑上的笔记回来了就撤销。
+    ///
+    /// 这一步在「从 Markdown 补回」和启动时的自动补回里跑，是删除语义的
+    /// 唯一判定点——只有在这里才把「文件没了」解释成「用户删了」。
+    pub fn sync_note_state(&self, book: &str) -> Result<NoteSync> {
+        let mut state = self.read_state(book);
+        let disk = self.entity_note_keys(book);
+        let mut report = NoteSync::default();
+        let before = (state.notes.clone(), state.deleted.clone());
+
+        let mut kept = Vec::with_capacity(state.notes.len());
+        for key in std::mem::take(&mut state.notes) {
+            if disk.contains(&key) {
+                kept.push(key);
+            } else {
+                report.deleted.push(key.clone());
+                state.deleted.push(key);
+            }
+        }
+        state.notes = kept;
+
+        state.deleted.retain(|key| {
+            if disk.contains(key) {
+                report.restored.push(key.clone());
+                false
+            } else {
+                true
+            }
+        });
+
+        for key in &disk {
+            if !state.notes.contains(key) && !state.deleted.contains(key) {
+                state.notes.push(key.clone());
+                report.adopted += 1;
+            }
+        }
+
+        state.notes.sort();
+        state.notes.dedup();
+        state.deleted.sort();
+        state.deleted.dedup();
+        report.deleted.sort();
+        report.restored.sort();
+        if before != (state.notes.clone(), state.deleted.clone()) {
+            self.write_state(book, &state)?;
+        }
+        Ok(report)
+    }
+
+    fn remember_note(&self, book: &str, state: &mut BookState, key: String) -> Result<()> {
+        if state.notes.iter().any(|k| k == &key) {
+            return Ok(());
+        }
+        state.notes.push(key);
+        state.notes.sort();
+        self.write_state(book, state)
+    }
+
+    fn state_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book).join(STATE_FILE)
+    }
+
+    fn read_state(&self, book: &str) -> BookState {
+        fs::read_to_string(self.state_path(book))
+            .ok()
+            .and_then(|text| serde_json::from_str::<BookState>(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_state(&self, book: &str, state: &BookState) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(state)?;
+        let path = self.state_path(book);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomic(&path, &bytes)
+    }
+
+    /// 盘上真实存在的实体笔记，键为 `类目/文件名`。正文、摘要和隐藏目录不算。
+    fn entity_note_keys(&self, book: &str) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let root = self.book_dir(book);
+        let Ok(dirs) = fs::read_dir(&root) else {
+            return out;
+        };
+        for dir in dirs.flatten() {
+            let path = dir.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(category) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if category == BODY_DIR || category == SUMMARY_DIR || category.starts_with('.') {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&path) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let p = file.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&p) else {
+                    continue;
+                };
+                if !text.contains("type: entity") {
+                    continue;
+                }
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    out.insert(format!("{category}/{stem}"));
+                }
+            }
+        }
+        out
     }
 
     /// 在同目录的已有笔记里找同一实体的别名：
@@ -1687,5 +1847,104 @@ mod tests {
         assert!(!safe_name("../etc/passwd", 40).contains('/'));
         assert_ne!(safe_name("", 10), "");
         assert_eq!(safe_name("苏菲18", 10), "苏菲18");
+    }
+
+    #[test]
+    fn deleted_entity_note_is_not_resurrected() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_tomb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+
+        assert!(vault
+            .append_entity_fact("测试书", "角色", "维尔", "[关系] 维尔 是 苏菲的导师")
+            .unwrap());
+        let path = vault.book_dir("测试书").join("角色").join("维尔.md");
+        assert!(path.is_file());
+
+        // 用户在 Obsidian 里删掉这份档案
+        fs::remove_file(&path).unwrap();
+        let sync = vault.sync_note_state("测试书").unwrap();
+        assert_eq!(sync.deleted, vec!["角色/维尔".to_string()]);
+        assert!(sync.restored.is_empty());
+
+        // 下一轮提取又提到维尔：不再重建，等于删除生效
+        assert!(!vault
+            .append_entity_fact("测试书", "角色", "维尔", "[关系] 维尔 是 苏菲的导师")
+            .unwrap());
+        assert!(!path.exists(), "删掉的笔记不该被复活");
+
+        // 换一条内容也不行，墓碑是按实体而不是按句子记的
+        assert!(!vault
+            .append_entity_fact("测试书", "角色", "维尔", "[事件] 维尔 离开了北境")
+            .unwrap());
+        assert!(!path.exists());
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn restored_entity_note_clears_tombstone() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_restore_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+
+        vault
+            .append_entity_fact("测试书", "地点", "冬堡", "[设定] 冬堡 在 北境")
+            .unwrap();
+        let path = vault.book_dir("测试书").join("地点").join("冬堡.md");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            vault.sync_note_state("测试书").unwrap().deleted,
+            vec!["地点/冬堡".to_string()]
+        );
+
+        // 用户自己把笔记放回来（内容照旧）
+        fs::write(&path, &original).unwrap();
+        let sync = vault.sync_note_state("测试书").unwrap();
+        assert_eq!(sync.restored, vec!["地点/冬堡".to_string()]);
+        assert!(sync.deleted.is_empty());
+
+        // 恢复之后又能正常追加
+        assert!(vault
+            .append_entity_fact("测试书", "地点", "冬堡", "[设定] 冬堡 有座法师学院")
+            .unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("法师学院"), "{text}");
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn user_written_entity_notes_are_adopted_once() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_adopt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+
+        let dir = vault.book_dir("测试书").join("事件");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("雪夜.md"),
+            "---\ntype: entity\ncategory: \"事件\"\n---\n\n# 雪夜\n\n## 记忆\n\n- 维尔的剑断在雪里\n",
+        )
+        .unwrap();
+
+        let first = vault.sync_note_state("测试书").unwrap();
+        assert_eq!(first.adopted, 1);
+        assert!(first.deleted.is_empty());
+        // 收编过的笔记，用户删掉也能被记账
+        fs::remove_file(dir.join("雪夜.md")).unwrap();
+        assert_eq!(
+            vault.sync_note_state("测试书").unwrap().deleted,
+            vec!["事件/雪夜".to_string()]
+        );
+
+        let _ = fs::remove_dir_all(&p);
     }
 }
