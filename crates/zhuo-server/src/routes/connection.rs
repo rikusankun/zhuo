@@ -14,8 +14,13 @@ pub async fn ollama_tags(State(st): State<ServerState>) -> Json<serde_json::Valu
 }
 
 pub async fn connection_models(
-    Json(payload): Json<ConnectionModelsRequest>,
+    State(st): State<ServerState>,
+    Json(mut payload): Json<ConnectionModelsRequest>,
 ) -> Json<serde_json::Value> {
+    // 前端留空或只回传掩码时，用库里已保存的 key，避免「已存了 key 还测不通」
+    if payload.api_key.trim().is_empty() || payload.api_key == "••••••••" {
+        payload.api_key = connection_settings(&st).api_key;
+    }
     match super::fetch_models(&payload.provider, &payload.base_url, &payload.api_key).await {
         Ok(models) => Json(json!({"models": models})),
         Err(e) => Json(json!({"models": [], "error": e})),
