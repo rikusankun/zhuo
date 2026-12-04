@@ -170,6 +170,45 @@ impl Vault {
         Ok(fixed)
     }
 
+    /// 这本书里已经存在的笔记标题（设定条目 + 实体笔记 + 正文外的所有 md 文件名），
+    /// 用来判断一条关系能不能连到真实存在的节点，避免造空链接。
+    pub fn note_titles(&self, book: &str) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let dir = self.book_dir(book);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return out;
+        };
+        for sub in entries.flatten() {
+            let path = sub.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name == BODY_DIR || name == SUMMARY_DIR || name.starts_with('.') {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&path) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let p = file.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    out.insert(stem.to_string());
+                }
+            }
+        }
+        // 设定文件的标题可能和文件名不同（文件名会被 safe_name 处理），补一遍
+        if let Ok(list) = self.read_book(book) {
+            for e in list {
+                out.insert(e.title);
+            }
+        }
+        out
+    }
+
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
     /// 同一句话只写一次；返回 false 表示已存在、没动文件。
     pub fn append_entity_fact(

@@ -732,6 +732,8 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
     if book.trim().is_empty() {
         return;
     }
+    let vault = st.hub.vault();
+    let known = vault.note_titles(&book);
     for fact in facts {
         if fact.c != "高" {
             continue; // 待确认的先不落盘，避免把猜测写成设定
@@ -747,13 +749,27 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
         } else {
             subject
         };
-        let line = format!("{} {} {}", fact.s.trim(), fact.r.trim(), fact.o.trim());
-        if let Err(e) =
-            st.hub
-                .vault()
-                .append_entity_fact(&book, category, note, line.trim_end_matches('。'))
+        // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查
+        let line = format!(
+            "[{}] {} {} {} #{}",
+            fact.t,
+            subject,
+            fact.r.trim(),
+            fact.o.trim(),
+            category
+        );
+        if let Err(e) = vault.append_entity_fact(&book, category, note, line.trim_end_matches('。'))
         {
             eprintln!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
+            continue;
+        }
+        // 客体已经是书里真实存在的节点，就把这层关系写成带关系词的双链
+        let target = fact.o.trim().trim_end_matches('。');
+        if !target.is_empty() && target != subject && known.contains(target) {
+            let rel = format!("{} [[{}]]", fact.r.trim().trim_end_matches('。'), target);
+            if let Err(e) = vault.append_entity_fact(&book, category, note, &rel) {
+                eprintln!("[vault] 关系行落盘失败(已跳过): {e:#}");
+            }
         }
     }
 }
