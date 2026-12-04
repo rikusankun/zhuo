@@ -5,6 +5,7 @@ import type { HookReturn } from './types';
 export type UseMemoryData = {
   memories: Memory[];
   memoryTotal: number;
+  memoryUncertain: number;
   stateText: string;
 };
 
@@ -19,6 +20,7 @@ export type UseMemoryActions = {
 export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryActions> {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memoryTotal, setMemoryTotal] = useState(0);
+  const [memoryUncertain, setMemoryUncertain] = useState(0);
   const [stateText, setStateText] = useState('{}');
   const memoryRequest = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -29,6 +31,7 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
     memoryRequest.current++;
     setMemories([]);
     setMemoryTotal(0);
+    setMemoryUncertain(0);
     setStateText('{}');
   }, []);
 
@@ -43,6 +46,7 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
       if (isApiError(s)) throw new Error(s.error);
       setMemories(m.memories || []);
       setMemoryTotal(m.total || 0);
+      setMemoryUncertain(m.uncertain || 0);
       setStateText(JSON.stringify(s.state || {}, null, 2));
     }).catch(e => {
       if (version === memoryRequest.current) {
@@ -94,7 +98,11 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
         setMemError(r.error);
         return false;
       }
-      setMemories(prev => prev.filter(x => x.id !== id));
+      setMemories(prev => {
+        const target = prev.find(x => x.id === id);
+        if (target?.confidence === 'mid') setMemoryUncertain(n => Math.max(0, n - 1));
+        return prev.filter(x => x.id !== id);
+      });
       setMemoryTotal(t => Math.max(0, t - 1));
       return true;
     } catch (e) {
@@ -104,7 +112,7 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
   }, [cardId]);
 
   return {
-    data: { memories, memoryTotal, stateText },
+    data: { memories, memoryTotal, memoryUncertain, stateText },
     actions: { setStateText, loadMemory, saveState, removeMemory, clearMemory },
     status: {
       isLoading: loading,

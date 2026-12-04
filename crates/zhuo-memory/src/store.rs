@@ -197,6 +197,11 @@ impl MemoryStore {
         MemoryRepo::count_memories(&self.conn, card_name)
     }
 
+    /// 中置信（带〔待确认〕）条数。
+    pub fn count_uncertain(&self, card_name: &str) -> Result<usize> {
+        MemoryRepo::count_uncertain(&self.conn, card_name)
+    }
+
     pub fn clear_memories(&self, card_name: &str) -> Result<usize> {
         MemoryRepo::clear_memories(&self.conn, card_name)
     }
@@ -407,6 +412,27 @@ mod tests {
     use crate::types::*;
     use zhuo_card::{activated_entries, WorldBook, WorldEntry};
     use zhuo_llm::Msg;
+
+    #[test]
+    fn uncertain_memories_are_counted_and_tagged_mid() {
+        let s = MemoryStore::open_in_memory().unwrap();
+        s.add_memory("苏菲", "苏菲 是 学生（身份）", "苏菲", 1)
+            .unwrap();
+        s.add_memory(
+            "苏菲",
+            &format!("苏菲 住在 冬堡（地点）{}", UNCERTAIN_TAG),
+            "苏菲",
+            2,
+        )
+        .unwrap();
+
+        assert_eq!(s.count_memories("苏菲").unwrap(), 2);
+        assert_eq!(s.count_uncertain("苏菲").unwrap(), 1);
+        let rows = s.list_memories("苏菲", 10).unwrap();
+        let mid = rows.iter().find(|r| r.confidence() == "mid").unwrap();
+        assert_eq!(mid.display_summary(), "苏菲 住在 冬堡（地点）");
+        assert!(rows.iter().any(|r| r.confidence() == "high"));
+    }
 
     #[test]
     fn turn_commit_is_atomic_and_rejects_foreign_deleted_or_changed_chats() {

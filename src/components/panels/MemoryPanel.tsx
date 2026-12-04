@@ -5,6 +5,7 @@ import type { Memory } from '../../api/client';
 export type MemoryPanelProps = {
   memories: Memory[];
   memoryTotal: number;
+  memoryUncertain: number;
   messagesLength: number;
   loadMemory: () => void;
   removeMemory?: (id: number) => void;
@@ -12,6 +13,8 @@ export type MemoryPanelProps = {
   setStateText: (text: string) => void;
   saveState: () => void;
 };
+
+type Filter = 'all' | 'high' | 'mid';
 
 const dayLabel = (created: string) => {
   const day = (created || '').slice(0, 10);
@@ -27,19 +30,29 @@ const dayLabel = (created: string) => {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
 
-export function MemoryPanel({ memories, memoryTotal, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState }: MemoryPanelProps) {
+export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState }: MemoryPanelProps) {
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
 
   const groups = useMemo(() => {
     const q = query.trim();
-    const list = q ? memories.filter(x => x.summary.includes(q)) : memories;
+    const matched = q ? memories.filter(x => (x.display ?? x.summary).includes(q)) : memories;
+    const list = filter === 'all' ? matched : matched.filter(x => (x.confidence ?? 'high') === filter);
+    // 待确认的单独成组，放在最上面：归属没核实过，看的时候得先知道
+    const unsure = list.filter(x => x.confidence === 'mid');
+    const rest = list.filter(x => x.confidence !== 'mid');
     const map = new Map<string, Memory[]>();
-    for (const m of list) {
+    for (const m of rest) {
       const key = dayLabel(m.created_at);
       map.set(key, [...(map.get(key) || []), m]);
     }
-    return { list, entries: [...map.entries()] };
-  }, [memories, query]);
+    return { list, unsure, entries: [...map.entries()] };
+  }, [memories, query, filter]);
+
+  const counts = useMemo(() => {
+    const mid = memoryUncertain;
+    return { all: memoryTotal, high: Math.max(0, memoryTotal - mid), mid };
+  }, [memoryTotal, memoryUncertain]);
 
   return (
     <div className="panel-scroll form-stack">
@@ -58,13 +71,41 @@ export function MemoryPanel({ memories, memoryTotal, messagesLength, loadMemory,
         </label>
         {query.trim() && <span className="memory-hit">{groups.list.length} 条匹配</span>}
       </div>
+      <div className="memory-filters">
+        {([['all', '全部'], ['high', '高置信'], ['mid', '待确认']] as [Filter, string][]).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={`memory-filter ${filter === key ? 'active' : ''} ${key === 'mid' && counts.mid ? 'warn' : ''}`}
+            onClick={() => setFilter(key)}
+          >
+            {label}<em>{counts[key]}</em>
+          </button>
+        ))}
+      </div>
       <div className="memory-list">
+        {groups.unsure.length > 0 && (
+          <div className="memory-group">
+            <div className="memory-day unsure">待确认<em>{groups.unsure.length} 条 · 主体或对象没在原文出现</em></div>
+            {groups.unsure.map(x => (
+              <div className="memory-item unsure" key={x.id}>
+                <p>{x.display ?? x.summary}<span className="memory-tag">待确认</span></p>
+                <small>{x.source_round ? `自动提取 #${x.source_round}` : '手动添加'} · {x.created_at.slice(11, 16)}</small>
+                {removeMemory && (
+                  <button className="memory-del" title="删除这条记忆" aria-label="删除这条记忆" onClick={() => removeMemory(x.id)}>
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         {groups.entries.map(([day, items]) => (
           <div className="memory-group" key={day}>
             <div className="memory-day">{day}<em>{items.length} 条</em></div>
             {items.map(x => (
               <div className="memory-item" key={x.id}>
-                <p>{x.summary}</p>
+                <p>{x.display ?? x.summary}</p>
                 <small>{x.source_round ? `自动提取 #${x.source_round}` : '手动添加'} · {x.created_at.slice(11, 16)}</small>
                 {removeMemory && (
                   <button className="memory-del" title="删除这条记忆" aria-label="删除这条记忆" onClick={() => removeMemory(x.id)}>
@@ -75,7 +116,7 @@ export function MemoryPanel({ memories, memoryTotal, messagesLength, loadMemory,
             ))}
           </div>
         ))}
-        {!groups.list.length && <Empty icon={<Brain size={16} />} text={query.trim() ? '没有匹配的记忆' : '还没有长期记忆'} />}
+        {!groups.list.length && <Empty icon={<Brain size={16} />} text={query.trim() ? '没有匹配的记忆' : filter === 'mid' ? '没有待确认的记忆' : '还没有长期记忆'} />}
       </div>
       <div className="panel-section-title">角色状态</div>
       <textarea className="code-editor" rows={8} value={stateText} onChange={e => setStateText(e.target.value)} />

@@ -123,6 +123,15 @@ impl MemoryRepo {
         )? as usize)
     }
 
+    /// 中置信（带〔待确认〕标记）的条数，用于记忆页分组展示。
+    pub fn count_uncertain(conn: &Connection, card_name: &str) -> Result<usize> {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE card_name = ?1 AND summary LIKE ?2",
+            rusqlite::params![card_name, format!("%{}%", crate::types::UNCERTAIN_TAG)],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
     pub fn clear_memories(conn: &Connection, card_name: &str) -> Result<usize> {
         let tx = conn.unchecked_transaction()?;
         let n = tx.execute("DELETE FROM memories WHERE card_name = ?1", [card_name])?;

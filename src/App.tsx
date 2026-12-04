@@ -41,7 +41,7 @@ function AppContent() {
   const { data: { connectionStatus, modelFilter, visibleModels }, actions: { setModelFilter, testConnection, refreshModels }, status: { isLoading: modelsLoading } } = useModelManager(connection);
   const { data: { cards, cardId, newRole }, actions: { setCards, setCardId, setNewRole, createCard, deleteCard: characterDeleteCard, importCard } } = useCharacter();
   const { data: { persona, lore, loreHits: contextLoreHits }, actions: { setLore } } = useContext();
-  const { data: { memories, memoryTotal, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory } } = useMemory(cardId);
+  const { data: { memories, memoryTotal, memoryUncertain, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory } } = useMemory(cardId);
   const { data: { compat, regexScripts }, actions: { importAsset, exportCard } } = useAssetManager({ connection, cardId });
   const context = useMemo(() => ({ persona, lore_entries: lore }), [persona, lore]);
   const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
@@ -194,7 +194,7 @@ function AppContent() {
           {panel === 'context' && <ContextPanel cardId={card?.id || ''} chatId={chatId} lore={lore} setLore={setLore} />}
           {panel === 'memory' && (
             <MemoryPanel 
-              memories={memories} memoryTotal={memoryTotal} messagesLength={messages.length} 
+              memories={memories} memoryTotal={memoryTotal} memoryUncertain={memoryUncertain} messagesLength={messages.length} 
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
               removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}
               saveState={() => saveState(stateText).then(r => r.ok ? addToast('success', '角色状态已保存') : addToast('error', r.error || '')).catch(e => addToast('error', String(e)))} 

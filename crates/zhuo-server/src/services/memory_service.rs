@@ -6,6 +6,7 @@ use crate::state::ServerState;
 pub enum MemoryQuery {
     Recent {
         total: usize,
+        uncertain: usize,
         unprocessed: usize,
         memories: Vec<MemoryHit>,
     },
@@ -41,6 +42,7 @@ pub fn query_memories(
     if query.is_empty() {
         return Ok(MemoryQuery::Recent {
             total: store.count_memories(card)?,
+            uncertain: store.count_uncertain(card)?,
             unprocessed,
             memories: store.list_memories(card, limit)?,
         });

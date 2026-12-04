@@ -21,7 +21,15 @@ export type Message = {
   content: string;
   created_at?: string;
 };
-export type Memory = { id: number; summary: string; created_at: string; source_round: number };
+export type Memory = {
+  id: number;
+  summary: string;
+  /** 去掉〔待确认〕标记后的展示文本 */
+  display?: string;
+  created_at: string;
+  source_round: number;
+  confidence?: 'high' | 'mid';
+};
 export type Connection = {
   provider: string;
   base_url: string;
@@ -242,7 +250,7 @@ export const api = {
   },
   memory: {
     list: (card: string) =>
-      requestJson<{ memories?: Memory[]; total?: number }>(
+      requestJson<{ memories?: Memory[]; total?: number; uncertain?: number }>(
         `/api/memories?card=${encodeURIComponent(card)}&limit=100`,
       ),
     remove: (card: string, id: number) =>

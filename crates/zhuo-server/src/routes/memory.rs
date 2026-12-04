@@ -32,6 +32,7 @@ fn memory_payload(hits: &[MemoryHit]) -> Value {
             "summary": hit.summary,
             "keywords": hit.keywords,
             "source_round": hit.source_round,
+            "confidence": hit.confidence(),
         })).collect::<Vec<_>>(),
     })
 }
@@ -73,17 +74,21 @@ pub async fn search_memories(
     match memory_service::query_memories(&store, &key, &query, limit, unprocessed) {
         Ok(MemoryQuery::Recent {
             total,
+            uncertain,
             unprocessed,
             memories,
         }) => Json(json!({
             "total": total,
+            "uncertain": uncertain,
             "unprocessed": unprocessed,
             "memories": memories.iter().map(|hit| json!({
                 "id": hit.id,
                 "summary": hit.summary,
+                "display": hit.display_summary(),
                 "keywords": hit.keywords,
                 "source_round": hit.source_round,
                 "created_at": hit.created_at,
+                "confidence": hit.confidence(),
             })).collect::<Vec<_>>(),
         })),
         Ok(MemoryQuery::Search(hits)) => Json(memory_payload(&hits)),
