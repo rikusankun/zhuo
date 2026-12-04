@@ -12,7 +12,7 @@ use crate::state::ServerState;
 
 /// 记忆搬运 SOP（见 `docs/memory-sop.md`）：输出结构化卡片，规则写死，模型只负责生成。
 /// 契约一旦变更必须升版本号并重跑验收指标，不允许为迁就某个模型改字段定义。
-const EXTRACT_SYSTEM: &str = "你是这本书的记忆管理员。输入是一段角色扮演对话，输出一张记忆卡片，JSON，不要任何解释文字。\n\n输出格式：\n{\"facts\":[{\"s\":\"主体\",\"r\":\"关系词\",\"o\":\"客体\",\"t\":\"类型\",\"c\":\"高|中\"}],\"recap\":\"一句话\"}\n\n规则：\n1. t 只能是：身份、关系、喜好、事件、设定、立场。\n2. 只记录会长期成立的事实。一次性的动作、衣服、姿势、当下的情绪，都不算事实，不要写。\n3. 每条事实不超过 30 字，用第三人称陈述，不要比喻、不要形容气氛。\n4. 一次最多 8 条，只挑最重要的。\n5. s 和 o 用原文里的名字；原文没给名字就用「主角」「对方」。\n6. 没有可记的事就输出 {\"facts\":[],\"recap\":\"\"}。\n7. recap 只写本段的剧情推进，40 字以内。\n8. 涉及身体描写的段落，只记关系与立场的变化，不记身体细节。";
+const EXTRACT_SYSTEM: &str = "你是这本书的记忆管理员。输入是一段角色扮演对话，输出一张记忆卡片，JSON，不要任何解释文字。\n\n输出格式：\n{\"facts\":[{\"s\":\"主体\",\"r\":\"关系词\",\"o\":\"客体\",\"t\":\"类型\",\"c\":\"高|中\",\"cat\":\"类目\"}],\"recap\":\"一句话\"}\n\n规则：\n1. t 只能是：身份、关系、喜好、事件、设定、立场。\n2. cat 是归档类目，只能填：角色、地点、道具、事件、设定。s 是人就填角色，s 是地方就填地点，s 是物品就填道具，发生了一件事就填事件，讲规则体系就填设定。\n3. 只记录会长期成立的事实。一次性的动作、衣服、姿势、当下的情绪，都不算事实，不要写。\n4. 每条事实不超过 30 字，用第三人称陈述，不要比喻、不要形容气氛。\n5. 一次最多 8 条，只挑最重要的。\n6. s 和 o 用原文里的名字；原文没给名字就用「主角」「对方」。\n7. 没有可记的事就输出 {\"facts\":[],\"recap\":\"\"}。\n8. recap 只写本段的剧情推进，40 字以内。\n9. 涉及身体描写的段落，只记关系与立场的变化，不记身体细节。\n10. 约定、承诺、下次要做什么、时间安排（例如「下月初一来测灵根」）都不算事实，别记。";
 
 /// 卡片解析失败时的退路：旧版纯文本提示词，重试一次。
 const EXTRACT_SYSTEM_LEGACY: &str = "你是对话记忆压缩器。你会收到一段角色扮演对话的记录，把它提炼成 1~2 句第三人称中文事实陈述，只保留持久事实（喜好、身份、关系、发生的事件），忽略寒暄与一次性问答。只输出陈述文本，不要续写对话。";
@@ -121,6 +121,8 @@ pub struct Fact {
     pub o: String,
     pub t: String,
     pub c: String,
+    /// 归档类目：角色 / 地点 / 道具 / 事件 / 设定
+    pub cat: String,
 }
 
 /// 一张记忆卡片：若干事实 + 本段剧情推进。
@@ -128,6 +130,23 @@ pub struct Fact {
 pub struct Card {
     pub facts: Vec<Fact>,
     pub recap: String,
+}
+
+/// 归档类目（五类，与 vault::CATEGORIES 一致）。
+/// 模型没写或写了别的，就按类型兜底：身份/关系/喜好/立场 → 角色，事件 → 事件，其余 → 设定。
+fn normalize_cat(raw: &str, t: &str) -> &'static str {
+    match raw.trim() {
+        "角色" | "人物" | "人" => "角色",
+        "地点" | "地方" | "场所" | "位置" => "地点",
+        "道具" | "物品" | "装备" | "法宝" => "道具",
+        "事件" | "剧情" | "经历" => "事件",
+        "设定" | "规则" | "世界观" | "体系" => "设定",
+        _ => match t {
+            "身份" | "关系" | "喜好" | "立场" => "角色",
+            "事件" => "事件",
+            _ => "设定",
+        },
+    }
 }
 
 /// 类型枚举（SOP 3.4），不在表内的丢弃。
@@ -271,6 +290,8 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
                 o: clamp_chars(o, MAX_OBJECT),
                 t: ty.to_string(),
                 c: conf.to_string(),
+                cat: normalize_cat(item.get("cat").and_then(|x| x.as_str()).unwrap_or(""), ty)
+                    .to_string(),
             };
             // 批内去重：同主体同客体同类型只留一条（保留置信更高的）
             match facts
@@ -715,21 +736,22 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
         if fact.c != "高" {
             continue; // 待确认的先不落盘，避免把猜测写成设定
         }
-        let category = match fact.t.as_str() {
-            "身份" | "关系" => "角色",
-            "设定" => "设定",
-            "事件" => "事件",
-            _ => continue,
-        };
+        let category = fact.cat.as_str();
         let subject = fact.s.trim();
         if subject.is_empty() {
             continue;
         }
+        // 事件不按主体开文件，统一进一本「大事记」，按时间顺着读
+        let note = if category == "事件" {
+            "大事记"
+        } else {
+            subject
+        };
         let line = format!("{} {} {}", fact.s.trim(), fact.r.trim(), fact.o.trim());
         if let Err(e) =
             st.hub
                 .vault()
-                .append_entity_fact(&book, category, subject, line.trim_end_matches('。'))
+                .append_entity_fact(&book, category, note, line.trim_end_matches('。'))
         {
             eprintln!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
         }
@@ -742,6 +764,25 @@ mod tests {
 
     fn s(x: Option<String>) -> String {
         x.unwrap()
+    }
+
+    #[test]
+    fn cat_falls_back_and_normalizes() {
+        assert_eq!(normalize_cat("人物", "身份"), "角色");
+        assert_eq!(normalize_cat("法宝", "设定"), "道具");
+        assert_eq!(normalize_cat("", "关系"), "角色");
+        assert_eq!(normalize_cat("", "事件"), "事件");
+        assert_eq!(normalize_cat("乱写", "设定"), "设定");
+
+        // 模型给了 cat 就用它；没给就按类型兜底
+        let raw = r#"{"facts":[
+            {"s":"冬堡","r":"是","o":"苏菲求学的城市","t":"设定","c":"高","cat":"地点"},
+            {"s":"苏菲","r":"持有","o":"青玉戒指","t":"设定","c":"高","cat":"道具"},
+            {"s":"苏菲","r":"是","o":"冬堡学院的学生","t":"身份","c":"高"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, "苏菲在冬堡求学，手里戴着青玉戒指。").unwrap();
+        let cats: Vec<&str> = card.facts.iter().map(|f| f.cat.as_str()).collect();
+        assert_eq!(cats, vec!["地点", "道具", "角色"]);
     }
 
     #[test]
