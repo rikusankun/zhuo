@@ -114,8 +114,9 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
         cfg.summary_base_url = saved.summary_base_url;
         cfg.summary_num_gpu = saved.summary_num_gpu;
         cfg.num_gpu = saved.num_gpu;
-        if !st.env_api_key && !saved.api_key.trim().is_empty() && saved.api_key != "••••••••"
-        {
+        if !saved.api_key.trim().is_empty() && saved.api_key != "••••••••" {
+            // 界面上填的 key 优先级高于环境变量：环境变量只是首次启动的默认值，
+            // 否则用户改了设置却仍被 .env 里的旧 key 覆盖，接口会一直 401。
             cfg.api_key = saved.api_key;
         }
         cfg.temperature = saved.temperature;
@@ -133,9 +134,7 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
 }
 
 pub fn api_key_source(st: &ServerState) -> &'static str {
-    if st.env_api_key {
-        return "env";
-    }
+    // 顺序与 connection_settings 一致：界面里存过的 key 优先，环境变量其次
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     let in_db = mem
         .get_setting("connection")
@@ -146,6 +145,8 @@ pub fn api_key_source(st: &ServerState) -> &'static str {
         .unwrap_or(false);
     if in_db {
         "settings"
+    } else if st.env_api_key {
+        "env"
     } else {
         "default"
     }
