@@ -364,7 +364,7 @@ crates/zhuo-server/src/lore_injector.rs 世界书注入、检索块与状态渲�
 crates/zhuo-server/src/history_formatter.rs RAG 消息组装与长度预算控制
 crates/zhuo-llm/              模型服务请求与流式响应
 crates/zhuo-memory/           SQLite 会话、记忆与设置存储
-crates/zhuo-memory/src/vault.rs Markdown 库：一本书 = 一条对话、正文分卷、回收站
+crates/zhuo-memory/src/vault/ Markdown 库：mod.rs 书目/正文/设定/笔记账本，format.rs 纯文本工具，tests.rs 用例
 crates/zhuo-memory/src/lib.rs 仅保留 mod + pub use
 crates/zhuo-memory/src/config.rs 数据库常量、建表 SQL、迁移语句、停用词表
 crates/zhuo-memory/src/types.rs MemoryHit / PromptHit / LoreEntry / ChatRecord
