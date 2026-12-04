@@ -746,6 +746,26 @@ fn lore_block(book: &str, category: &str, entry: &BookEntry) -> String {
     )
 }
 
+/// 去掉正文里的 Obsidian 双链，只留显示文字：`[[灵根]]` → `灵根`，`[[a|b]]` → `b`。
+/// 设定文件允许用双链做关系图，但导出成 SillyTavern 世界书时必须还原成纯文本。
+fn strip_wikilinks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after[..end];
+        out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 解析一条世界书条目；不是 lore 文件返回 None。
 fn parse_lore(text: &str) -> Option<BookEntry> {
     let rest = text.strip_prefix("---")?;
@@ -807,7 +827,7 @@ fn parse_lore(text: &str) -> Option<BookEntry> {
         category,
         keys,
         secondary_keys: secondary,
-        content: body.trim_start_matches('\n').trim_end().to_string(),
+        content: strip_wikilinks(body.trim_start_matches('\n').trim_end()),
         constant,
         selective,
         order,
@@ -1027,6 +1047,16 @@ mod tests {
         assert!(body.contains("冬堡"));
 
         let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn wikilinks_are_stripped_on_export() {
+        let lore = "---\ntype: lore\nbook: \"苏菲18\"\ncategory: \"设定\"\nkeys: [\"灵根\"]\nsecondary_keys: []\nconstant: true\nselective: true\norder: 0\ndepth: null\nenabled: true\n---\n\n[[灵根]]分五行，[[修真境界|境界]]共九层，见 [[万界大陆]]。\n";
+        let entry = parse_lore(lore).unwrap();
+        assert_eq!(entry.content, "灵根分五行，境界共九层，见 万界大陆。");
+        assert!(!entry.content.contains("[["));
+        // 没有闭合的括号原样保留，不吞字
+        assert_eq!(strip_wikilinks("前 [[未闭合"), "前 [[未闭合");
     }
 
     #[test]
