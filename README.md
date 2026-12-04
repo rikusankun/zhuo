@@ -1,27 +1,15 @@
-<div align="center">
-
-<img src="assets/readme-banner.jpg" alt="酌 Zhuo" width="100%" />
-
-<h1>酌 · Zhuo</h1>
-
-一本书 ＝ 一条对话 ＝ 一个世界
-
-<sub>本地优先的角色叙事工作台 · 对话即 Markdown · 用 Obsidian 当作数据库</sub>
-
-<br />
+# 酌（Zhuo）
 
 [![CI](https://github.com/rikusankun/zhuo/actions/workflows/ci.yml/badge.svg)](https://github.com/rikusankun/zhuo/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-7c5cff?style=flat-square)](./LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-Axum-1f1f24?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-18-61dafb?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
-[![SQLite](https://img.shields.io/badge/SQLite-FTS5-003b57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![local-first](https://img.shields.io/badge/local--first-全程离线-7c5cff?style=flat-square)](https://www.inkandswitch.com/local-first/)
 
-</div>
+酌是一个本地优先的角色扮演工作台：前端是浏览器里的 React 页面，后端是本机 Rust 服务，模型通过 Ollama 或任意 OpenAI 兼容接口调用。
 
-故事不该锁在某个 App 里。
+角色卡、对话、世界设定和长期记忆保存在本机 SQLite。每条对话同时写成一份 Markdown 文件夹（正文、角色、地点、提要），可以直接用 Obsidian 打开、搜索、双链；索引删了也能从 Markdown 重建。
 
-酌把每一段剧情写成一份文件夹——正文、角色、地点、提要都在里面，Obsidian 打开就能读，索引删了也能从 Markdown 重建。它不做平台，只做一张干净的书桌：导入角色、选个模型、开始写。
+不需要云端账号，不需要 Docker，也没有桌面壳。装好 Rust、Node、Ollama，`npm run start` 一条命令把三样一起跑起来。
 
 ## 目录
 
