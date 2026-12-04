@@ -238,6 +238,34 @@ impl Vault {
         out
     }
 
+    /// 只收「有明确指称」的类目里的笔记名：角色 / 地点 / 道具 / 事件，字典序去重。
+    ///
+    /// 刻意不含「设定」：那是个兜底桶（`normalize_cat` 认不出类目时全丢进去），
+    /// 里面混着角色卡自身的元信息——「第二人称」「创造模式」「NPC状态栏」
+    /// 「信息面板」「当前时间」。把这些当成书里的实体名喂给提取模型，
+    /// 模型会顺着继续往这个方向提，把垃圾固化成"书中的角色"。
+    pub fn entity_names(&self, book: &str) -> Vec<String> {
+        let dir = self.book_dir(book);
+        let mut out: Vec<String> = Vec::new();
+        for cat in ["角色", "地点", "道具", "事件"] {
+            let Ok(files) = fs::read_dir(dir.join(cat)) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let p = file.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    out.push(stem.to_string());
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
     /// 写入前先做一次别名归一：同一类目里已有高度相似的笔记，就并进去，不另开一份。
     /// 同一句话只写一次；返回 false 表示已存在、没动文件。

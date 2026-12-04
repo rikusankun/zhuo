@@ -73,3 +73,54 @@ pub(crate) fn quote_lines(transcript: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user_content(msgs: &[Msg]) -> &str {
+        &msgs[1].content
+    }
+
+    #[test]
+    fn extract_prompt_carries_known_entities() {
+        // 库里已有实体时必须写进提示词，否则模型自己起名字，
+        // 再被 name_seen 判成编造、白降一档置信（SOP 1.3）。
+        let msgs = extract_prompt("苏菲走进了冬堡的集市。", &["冬堡".into(), "苏菲".into()]);
+        let user = user_content(&msgs);
+        assert!(
+            user.contains("书中已有实体：冬堡、苏菲"),
+            "已有实体应原样带入：{user}"
+        );
+        // 指令必须仍在 transcript 之后——小模型对结尾 token 的注意力更强
+        assert!(user.contains("输出记忆卡片（JSON）："));
+        assert!(
+            user.find("冬堡") < user.find("输出记忆卡片"),
+            "实体清单要排在结尾指令之前"
+        );
+    }
+
+    #[test]
+    fn extract_prompt_without_entities_has_no_header() {
+        // 没有任何已有实体时不能凭空造一个空的「书中已有实体：」前缀
+        let msgs = extract_prompt("苏菲走进了冬堡的集市。", &[]);
+        let user = user_content(&msgs);
+        assert!(!user.contains("书中已有实体"), "空库不该出现该前缀");
+        assert!(user.starts_with("对话记录："));
+    }
+
+    #[test]
+    fn extract_prompt_caps_entity_list_at_sixty() {
+        let many: Vec<String> = (0..100).map(|i| format!("实体{i}")).collect();
+        let msgs = extract_prompt("随便一段对话。", &many);
+        let user = user_content(&msgs);
+        assert!(user.contains("实体59"), "第 60 个应保留");
+        assert!(!user.contains("实体60"), "第 61 个起应被截断");
+    }
+
+    #[test]
+    fn quote_lines_strips_speaker_prefixes() {
+        let out = quote_lines("[user] 你好\n[assistant] 欢迎");
+        assert_eq!(out, "· 你好\n· 欢迎");
+    }
+}

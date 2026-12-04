@@ -60,7 +60,7 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     }
 
     // 1) 快照未处理对话（只读本条会话的 chat.db，短临界区，不跨 await 持锁）
-    let (transcript, upto_id, snapshot) = {
+    let (transcript, upto_id, snapshot, book) = {
         let hub = &st.hub;
         let count = hub.with_chat(chat_id, |c| c.count_unprocessed())?;
         if count < st.summary_rounds {
@@ -73,17 +73,34 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
             .map(|(_, m)| format!("[{}] {}", m.role, m.content))
             .collect::<Vec<_>>()
             .join("\n");
-        (transcript, upto_id, rows)
+        // 书名就是 vault 里的目录名，用来读这本书已有的实体清单
+        let book = hub
+            .with_chat(chat_id, |c| c.meta())
+            .ok()
+            .flatten()
+            .map(|m| m.chat_title)
+            .unwrap_or_default();
+        (transcript, upto_id, rows, book)
     };
     if transcript.trim().is_empty() {
         return Ok(None);
     }
 
-    // 2) 调提取模型：先按 SOP 要 JSON 卡片（temperature=0 可复现）
-    let msgs = extract_prompt(&transcript, &[]);
+    // 2) 喂上这本书已有的实体名（SOP 1.3）：模型不必自己起名字，
+    //    就不会被 name_seen 判成编造而白降一档置信。
+    //    名单必须定序——同一本书每次喂进去的顺序不一致，temperature=0 也复现不出同样的卡片。
+    //    只取角色/地点/道具/事件四个类目，不含「设定」：见 `Vault::entity_names` 的说明。
+    let entities: Vec<String> = if book.trim().is_empty() {
+        Vec::new()
+    } else {
+        st.hub.vault().entity_names(&book)
+    };
+
+    // 3) 调提取模型：先按 SOP 要 JSON 卡片（temperature=0 可复现）
+    let msgs = extract_prompt(&transcript, &entities);
     let raw = call_summary_model(st, &msgs, 512).await?;
 
-    // 3) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
+    // 4) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
     let (summary, fallback, facts) = match parse_card(&raw, &transcript) {
         Some(card) => {
             let rendered = render_card(&card);
@@ -117,7 +134,7 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
         eprintln!("[summarize] {card}: 本次走纯文本回退");
     }
 
-    // 4) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
+    // 5) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
     let inserted = {
         let hub = &st.hub;
         if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
@@ -134,7 +151,7 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
         eprintln!("[summarize] {card}: extraction batch already committed at message {upto_id}");
     }
 
-    // 5) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到
+    // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到
     if inserted {
         write_entity_notes(st, chat_id, &facts);
     }

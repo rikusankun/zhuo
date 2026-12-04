@@ -483,3 +483,39 @@ fn user_written_entity_notes_are_adopted_once() {
 
     let _ = fs::remove_dir_all(&p);
 }
+
+#[test]
+fn entity_names_skips_settings_bucket_and_keeps_ordinary_categories() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_entity_names_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    let book = "测试书";
+    let dir = vault.book_dir(book);
+    for (cat, names) in [
+        ("角色", vec!["苏菲", "维尔"]),
+        ("地点", vec!["冬堡"]),
+        ("道具", vec!["青玉戒指"]),
+        ("事件", vec!["雪夜"]),
+        // 设定是兜底桶：真实的设定条目和卡片元信息都堆在这里
+        ("设定", vec!["修真境界", "第二人称", "NPC状态栏"]),
+    ] {
+        let d = dir.join(cat);
+        fs::create_dir_all(&d).unwrap();
+        for n in names {
+            fs::write(d.join(format!("{n}.md")), "# x\n").unwrap();
+        }
+    }
+
+    let names = vault.entity_names(book);
+    // 字典序（Unicode 码点）：冬 51AC < 维 7EF4 < 苏 82CF < 雪 96EA < 青 9752
+    assert_eq!(names, vec!["冬堡", "维尔", "苏菲", "雪夜", "青玉戒指"]);
+    // 兜底桶里的元信息绝不能进名单
+    assert!(!names.iter().any(|n| n == "第二人称"));
+    assert!(!names.iter().any(|n| n == "NPC状态栏"));
+    assert!(!names.iter().any(|n| n == "修真境界"));
+
+    let _ = fs::remove_dir_all(&p);
+}
