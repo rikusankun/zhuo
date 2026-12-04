@@ -543,6 +543,18 @@ async fn call_main_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Res
     call_model(st, msgs, &connection.model, max_tokens, num_gpu, 0.3, None).await
 }
 
+/// 提要优先用后台模型（本机 30B，不依赖云端代理）；没配后台模型才回退主模型。
+async fn call_recap_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Result<String> {
+    if crate::config::connection_settings(st)
+        .summary_model
+        .trim()
+        .is_empty()
+    {
+        return call_main_model(st, msgs, max_tokens).await;
+    }
+    call_summary_model(st, msgs, max_tokens).await
+}
+
 /// 模型在复述原对话而不是写提要 —— 这种输出不能进上下文。
 fn looks_like_transcript(text: &str) -> bool {
     let markers = [
@@ -575,7 +587,7 @@ pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Resul
         .map(|m| m.summary)
         .unwrap_or_default();
     let msgs = recap_prompt(&transcript, &prior);
-    let raw = call_main_model(st, &msgs, 400).await?;
+    let raw = call_recap_model(st, &msgs, 400).await?;
     let recap = clean_recap(&raw).unwrap_or_default();
     anyhow::ensure!(!recap.is_empty(), "模型没给出可用的前情提要，稍后再试");
     anyhow::ensure!(
