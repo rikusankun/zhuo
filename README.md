@@ -1,13 +1,39 @@
-# 酌（Zhuo）
+<div align="center">
+
+<img src="assets/readme-banner.jpg" alt="酌 Zhuo" width="100%" />
+
+<h1>酌 · Zhuo</h1>
+
+一本书 ＝ 一条对话 ＝ 一个世界
+
+<sub>本地优先的角色叙事工作台 · 对话即 Markdown · 用 Obsidian 当作数据库</sub>
+
+<br />
 
 [![CI](https://github.com/rikusankun/zhuo/actions/workflows/ci.yml/badge.svg)](https://github.com/rikusankun/zhuo/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-7c5cff?style=flat-square)](./LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-Axum-1f1f24?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![React](https://img.shields.io/badge/React-18-61dafb?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
+[![SQLite](https://img.shields.io/badge/SQLite-FTS5-003b57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![local-first](https://img.shields.io/badge/local--first-全程离线-7c5cff?style=flat-square)](https://www.inkandswitch.com/local-first/)
 
-酌是一款纯 Web、本地优先的角色叙事工作台。它把角色卡、对话、世界设定和记忆留在自己的设备上，通过 Ollama 或其他兼容接口调用语言模型。
+</div>
 
-酌的目标不是做一个复杂的平台，而是让开始一段故事尽可能直接：导入角色、选择模型、开始聊天；需要时再逐步启用世界信息、Persona 和长期记忆。
+故事不该锁在某个 App 里。
 
-对话本身同时落成一份纯 Markdown——每条剧情就是一个文件夹，可以直接用 Obsidian 打开、搜索、双链。
+酌把每一段剧情写成一份文件夹——正文、角色、地点、提要都在里面，Obsidian 打开就能读，索引删了也能从 Markdown 重建。它不做平台，只做一张干净的书桌：导入角色、选个模型、开始写。
+
+## 目录
+
+| | |
+| --- | --- |
+| [核心理念](#核心理念) | [功能一览](#功能一览) |
+| [新手快速启动](#新手快速启动) | [连接、模型与显存](#连接模型与显存设置) |
+| [提示词与上下文](#提示词检索与长度验证) | [环境变量](#环境变量) |
+| [数据与隐私](#数据与隐私) | [开发与测试](#开发与测试) |
+| [项目结构](#项目结构) | [前端架构](#前端架构) |
+| [后端架构](#后端架构) | [UI/UX 设计](#uiux-设计) |
+| [常见问题](#常见问题) | [许可证](#许可证) |
 
 ## 核心理念
 
@@ -114,19 +140,18 @@ characters: ["苏菲"]
 
 ## 功能一览
 
-- 导入 PNG 或 JSON 角色卡，支持 Character Card V2 的常见字段、首条消息和内嵌角色世界书。
-- 可从侧栏添加角色卡，或删除角色及其关联的对话、消息、长期记忆和角色状态。
-- 同一角色建立多个会话，流式接收回复、查看历史、重新生成最后一条回复。
-- 管理 Persona，并把 Persona 与本地 World Info 作为独立 System Prompt 上下文注入，不混入用户消息。
-- 关键词触发 World Info；支持常驻条目、主/次关键词、大小写、全词匹配和扫描深度等字段。
-- 为角色保存并检索长期记忆及角色状态。
-- 每条对话自动落成一份 Markdown（一本书）：正文按卷分片，世界里分角色/道具/地点/事件/设定/摘要，可直接用 Obsidian 打开。
-- 从 SillyTavern 资产导入独立世界书、Chat Completion/API Preset 和 Regex JSON；世界书条目同时铺成可读的 Markdown 设定文件。
-- 导出角色卡 JSON；PNG 角色卡可重新写入角色数据并导出。
-- 选择 Ollama 主聊天模型和后台记忆提取模型，设置主模型的 GPU 层数。
-- 使用 SQLite 持久化：全局库 + 每会话独立 `chat.db`，并自动迁移旧版单库（见下文“旧库迁移”）。
-- Markdown 库目录可自定义到任意路径；删对话时书移进 `_回收站`，不直接抹除。
-- Markdown 里改过的正文、手写补的段落可以回灌进索引（只增不删，启动时自动跑一次）。
+| | |
+| --- | --- |
+| **角色与对话** | 导入 PNG / JSON 角色卡（V2 常见字段、首条消息、内嵌世界书）；同一角色可开多个会话，流式回复、回看历史、重新生成最后一条 |
+| **Persona 与世界信息** | Persona 独立注入 System Prompt；World Info 关键词触发，支持常驻条目、主/次关键词、大小写、全词匹配与扫描深度 |
+| **长期记忆** | 后台模型把旧对话压成可检索的记忆，新对话自动带上；角色状态随时保存 |
+| **Markdown 库** | 每条对话自动落成一份书：正文按卷分片，角色 / 道具 / 地点 / 事件 / 设定 / 摘要各居一室，Obsidian 直接打开 |
+| **双向同步** | 库里改过的正文、手补的段落能回灌索引，只增不删，启动时自动跑一次 |
+| **SillyTavern 兼容** | 导入独立世界书、Chat Completion / API Preset、Regex JSON；角色卡导出为 JSON 或写回 PNG |
+| **模型** | Ollama 主聊天模型与后台提取模型分别选择，GPU 层数可调 |
+| **数据** | 全局库 + 每会话独立 `chat.db`；库目录可改到任意路径；删对话进 `_回收站`，不直接抹除 |
+
+---
 
 ## 新手快速启动
 
@@ -233,6 +258,8 @@ npm run start
 - 提取模型 7B 在 CPU 上约 8 t/s，抽 6 行对话约 6 秒；一次喂太多条会明显变慢，建议每次触发时控制在 20 条以内。
 - 设置面板的选择保存在 `app_settings` 数据表中，并优先于环境变量里的模型默认值。
 - 也可在设置面板连接其他 OpenAI 兼容服务。远程服务的 Base URL、密钥和模型要求以服务商文档为准。
+
+---
 
 ## 提示词检索与长度验证
 
@@ -442,6 +469,8 @@ interface HookReturn<TData, TActions> {
 | `history_formatter` | `crates/zhuo-server/src/history_formatter.rs` | RAG 消息组装、长度预算控制 |
 | `state` | `crates/zhuo-server/src/state.rs` | `ServerState`、GPU 层默认值、原生通道默认值 |
 | `zhuo-memory` | `crates/zhuo-memory/` | SQLite + FTS5 + jieba，纯本地零显存记忆系统 |
+
+---
 
 ## 常见问题
 
