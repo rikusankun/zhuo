@@ -357,6 +357,10 @@ pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Resul
         "模型在复述原文而不是写提要，稍后再试"
     );
     st.hub.with_chat(chat_id, |c| c.set_summary(&recap))?;
+    // 提要同时写进 Markdown 的 摘要/，Obsidian 里也能直接看到「前面发生了什么」
+    if let Err(e) = st.hub.sync_vault_recap(chat_id) {
+        eprintln!("[vault] 提要落盘失败(已跳过): {e:#}");
+    }
     // 记下这次压缩到第几条，自动刷新时据此判断要不要再跑
     let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
     {

@@ -247,6 +247,10 @@ impl StoreHub {
         let vault = self.vault();
         vault.ensure()?;
         let path = vault.write_chat(&label, chat_id, &title, &rows)?;
+        // 提要跟着书一起走，全量导出不会把它漏掉
+        if let Err(e) = self.sync_vault_recap(chat_id) {
+            eprintln!("[vault] 提要落盘失败(已跳过): {e:#}");
+        }
         Ok((path, rows.len()))
     }
 
@@ -264,6 +268,28 @@ impl StoreHub {
         let vault = self.vault();
         vault.ensure()?;
         vault.append_rows(&label, chat_id, &title, &rows)?;
+        Ok(())
+    }
+
+    /// 前情提要落进 Markdown：`<书>/摘要/提要.md`。失败只记日志，不影响聊天。
+    pub fn sync_vault_recap(&self, chat_id: &str) -> Result<()> {
+        let (title, summary) = self.with_chat(chat_id, |c| {
+            let meta = c.meta()?.context("chat 元数据缺失")?;
+            Ok((meta.chat_title, meta.summary))
+        })?;
+        if summary.trim().is_empty() {
+            return Ok(());
+        }
+        let (upto, updated) = self.with_chat(chat_id, |c| {
+            let rows = c.messages_with_ids(1)?;
+            let last = rows.last();
+            Ok((
+                last.map(|r| r.id).unwrap_or(0),
+                last.map(|r| r.created_at.clone()).unwrap_or_default(),
+            ))
+        })?;
+        self.vault()
+            .write_summary(&title, chat_id, upto, &updated, &summary)?;
         Ok(())
     }
 

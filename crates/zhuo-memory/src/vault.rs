@@ -342,8 +342,38 @@ impl Vault {
         Ok(out)
     }
 
-    // ---------- 反向同步：Markdown → 索引 ----------
+    // ---------- 折叠层：一书的提要 ----------
 
+    /// 把前情提要写成 `<书>/摘要/提要.md`。
+    ///
+    /// 提要由主模型滚动生成，这里只负责落盘，让「一本书」在 Obsidian 里
+    /// 自己说得出「前面发生了什么」。
+    pub fn write_summary(
+        &self,
+        book: &str,
+        chat_id: &str,
+        upto: i64,
+        updated: &str,
+        content: &str,
+    ) -> Result<PathBuf> {
+        self.ensure_book(book)?;
+        let path = self.book_dir(book).join(SUMMARY_DIR).join("提要.md");
+        let text = format!(
+            "---\ntype: recap\nbook: \"{}\"\nchat: \"{}\"\nup_to_message: {}\nupdated: \"{}\"\n---\n\n{}\n",
+            escape(&Self::book_name(book)),
+            escape(chat_id),
+            upto,
+            iso_time(updated),
+            content.trim()
+        );
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomic(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
+    // ---------- 反向同步：Markdown → 索引 ----------
     /// 读库里所有「正文」文件（frontmatter `type: chat`），带归属信息。
     /// 用户在 Obsidian 里改过、加过的内容，靠这个回灌进 SQLite。
     pub fn read_body_files(&self) -> Result<Vec<BodyFile>> {
@@ -965,6 +995,36 @@ mod tests {
 
         let books = vault.list_books().unwrap();
         assert_eq!(books, vec![("冬堡学院".to_string(), 1)]);
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn recap_lands_in_summary_dir() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_recap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(&p);
+        vault.ensure().unwrap();
+
+        let path = vault
+            .write_summary(
+                "苏菲18",
+                "chat-1",
+                42,
+                "2026-12-03 21:14:00",
+                "两人从冬堡走到镇上。",
+            )
+            .unwrap();
+        assert!(path.ends_with("摘要/提要.md") || path.ends_with("摘要\\提要.md"));
+
+        let text = fs::read_to_string(&path).unwrap();
+        let (front, body) = split_front(&text);
+        assert_eq!(front_field(front, "type"), Some("recap"));
+        assert_eq!(front_field(front, "book"), Some("苏菲18"));
+        assert_eq!(front_field(front, "up_to_message"), Some("42"));
+        assert_eq!(front_field(front, "updated"), Some("2026-12-03T21:14:00"));
+        assert!(body.contains("冬堡"));
 
         let _ = fs::remove_dir_all(&p);
     }
