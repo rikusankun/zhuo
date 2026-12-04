@@ -515,6 +515,20 @@ async fn call_model(
         connection.base_url = url.trim().trim_end_matches('/').to_string();
         connection.provider = "ollama".into();
     }
+    // 聊天和搬运共用同一个模型时，玩家优先：等场上没有聊天、且用户安静够 6 秒再发。
+    // 最多等 120 秒，避免用户一直说话把搬运饿死（超时就直接跟上排队）。
+    let wait_started = std::time::Instant::now();
+    loop {
+        let busy = st.inflight_chat() > 0;
+        let quiet = st
+            .chat_quiet_for()
+            .map(|d| d >= std::time::Duration::from_secs(6))
+            .unwrap_or(true);
+        if (!busy && quiet) || wait_started.elapsed() >= std::time::Duration::from_secs(120) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
     let native = crate::config::uses_native_ollama(&connection, st.ollama_native);
     let base_url = crate::config::api_base_url(&connection, native);
     anyhow::ensure!(!model.trim().is_empty(), "未配置模型");

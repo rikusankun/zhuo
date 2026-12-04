@@ -27,6 +27,10 @@ pub struct ServerState {
     pub summary_rounds: usize,
     /// per-card 提取防并发：正在提取的卡集合
     extracting: Arc<Mutex<HashSet<String>>>,
+    /// 正在进行的聊天请求数（聊天优先于后台搬运，见 ChatPriorityGuard）
+    inflight_chat: Arc<std::sync::atomic::AtomicUsize>,
+    /// 最后一条聊天结束的时间（搬运要等玩家安静一会儿才动）
+    last_chat_end: Arc<Mutex<Option<std::time::Instant>>>,
     /// 主模型 GPU 层数（ZHUO_MAIN_NUM_GPU，默认 15；连接设置可动态覆盖）
     pub main_num_gpu: i64,
     /// 走 Ollama 原生 /api/chat（默认 true），否则走 /v1/chat/completions
@@ -43,6 +47,24 @@ pub struct ExtractionGuard {
 impl Drop for ExtractionGuard {
     fn drop(&mut self) {
         self.state.end_extract(&self.card);
+    }
+}
+
+/// 聊天在跑期间的凭证：存在即表示「场上有玩家请求，后台搬运要让路」。
+pub struct ChatPriorityGuard {
+    state: ServerState,
+}
+
+impl Drop for ChatPriorityGuard {
+    fn drop(&mut self) {
+        self.state
+            .inflight_chat
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        *self
+            .state
+            .last_chat_end
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     }
 }
 
@@ -138,6 +160,8 @@ impl ServerState {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8),
             extracting: Arc::new(Mutex::new(HashSet::new())),
+            inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_chat_end: Arc::new(Mutex::new(None)),
             main_num_gpu: parse_num_gpu(std::env::var("ZHUO_MAIN_NUM_GPU").ok(), 15),
             ollama_native: env_flag("ZHUO_OLLAMA_NATIVE", true),
             env_api_key: std::env::var("ZHUO_API_KEY")
@@ -179,6 +203,27 @@ impl ServerState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(card);
+    }
+
+    /// 标记一个聊天请求正在跑；drop 时自动减。聊天优先于后台搬运。
+    pub fn chat_priority(&self) -> ChatPriorityGuard {
+        self.inflight_chat
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ChatPriorityGuard {
+            state: self.clone(),
+        }
+    }
+
+    pub fn inflight_chat(&self) -> usize {
+        self.inflight_chat.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 距离最后一条聊天结束过了多久；从没聊过返回 None。
+    pub fn chat_quiet_for(&self) -> Option<std::time::Duration> {
+        self.last_chat_end
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|t| t.elapsed())
     }
 
     /// 按 id → 显示名 → 文件名解析卡（同名卡靠 id 消歧）。
@@ -313,6 +358,8 @@ mod tests {
             summary_model: Arc::new("environment-summary".into()),
             summary_rounds: 4,
             extracting: Arc::new(Mutex::new(HashSet::new())),
+            inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_chat_end: Arc::new(Mutex::new(None)),
             main_num_gpu: 15,
             ollama_native: true,
             env_api_key: false,
@@ -338,5 +385,43 @@ mod tests {
     fn native_channel_defaults_on() {
         assert!(env_flag("ZHUO_NON_EXISTENT_FLAG_XYZ", true));
         assert!(!env_flag("ZHUO_NON_EXISTENT_FLAG_XYZ", false));
+    }
+
+    #[test]
+    fn chat_priority_marks_busy_then_records_quiet_time() {
+        let memory = MemoryStore::open_in_memory().unwrap();
+        let state = ServerState {
+            base_url: Arc::new(String::new()),
+            api_key: Arc::new(String::new()),
+            model: Arc::new(String::new()),
+            cards_dir: Arc::new(PathBuf::from("examples")),
+            world: Arc::new(String::new()),
+            include_usage: true,
+            layout: Arc::new(Layout::new("data")),
+            hub: Arc::new(StoreHub::in_memory().unwrap()),
+            memory: Arc::new(Mutex::new(memory)),
+            summary_model: Arc::new(String::new()),
+            summary_rounds: 4,
+            extracting: Arc::new(Mutex::new(HashSet::new())),
+            inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_chat_end: Arc::new(Mutex::new(None)),
+            main_num_gpu: 15,
+            ollama_native: true,
+            env_api_key: false,
+        };
+
+        assert_eq!(state.inflight_chat(), 0, "初始场上无玩家");
+        assert!(
+            state.chat_quiet_for().is_none(),
+            "从没聊过时 quiet 为 None，搬运不必等"
+        );
+
+        {
+            let _guard = state.chat_priority();
+            assert_eq!(state.inflight_chat(), 1, "聊天在跑时计数为 1");
+        }
+        assert_eq!(state.inflight_chat(), 0, "聊天结束计数归零");
+        let quiet = state.chat_quiet_for().expect("结束时记下安静起点");
+        assert!(quiet.as_secs() < 1, "刚结束，安静时间应接近 0");
     }
 }

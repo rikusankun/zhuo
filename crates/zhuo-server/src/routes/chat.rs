@@ -289,7 +289,10 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
 
+    // 场上出现玩家请求：后台搬运要等这条聊天彻底跑完才许动（拉条先攻）
+    let chat_guard = st.chat_priority();
     tokio::spawn(async move {
+        let _chat_guard = chat_guard;
         let stop_strings: Vec<String> = [
             format!("\n{}:", user_name),
             format!("\n{}：", user_name),
