@@ -31,6 +31,13 @@ pub struct ReclassifyRequest {
     pub mapping: std::collections::HashMap<String, String>,
 }
 
+/// POST /api/vault/entity-probe 的入参
+#[derive(Debug, serde::Deserialize)]
+pub struct ProbeRequest {
+    pub book: String,
+    pub query: String,
+}
+
 fn vault_info(st: &ServerState) -> serde_json::Value {
     let root = st.hub.vault_root();
     // 服务的工作目录可能变，回给前端一律用绝对路径（去掉 Windows 的 \\?\ 前缀）
@@ -283,6 +290,22 @@ pub async fn retag_vault(
     match st.hub.vault().ensure_tags(&book) {
         Ok(fixed) => Json(json!({"ok": true, "fixed": fixed})),
         Err(e) => Json(json!({"error": format!("{e:#}")})),
+    }
+}
+
+/// POST /api/vault/entity-probe { book, query } —— 调试用：看看这句话会注入哪几份实体档案
+pub async fn probe_entities(
+    State(st): State<ServerState>,
+    Json(req): Json<ProbeRequest>,
+) -> Json<serde_json::Value> {
+    let book = req.book.trim().to_string();
+    let query = req.query.trim().to_string();
+    if book.is_empty() || query.is_empty() {
+        return Json(json!({"error": "book 与 query 都不能为空"}));
+    }
+    match crate::services::lore::entity_block(&st.hub.vault(), &book, &query, 2, 800) {
+        Some(block) => Json(json!({"ok": true, "block": block})),
+        None => Json(json!({"ok": true, "block": null, "hint": "没有命中的实体笔记"})),
     }
 }
 

@@ -211,6 +211,7 @@ pub fn entity_block(
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut out = String::from("【实体档案】\n");
     let mut used = 0usize;
+    let mut picked: Vec<String> = Vec::new();
     for (_, name, category) in scored.into_iter().take(limit) {
         let Ok(text) = std::fs::read_to_string(root.join(&category).join(format!("{name}.md")))
         else {
@@ -242,10 +243,12 @@ pub fn entity_block(
         }
         used += len;
         out.push_str(&block);
+        picked.push(format!("{name}({category})"));
     }
     if used == 0 {
         return None;
     }
+    eprintln!("[retrieval] 实体档案注入 {book}: {}", picked.join("、"));
     Some(out)
 }
 
