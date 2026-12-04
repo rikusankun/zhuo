@@ -36,7 +36,7 @@ const PROVIDERS: { id: string; name: string; baseUrl: string | null; defaultMode
   { id: 'custom', name: '自定义地址', baseUrl: null, defaultModel: '' },
 ];
 
-function Field({ label, value, set, password = false, onBlur }: { label: string; value: string; set: (v: string) => void; password?: boolean; onBlur?: (v: string) => void }) {
+function Field({ label, value, set, password = false, onBlur, placeholder }: { label: string; value: string; set: (v: string) => void; password?: boolean; onBlur?: (v: string) => void; placeholder?: string }) {
   const [visible, setVisible] = React.useState(false);
   return (
     <label>
@@ -45,6 +45,7 @@ function Field({ label, value, set, password = false, onBlur }: { label: string;
         <input
           type={password && !visible ? 'password' : 'text'}
           value={value}
+          placeholder={placeholder}
           onChange={e => set(e.target.value)}
           onBlur={e => onBlur && onBlur(e.target.value)}
         />
@@ -184,7 +185,13 @@ export function SettingsPanel({
         </select>
       </label>
       <Field label="接口地址（Base URL）" value={connection.base_url ?? ''} set={v => setConnection({ ...connection, base_url: v })} onBlur={v => setConnection({ ...connection, base_url: normalizeBaseUrl(v) })} />
-      <Field label="API Key" value={connection.api_key ?? ''} set={v => setConnection({ ...connection, api_key: v })} password />
+      <Field
+        label="API Key"
+        value={connection.api_key === '••••••••' ? '' : (connection.api_key ?? '')}
+        placeholder={connection.api_key === '••••••••' ? '已保存，留空则不修改' : ''}
+        set={v => setConnection({ ...connection, api_key: v })}
+        password
+      />
       <div className="connection-bar">
         <span className={`dot ${connectionStatus}`}>{connectionStatus === 'idle' ? '未测试' : connectionStatus === 'testing' ? '测试中…' : connectionStatus === 'ok' ? '连接正常' : '连接失败'}</span>
         <button type="button" className="ghost test-conn" onClick={testConnection} disabled={connectionStatus === 'testing'} title="测试连接">
