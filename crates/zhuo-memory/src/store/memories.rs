@@ -1,0 +1,64 @@
+//! memories 记忆表读写：委派给 [`MemoryRepo`](crate::repositories::MemoryRepo)。
+
+use anyhow::Result;
+
+use super::MemoryStore;
+use crate::repositories::memory_repo::MemoryRepo;
+use crate::types::MemoryHit;
+
+impl MemoryStore {
+    pub fn add_memory(
+        &self,
+        card_name: &str,
+        summary: &str,
+        keywords: &str,
+        source_round: i64,
+    ) -> Result<i64> {
+        MemoryRepo::add_memory(&self.conn, card_name, summary, keywords, source_round)
+    }
+
+    pub fn commit_memory_batch(
+        &self,
+        card_name: &str,
+        summary: &str,
+        upto_message_id: i64,
+    ) -> Result<bool> {
+        MemoryRepo::commit_memory_batch(&self.conn, card_name, summary, upto_message_id)
+    }
+
+    /// 会话维度提取入库：幂等键含 chat_id，跨会话消息 id 不会互相顶掉。
+    pub fn commit_memory_batch_in(
+        &self,
+        card_name: &str,
+        chat_id: &str,
+        summary: &str,
+        upto_message_id: i64,
+    ) -> Result<bool> {
+        MemoryRepo::commit_memory_batch_in(&self.conn, card_name, chat_id, summary, upto_message_id)
+    }
+
+    pub fn search(&self, card_name: &str, query: &str, limit: usize) -> Result<Vec<MemoryHit>> {
+        MemoryRepo::search(&self.conn, card_name, query, limit)
+    }
+
+    pub fn count_memories(&self, card_name: &str) -> Result<usize> {
+        MemoryRepo::count_memories(&self.conn, card_name)
+    }
+
+    /// 中置信（带〔待确认〕）条数。
+    pub fn count_uncertain(&self, card_name: &str) -> Result<usize> {
+        MemoryRepo::count_uncertain(&self.conn, card_name)
+    }
+
+    pub fn clear_memories(&self, card_name: &str) -> Result<usize> {
+        MemoryRepo::clear_memories(&self.conn, card_name)
+    }
+
+    pub fn delete_memory(&self, card_name: &str, id: i64) -> Result<usize> {
+        MemoryRepo::delete_memory(&self.conn, card_name, id)
+    }
+
+    pub fn list_memories(&self, card_name: &str, limit: usize) -> Result<Vec<MemoryHit>> {
+        MemoryRepo::list_memories(&self.conn, card_name, limit)
+    }
+}

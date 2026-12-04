@@ -1,0 +1,31 @@
+//! lore_entries 世界书读写：委派给 [`LoreRepo`](crate::repositories::LoreRepo)。
+
+use anyhow::Result;
+use zhuo_llm::Msg;
+
+use super::MemoryStore;
+use crate::repositories::lore_repo::LoreRepo;
+use crate::types::{LoreEntry, PromptHit};
+
+impl MemoryStore {
+    pub fn replace_lore_entries(&self, card_name: &str, entries: &[LoreEntry]) -> Result<()> {
+        LoreRepo::replace_lore_entries(&self.conn, card_name, entries)
+    }
+
+    pub fn trigger_lore_entries(&self, card_name: &str, history: &[Msg]) -> Result<Vec<LoreEntry>> {
+        LoreRepo::trigger_lore_entries(&self.conn, card_name, history)
+    }
+
+    pub fn search_prompt_context(&self, card_name: &str, query: &str) -> Result<Vec<PromptHit>> {
+        LoreRepo::search_prompt_context(&self.conn, card_name, query)
+    }
+
+    pub fn memory_block(
+        &self,
+        card_name: &str,
+        query: &str,
+        max_chars: usize,
+    ) -> Result<Option<String>> {
+        LoreRepo::memory_block(&self.conn, card_name, query, max_chars)
+    }
+}
