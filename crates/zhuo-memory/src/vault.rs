@@ -210,6 +210,7 @@ impl Vault {
     }
 
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
+    /// 写入前先做一次别名归一：同一类目里已有高度相似的笔记，就并进去，不另开一份。
     /// 同一句话只写一次；返回 false 表示已存在、没动文件。
     pub fn append_entity_fact(
         &self,
@@ -225,7 +226,10 @@ impl Vault {
         }
         let dir = self.book_dir(book).join(safe_name(category, 20));
         fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("{}.md", safe_name(name, 60)));
+        let name = self
+            .resolve_note_name(&dir, name)
+            .unwrap_or_else(|| name.to_string());
+        let path = dir.join(format!("{}.md", safe_name(&name, 60)));
         let bullet = format!("- {line}");
         if path.is_file() {
             let text = fs::read_to_string(&path)?;
@@ -244,13 +248,59 @@ impl Vault {
             escape(book),
             escape(category),
             escape(category),
-            escape(name),
-            escape(name),
+            escape(&name),
+            escape(&name),
             name,
             bullet
         );
         write_atomic(&path, body.as_bytes())?;
         Ok(true)
+    }
+
+    /// 在同目录的已有笔记里找同一实体的别名：
+    /// 完全相同 → 用它；一个是另一个的前缀（都 ≥2 字）→ 用已有的；
+    /// 编辑距离 ≤1 且两边都 ≥3 字 → 用已有的。找不到返回 None（新开一份）。
+    /// 不比对「主角」「对方」这类占位名。
+    fn resolve_note_name(&self, dir: &Path, name: &str) -> Option<String> {
+        const PLACEHOLDERS: [&str; 4] = ["主角", "对方", "用户", "我"];
+        if PLACEHOLDERS.contains(&name) {
+            return None;
+        }
+        let mut best: Option<String> = None;
+        let Ok(files) = fs::read_dir(dir) else {
+            return None;
+        };
+        for file in files.flatten() {
+            let p = file.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let existing = stem.trim();
+            if existing.is_empty() || PLACEHOLDERS.contains(&existing) {
+                continue;
+            }
+            let hit = existing == name
+                || (existing.chars().count() >= 2
+                    && name.chars().count() >= 2
+                    && (existing.starts_with(name) || name.starts_with(existing)))
+                || (existing.chars().count() >= 3
+                    && name.chars().count() >= 3
+                    && edit_distance(existing, name) <= 1);
+            if hit {
+                // 已有笔记优先：并入老文件，避免同一实体长成两份；多命中取最短标题
+                let shorter = best
+                    .as_ref()
+                    .map(|b| existing.chars().count() < b.chars().count())
+                    .unwrap_or(true);
+                if shorter {
+                    best = Some(existing.to_string());
+                }
+            }
+        }
+        best
     }
 
     /// 给整个库拍一份快照，放在库的上级目录（不会出现在 Obsidian 的库里）。
@@ -966,6 +1016,23 @@ fn lore_tags(category: &str, entry: &BookEntry) -> String {
     out
 }
 
+/// 编辑距离（按字符算，中文友好）。用于实体别名归一的「差一个字」判断。
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
 fn remove_empty_dirs(mut dir: Option<&std::path::Path>) {
     while let Some(d) = dir {
         if fs::read_dir(d)
@@ -1473,6 +1540,63 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn aliases_merge_into_existing_note() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_alias_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+        let dir = vault.book_dir("测试书").join("角色");
+        fs::create_dir_all(&dir).unwrap();
+
+        assert!(vault
+            .append_entity_fact("测试书", "角色", "维尔", "- [关系] 维尔 是 导师 #角色")
+            .unwrap());
+        // 前缀包含 → 并入「维尔」
+        assert!(vault
+            .append_entity_fact(
+                "测试书",
+                "角色",
+                "维尔老师",
+                "- [关系] 维尔老师 教 魔法 #角色"
+            )
+            .unwrap());
+        // 两个字差一个字：保守不合并（可能是两个人），另开一份
+        assert!(vault
+            .append_entity_fact("测试书", "角色", "维乐", "- [身份] 维乐 是 商贩 #角色")
+            .unwrap());
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["维乐.md".to_string(), "维尔.md".to_string()],
+            "两字名不合并: {names:?}"
+        );
+        let text = fs::read_to_string(dir.join("维尔.md")).unwrap();
+        assert!(text.contains("维尔老师 教 魔法"));
+
+        // 完全不同的名字照旧新开
+        assert!(vault
+            .append_entity_fact("测试书", "角色", "苏菲", "- [身份] 苏菲 是 学生 #角色")
+            .unwrap());
+        assert!(dir.join("苏菲.md").is_file());
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn edit_distance_is_char_based() {
+        assert_eq!(edit_distance("维尔", "维乐"), 1);
+        assert_eq!(edit_distance("冬堡", "冬堡城"), 1);
+        assert_eq!(edit_distance("苏菲", "苏菲儿"), 1);
+        assert_eq!(edit_distance("苏菲", "维尔"), 2);
     }
 
     #[test]
