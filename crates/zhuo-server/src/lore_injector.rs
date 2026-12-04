@@ -52,7 +52,9 @@ pub fn retrieval_block(hits: &[PromptHit]) -> Option<String> {
         }
         block.push_str(&prefix);
         let available = MAX_RETRIEVAL_CHARS.saturating_sub(block.chars().count() + 1);
-        block.extend(hit.content.chars().take(available));
+        // 双链只服务于 Obsidian 关系图，进提示词时还原成纯文字
+        let body = zhuo_memory::strip_wikilinks(&hit.content);
+        block.extend(body.chars().take(available));
         block.push('\n');
     }
     (block.chars().count() > "[检索到的设定与记忆]\n".chars().count()).then_some(block)

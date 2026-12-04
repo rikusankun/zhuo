@@ -452,7 +452,16 @@ impl Vault {
                     .and_then(|p| p.file_name())
                     .and_then(|s| s.to_str())
                     .unwrap_or("设定");
-                write_atomic(path, lore_block(book, category, entry).as_bytes())?;
+                let mut block = lore_block(book, category, entry);
+                // 文件里手写的「## 相关」双链段不归程序管，原样接回去
+                if let Ok(old) = fs::read_to_string(path) {
+                    if same_ignoring_links(&block, &old) {
+                        // 内容没变（或只差双链）：保留文件原样，链接和手写段落都不动
+                        continue;
+                    }
+                    block = with_kept_links(&block, &old);
+                }
+                write_atomic(path, block.as_bytes())?;
                 continue;
             }
             let category = safe_name(
@@ -747,8 +756,8 @@ fn lore_block(book: &str, category: &str, entry: &BookEntry) -> String {
 }
 
 /// 去掉正文里的 Obsidian 双链，只留显示文字：`[[灵根]]` → `灵根`，`[[a|b]]` → `b`。
-/// 设定文件允许用双链做关系图，但导出成 SillyTavern 世界书时必须还原成纯文本。
-fn strip_wikilinks(text: &str) -> String {
+/// 设定文件用双链做关系图，但进提示词时要还原成纯文本。
+pub fn strip_wikilinks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("[[") {
@@ -764,6 +773,44 @@ fn strip_wikilinks(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// 手写关系段的标题；这一段只给人看，不进提示词。
+const LINKS_HEADING: &str = "## 相关";
+
+/// 摘掉文件末尾的「## 相关」段（读进库时用，避免双链说明混进提示词）。
+fn strip_link_section(text: &str) -> &str {
+    match text.find(LINKS_HEADING) {
+        Some(i) if i == 0 || text[..i].ends_with('\n') => text[..i].trim_end(),
+        _ => text,
+    }
+}
+
+/// 只差双链、只差「相关」段时视为同一份内容 —— 这种情况不重写文件，
+/// 免得把 Obsidian 里手写的链接和关系说明冲掉。
+fn same_ignoring_links(new_block: &str, old_text: &str) -> bool {
+    let normalize = |s: &str| -> String {
+        let body = s.split_once("\n---").map(|(_, b)| b).unwrap_or(s);
+        strip_wikilinks(strip_link_section(body))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    normalize(new_block) == normalize(old_text)
+}
+
+/// 导出重写正文时，把原文件里手写的「## 相关」段接回去，避免一次导出就丢双链。
+fn with_kept_links(new_block: &str, old_text: &str) -> String {
+    if new_block.contains(LINKS_HEADING) {
+        return new_block.to_string();
+    }
+    let Some(i) = old_text.find(LINKS_HEADING) else {
+        return new_block.to_string();
+    };
+    if i != 0 && !old_text[..i].ends_with('\n') {
+        return new_block.to_string();
+    }
+    format!("{}\n\n{}\n", new_block.trim_end(), old_text[i..].trim_end())
 }
 
 /// 解析一条世界书条目；不是 lore 文件返回 None。
@@ -827,7 +874,8 @@ fn parse_lore(text: &str) -> Option<BookEntry> {
         category,
         keys,
         secondary_keys: secondary,
-        content: strip_wikilinks(body.trim_start_matches('\n').trim_end()),
+        // 双链留在库内容里，导出才能原样写回；进提示词前再剥（见 retrieval_block）
+        content: strip_link_section(body.trim_start_matches('\n').trim_end()).to_string(),
         constant,
         selective,
         order,
@@ -1050,13 +1098,78 @@ mod tests {
     }
 
     #[test]
-    fn wikilinks_are_stripped_on_export() {
+    fn wikilinks_stay_in_store_and_strip_on_prompt() {
         let lore = "---\ntype: lore\nbook: \"苏菲18\"\ncategory: \"设定\"\nkeys: [\"灵根\"]\nsecondary_keys: []\nconstant: true\nselective: true\norder: 0\ndepth: null\nenabled: true\n---\n\n[[灵根]]分五行，[[修真境界|境界]]共九层，见 [[万界大陆]]。\n";
         let entry = parse_lore(lore).unwrap();
-        assert_eq!(entry.content, "灵根分五行，境界共九层，见 万界大陆。");
-        assert!(!entry.content.contains("[["));
+        // 进库时保留双链，这样导出写回文件不会丢关系
+        assert_eq!(
+            entry.content,
+            "[[灵根]]分五行，[[修真境界|境界]]共九层，见 [[万界大陆]]。"
+        );
+        // 进提示词前才剥成纯文字
+        assert_eq!(
+            strip_wikilinks(&entry.content),
+            "灵根分五行，境界共九层，见 万界大陆。"
+        );
         // 没有闭合的括号原样保留，不吞字
         assert_eq!(strip_wikilinks("前 [[未闭合"), "前 [[未闭合");
+    }
+
+    #[test]
+    fn manual_link_section_survives_reimport_and_reexport() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_links_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(&p);
+        vault.ensure().unwrap();
+
+        let entry = BookEntry {
+            title: "灵根".into(),
+            category: "设定".into(),
+            keys: vec!["灵根".into()],
+            secondary_keys: vec![],
+            content: "灵根分五行。".into(),
+            constant: true,
+            selective: true,
+            order: 0,
+            depth: None,
+            enabled: true,
+        };
+        vault
+            .write_book("测试书", std::slice::from_ref(&entry))
+            .unwrap();
+        let path = vault.book_dir("测试书").join("设定").join("灵根.md");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("\n## 相关\n\n- [[修真境界]] — 境界进阶的前提\n");
+        fs::write(&path, &text).unwrap();
+
+        // 读进库：关系段不进 content，双链保留
+        let read = vault.read_book("测试书").unwrap();
+        assert_eq!(read[0].content, "灵根分五行。");
+
+        // 再导出：手写的关系段必须还在
+        vault.write_book("测试书", &read).unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(after.contains("## 相关"), "导出后丢掉了相关段");
+        assert!(after.contains("[[修真境界]]"), "导出后丢掉了双链");
+        assert!(after.contains("灵根分五行。"));
+
+        // 正文里带双链时，导出也不能把它们抹掉
+        let mut with_inline = read[0].clone();
+        with_inline.content = "灵根分五行，见 [[修真境界]]。".into();
+        let mut body = fs::read_to_string(&path).unwrap();
+        body = body.replace("灵根分五行。", "灵根分五行，见 [[修真境界]]。");
+        fs::write(&path, &body).unwrap();
+        vault
+            .write_book("测试书", std::slice::from_ref(&with_inline))
+            .unwrap();
+        let after_inline = fs::read_to_string(&path).unwrap();
+        assert!(
+            after_inline.contains("见 [[修真境界]]。"),
+            "导出把正文里的双链抹掉了"
+        );
+
+        let _ = fs::remove_dir_all(&p);
     }
 
     #[test]

@@ -27,4 +27,4 @@ pub use repositories::{
 };
 pub use store::MemoryStore;
 pub use types::{ChatRecord, LoreEntry, MemoryHit, PromptHit};
-pub use vault::Vault;
+pub use vault::{strip_wikilinks, Vault};
