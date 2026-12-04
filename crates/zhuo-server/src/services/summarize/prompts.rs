@@ -1,0 +1,75 @@
+//! 提取 / 提要的提示词与对话消息组装。
+
+use zhuo_llm::Msg;
+
+/// 记忆搬运 SOP（见 `docs/memory-sop.md`）：输出结构化卡片，规则写死，模型只负责生成。
+/// 契约一旦变更必须升版本号并重跑验收指标，不允许为迁就某个模型改字段定义。
+pub(crate) const EXTRACT_SYSTEM: &str = "你是这本书的记忆管理员。输入是一段角色扮演对话，输出一张记忆卡片，JSON，不要任何解释文字。\n\n输出格式：\n{\"facts\":[{\"s\":\"主体\",\"r\":\"关系词\",\"o\":\"客体\",\"t\":\"类型\",\"c\":\"高|中\",\"cat\":\"类目\"}],\"recap\":\"一句话\"}\n\n规则：\n1. t 只能是：身份、关系、喜好、事件、设定、立场。\n2. cat 是归档类目，只能填：角色、地点、道具、事件、设定。s 是人就填角色，s 是地方就填地点，s 是物品就填道具，发生了一件事就填事件，讲规则体系就填设定。\n3. 只记录会长期成立的事实。一次性的动作、衣服、姿势、当下的情绪，都不算事实，不要写。\n4. 每条事实不超过 30 字，用第三人称陈述，不要比喻、不要形容气氛。\n5. 一次最多 8 条，只挑最重要的。\n6. s 和 o 用原文里的名字；原文没给名字就用「主角」「对方」。\n7. 没有可记的事就输出 {\"facts\":[],\"recap\":\"\"}。\n8. recap 只写本段的剧情推进，40 字以内。\n9. 涉及身体描写的段落，只记关系与立场的变化，不记身体细节。\n10. 约定、承诺、下次要做什么、时间安排（例如「下月初一来测灵根」）都不算事实，别记。";
+
+/// 卡片解析失败时的退路：旧版纯文本提示词，重试一次。
+pub(crate) const EXTRACT_SYSTEM_LEGACY: &str = "你是对话记忆压缩器。你会收到一段角色扮演对话的记录，把它提炼成 1~2 句第三人称中文事实陈述，只保留持久事实（喜好、身份、关系、发生的事件），忽略寒暄与一次性问答。只输出陈述文本，不要续写对话。";
+
+/// 前情提要专用提示词：只要一段剧情提要，不要两段、不要复述原话。
+pub(crate) const RECAP_SYSTEM: &str = "你是剧情提要编辑。把给你的一段剧情记录改写成第三人称中文提要：只写谁、在哪、关系、已经发生了什么事、现在处于什么处境。用叙述语气，不要抄原话，不要出现「用户说」「角色说」「对话记录」这些字样，不要重复句子，300 字以内，只输出提要正文。";
+
+/// 模型爱加的段落标签，逐句剥掉。
+pub(crate) const RECAP_TAGS: [&str; 8] = [
+    "前情提要：",
+    "前情提要:",
+    "前情：",
+    "前情:",
+    "剧情提要：",
+    "记忆：",
+    "记忆:",
+    "摘要：",
+];
+
+/// 组装提取 prompt。要点：
+/// 1. 不用 `[user]/[assistant]` 这类形似 chat 模板的前缀——小模型会把它当对话续写；
+/// 2. 指令放在 transcript **之后**——小模型对结尾 token 的注意力更强；
+/// 3. 带上库内已有实体名，减少模型自己起名字（SOP 1.3）。
+pub(crate) fn extract_prompt(transcript: &str, entities: &[String]) -> Vec<Msg> {
+    let lines = quote_lines(transcript);
+    let known = if entities.is_empty() {
+        String::new()
+    } else {
+        let list: String = entities
+            .iter()
+            .take(60)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        format!("书中已有实体：{list}\n\n")
+    };
+    let user = format!("{known}对话记录：\n{lines}\n\n输出记忆卡片（JSON）：");
+    vec![Msg::system(EXTRACT_SYSTEM), Msg::user(user)]
+}
+
+/// 组装前情提要 prompt：把已有提要和新对话合写成一段。
+pub(crate) fn recap_prompt(transcript: &str, prior: &str) -> Vec<Msg> {
+    let lines = quote_lines(transcript);
+    let prior = if prior.trim().is_empty() {
+        "（还没有）".to_string()
+    } else {
+        prior.trim().to_string()
+    };
+    let user = format!(
+        "已有提要：\n{prior}\n\n最近对话：\n{lines}\n\n请写一段合并后的剧情提要，300 字以内，只写一段，不要重复："
+    );
+    vec![Msg::system(RECAP_SYSTEM), Msg::user(user)]
+}
+
+/// 把 `[user] / [assistant]` 转成不带说话人标签的叙事行，避免模型照着复述对话。
+pub(crate) fn quote_lines(transcript: &str) -> String {
+    transcript
+        .lines()
+        .map(|l| {
+            let body = l
+                .strip_prefix("[user] ")
+                .or_else(|| l.strip_prefix("[assistant] "))
+                .unwrap_or(l);
+            format!("· {}", body.trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

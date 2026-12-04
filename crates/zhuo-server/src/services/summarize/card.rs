@@ -1,0 +1,365 @@
+//! 记忆卡片的数据结构、枚举归一、名字校验与解析渲染。
+
+/// 一条通过校验的事实（SOP 第 3 节字段字典）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    pub s: String,
+    pub r: String,
+    pub o: String,
+    pub t: String,
+    pub c: String,
+    /// 归档类目：角色 / 地点 / 道具 / 事件 / 设定
+    pub cat: String,
+}
+
+/// 一张记忆卡片：若干事实 + 本段剧情推进。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Card {
+    pub facts: Vec<Fact>,
+    pub recap: String,
+}
+
+/// 归档类目（五类，与 vault::CATEGORIES 一致）。
+/// 模型没写或写了别的，就按类型兜底：身份/关系/喜好/立场 → 角色，事件 → 事件，其余 → 设定。
+fn normalize_cat(raw: &str, t: &str) -> &'static str {
+    match raw.trim() {
+        "角色" | "人物" | "人" => "角色",
+        "地点" | "地方" | "场所" | "位置" => "地点",
+        "道具" | "物品" | "装备" | "法宝" => "道具",
+        "事件" | "剧情" | "经历" => "事件",
+        "设定" | "规则" | "世界观" | "体系" => "设定",
+        _ => match t {
+            "身份" | "关系" | "喜好" | "立场" => "角色",
+            "事件" => "事件",
+            _ => "设定",
+        },
+    }
+}
+
+/// 类型枚举（SOP 3.4）。模型常写「事」「事例」这类简写，先归一再判。
+fn normalize_type(raw: &str) -> Option<&'static str> {
+    let t = raw.trim();
+    let hit = match t {
+        "身份" | "身份信息" | "资料" | "个人信息" => "身份",
+        "关系" | "关系变化" | "情感" | "羁绊" => "关系",
+        "喜好" | "偏好" | "兴趣" | "习惯" => "喜好",
+        "事件" | "事" | "事例" | "剧情" | "发生的事" | "经历" => "事件",
+        "设定" | "规则" | "世界观" | "体系" => "设定",
+        "立场" | "态度" | "主张" | "观念" => "立场",
+        _ => return None,
+    };
+    Some(hit)
+}
+
+/// 置信枚举（SOP 3.5）：高直接入库，中带〔待确认〕标记。
+const FACT_CONF: [&str; 2] = ["高", "中"];
+const MAX_SUBJECT: usize = 12;
+const MAX_OBJECT: usize = 20;
+const MAX_RECAP_CHARS: usize = 40;
+/// 原文没给名字时的占位，跳过名字校验。
+const PLACEHOLDERS: [&str; 2] = ["主角", "对方"];
+
+fn clamp_chars(s: &str, n: usize) -> String {
+    s.trim()
+        .chars()
+        .take(n)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 名字校验（SOP 5.3）：主体与客体必须在该窗口原文里出现过，否则判为编造。
+fn name_seen(name: &str, transcript: &str) -> bool {
+    PLACEHOLDERS.contains(&name) || transcript.contains(name)
+}
+
+/// 解析并校验记忆卡片。全部事实被丢弃但 recap 仍可用时返回空事实卡片；
+/// 完全解析不出来返回 None（调用方走回退）。
+pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    // qwen3 等思维链模型：只取 </think> 之后的正文
+    let t = if let Some(pos) = t.rfind("</think>") {
+        t[pos + "</think>".len()..].trim()
+    } else if t.starts_with("<think>") {
+        return None;
+    } else {
+        t
+    };
+    let (Some(start), Some(end)) = (t.find('{'), t.rfind('}')) else {
+        return None;
+    };
+    if start >= end {
+        return None;
+    }
+    let body = &t[start..=end];
+    // 被截断的 JSON 很常见（模型撞到 max_tokens）：逐个回退到上一个完整的对象再补括号
+    let v: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => {
+            let mut parsed = None;
+            // 截断位置恰好落在某个完整对象之后：直接补上数组与对象闭合
+            if body.ends_with('}') {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&format!("{body}]}}")) {
+                    parsed = Some(v);
+                }
+            }
+            // 否则按「最后一个完整对象 + 逗号」切，截断在字符串中间时也能救回前面的条目
+            if parsed.is_none() {
+                if let Some(pos) = body.rfind("},") {
+                    if let Ok(v) =
+                        serde_json::from_str::<serde_json::Value>(&format!("{}]}}", &body[..=pos]))
+                    {
+                        parsed = Some(v);
+                    }
+                }
+            }
+            for (idx, ch) in body.char_indices().rev() {
+                if parsed.is_some() {
+                    break;
+                }
+                if ch != '}' {
+                    continue;
+                }
+                let head = &body[..=idx];
+                for tail in ["]}", "}]}", "]"] {
+                    if let Ok(v) =
+                        serde_json::from_str::<serde_json::Value>(&format!("{head}{tail}"))
+                    {
+                        parsed = Some(v);
+                        break;
+                    }
+                }
+                if parsed.is_some() {
+                    break;
+                }
+            }
+            parsed?
+        }
+    };
+
+    let mut facts: Vec<Fact> = Vec::new();
+    if let Some(arr) = v.get("facts").and_then(|x| x.as_array()) {
+        for item in arr.iter().take(8) {
+            let s = item.get("s").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let r = item.get("r").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let ty = item.get("t").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let c = item.get("c").and_then(|x| x.as_str()).unwrap_or("").trim();
+            // 枚举校验：类型先归一（「事」「事例」→ 事件），置信必须在枚举内
+            let Some(ty) = normalize_type(ty) else {
+                continue;
+            };
+            if !FACT_CONF.contains(&c) {
+                continue;
+            }
+            if s.is_empty() || o.is_empty() {
+                continue;
+            }
+            // 归属校验（SOP 5.3）：
+            // 主体与客体都没在原文出现 → 整条是编的，丢；
+            // 只缺一个 → 保留但降为待确认（宁可留证据，不一次判死）。
+            let s_seen = name_seen(s, transcript);
+            let o_seen = name_seen(o, transcript);
+            if !s_seen && !o_seen {
+                continue;
+            }
+            let conf = if c == "高" && (!s_seen || !o_seen) {
+                "中"
+            } else {
+                c
+            };
+            let fact = Fact {
+                s: clamp_chars(s, MAX_SUBJECT),
+                r: clamp_chars(r, 8),
+                o: clamp_chars(o, MAX_OBJECT),
+                t: ty.to_string(),
+                c: conf.to_string(),
+                cat: normalize_cat(item.get("cat").and_then(|x| x.as_str()).unwrap_or(""), ty)
+                    .to_string(),
+            };
+            // 批内去重：同主体同客体同类型只留一条（保留置信更高的）
+            match facts
+                .iter_mut()
+                .find(|f| f.s == fact.s && f.o == fact.o && f.t == fact.t)
+            {
+                Some(old) => {
+                    if old.c == "中" && fact.c == "高" {
+                        *old = fact;
+                    }
+                }
+                None => facts.push(fact),
+            }
+        }
+    }
+    let recap = clamp_chars(
+        v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
+        MAX_RECAP_CHARS,
+    );
+    if facts.is_empty() && recap.is_empty() && v.get("facts").is_none() {
+        return None;
+    }
+    Some(Card { facts, recap })
+}
+
+/// 把卡片渲染成可入库、可注入上下文的文本（SOP 2 的落库形态）。
+pub fn render_card(card: &Card) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for f in &card.facts {
+        let mark = if f.c == "中" { "〔待确认〕" } else { "" };
+        if f.r.is_empty() {
+            lines.push(format!("{}：{}（{}）{}", f.s, f.o, f.t, mark));
+        } else {
+            lines.push(format!("{} {} {}（{}）{}", f.s, f.r, f.o, f.t, mark));
+        }
+    }
+    if !card.recap.is_empty() {
+        lines.push(format!("提要：{}", card.recap));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cat_falls_back_and_normalizes() {
+        assert_eq!(normalize_cat("人物", "身份"), "角色");
+        assert_eq!(normalize_cat("法宝", "设定"), "道具");
+        assert_eq!(normalize_cat("", "关系"), "角色");
+        assert_eq!(normalize_cat("", "事件"), "事件");
+        assert_eq!(normalize_cat("乱写", "设定"), "设定");
+
+        // 模型给了 cat 就用它；没给就按类型兜底
+        let raw = r#"{"facts":[
+            {"s":"冬堡","r":"是","o":"苏菲求学的城市","t":"设定","c":"高","cat":"地点"},
+            {"s":"苏菲","r":"持有","o":"青玉戒指","t":"设定","c":"高","cat":"道具"},
+            {"s":"苏菲","r":"是","o":"冬堡学院的学生","t":"身份","c":"高"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, "苏菲在冬堡求学，手里戴着青玉戒指。").unwrap();
+        let cats: Vec<&str> = card.facts.iter().map(|f| f.cat.as_str()).collect();
+        assert_eq!(cats, vec!["地点", "道具", "角色"]);
+    }
+
+    #[test]
+    fn card_parses_and_renders() {
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"冬堡学院的学生","t":"身份","c":"高"},{"s":"苏菲","r":"拒绝","o":"屈服","t":"立场","c":"中"}],"recap":"苏菲表明立场。"}"#;
+        let card = parse_card(raw, "苏菲是冬堡学院的学生，她拒绝屈服。").unwrap();
+        assert_eq!(card.facts.len(), 2);
+        let text = render_card(&card);
+        assert!(text.contains("苏菲 是 冬堡学院的学生（身份）"));
+        assert!(text.contains("〔待确认〕"), "中置信要带标记");
+        assert!(text.contains("提要：苏菲表明立场。"));
+    }
+
+    #[test]
+    fn card_downgrades_unseen_object() {
+        // 客体是概括性表述、原文没有原字 → 不丢，降为待确认（SOP 5.3）
+        let raw =
+            r#"{"facts":[{"s":"主人","r":"是","o":"苏菲的养父","t":"身份","c":"高"}],"recap":""}"#;
+        let card = parse_card(raw, "主人资助苏菲成长。").unwrap();
+        assert_eq!(card.facts.len(), 1);
+        assert_eq!(card.facts[0].c, "中");
+        assert!(render_card(&card).contains("〔待确认〕"));
+    }
+
+    #[test]
+    fn card_drops_fully_invented() {
+        // 主体、客体都不在原文 → 整条是编的，丢（SOP 5.3）
+        let raw =
+            r#"{"facts":[{"s":"张三","r":"是","o":"李四的师兄","t":"身份","c":"高"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲是学生。").unwrap();
+        assert!(card.facts.is_empty());
+    }
+
+    #[test]
+    fn card_keeps_half_matched_as_pending() {
+        // 主体是编的、客体在原文 → 保留但降为待确认，不丢
+        let raw = r#"{"facts":[{"s":"张三","r":"是","o":"学生","t":"身份","c":"高"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲是学生。").unwrap();
+        assert_eq!(card.facts.len(), 1);
+        assert_eq!(card.facts[0].c, "中");
+    }
+
+    #[test]
+    fn card_normalizes_type_aliases() {
+        // 模型爱写「事」「事例」，归一成「事件」
+        for alias in ["事", "事例", "剧情", "经历"] {
+            let raw = format!(
+                r#"{{"facts":[{{"s":"苏菲","r":"经历","o":"试炼","t":"{alias}","c":"高"}}],"recap":""}}"#
+            );
+            let card = parse_card(&raw, "苏菲经历了试炼。").unwrap();
+            assert_eq!(card.facts.len(), 1, "别名 {alias} 应被归一");
+            assert_eq!(card.facts[0].t, "事件");
+        }
+    }
+
+    #[test]
+    fn card_requires_enum_values() {
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"心情","c":"高"},{"s":"苏菲","r":"是","o":"学生","t":"身份","c":"可能"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲是学生。").unwrap();
+        assert!(card.facts.is_empty(), "类型与置信必须落在枚举内");
+    }
+
+    #[test]
+    fn card_dedupes_within_batch() {
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"身份","c":"中"},{"s":"苏菲","r":"为","o":"学生","t":"身份","c":"高"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲是学生。").unwrap();
+        assert_eq!(card.facts.len(), 1);
+        assert_eq!(card.facts[0].c, "高", "同一条保留置信更高的");
+    }
+
+    #[test]
+    fn card_clamps_lengths() {
+        let long_o = "学生".repeat(20);
+        let raw = format!(
+            r#"{{"facts":[{{"s":"苏菲","r":"是","o":"{long_o}","t":"身份","c":"高"}}],"recap":"{}"}}"#,
+            "剧".repeat(80)
+        );
+        let card = parse_card(&raw, &format!("苏菲是{long_o}。")).unwrap();
+        assert!(card.facts[0].o.chars().count() <= MAX_OBJECT);
+        assert!(card.recap.chars().count() <= MAX_RECAP_CHARS);
+    }
+
+    #[test]
+    fn card_empty_is_legal() {
+        let card = parse_card(r#"{"facts":[],"recap":""}"#, "随便聊聊。").unwrap();
+        assert!(card.facts.is_empty());
+        assert_eq!(render_card(&card), "");
+    }
+
+    #[test]
+    fn card_think_block_and_fence_tolerated() {
+        let raw = "```json\n<think>先看身份</think>\n{\"facts\":[{\"s\":\"苏菲\",\"r\":\"是\",\"o\":\"学生\",\"t\":\"身份\",\"c\":\"高\"}],\"recap\":\"\"}\n```";
+        let card = parse_card(raw, "苏菲是学生。").unwrap();
+        assert_eq!(card.facts.len(), 1);
+    }
+
+    #[test]
+    fn card_repairs_truncated_json() {
+        // 撞到 max_tokens 被截断：保留已完整的对象，补上括号
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"身份","c":"高"},{"s":"苏菲","r":"喜欢","o":"甜食","t":"喜好","c":"高"},{"s":"苏菲","r":"害"#;
+        let card = parse_card(raw, "苏菲是学生，她喜欢甜食。").unwrap();
+        assert_eq!(card.facts.len(), 2);
+    }
+
+    #[test]
+    fn card_caps_at_eight_facts() {
+        let one = |i: usize| format!(r#"{{"s":"苏菲","r":"记","o":"事{i}","t":"事件","c":"高"}}"#);
+        let facts: Vec<String> = (0..12).map(one).collect();
+        let raw = format!(r#"{{"facts":[{}],"recap":""}}"#, facts.join(","));
+        let trans: String = (0..12).map(|i| format!("苏菲记了事{i}。")).collect();
+        let card = parse_card(&raw, &trans).unwrap();
+        assert_eq!(card.facts.len(), 8);
+    }
+
+    #[test]
+    fn card_garbage_falls_through() {
+        assert!(parse_card("", "x").is_none());
+        assert!(parse_card("我记下了。", "x").is_none());
+        assert!(parse_card("{ broken }", "x").is_none());
+    }
+}

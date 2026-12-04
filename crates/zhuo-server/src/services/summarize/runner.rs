@@ -1,0 +1,197 @@
+//! 提取与提要的业务编排：快照对话、调模型、解析写回、实体落盘。
+
+use anyhow::Result;
+use zhuo_llm::Msg;
+
+use crate::state::ServerState;
+
+use super::card::{parse_card, render_card, Fact};
+use super::model::{call_recap_model, call_summary_model};
+use super::prompts::{extract_prompt, quote_lines, recap_prompt, EXTRACT_SYSTEM_LEGACY};
+use super::recap::{clean_recap, looks_like_transcript};
+use super::summary::extract_summary;
+
+/// 一键重建前情提要：把会话里最近 40 条消息（含已处理过的）压缩成一段。
+/// 老会话没有前情提要时用它补一次。
+pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Result<String> {
+    let _ = card;
+    let rows = st.hub.with_chat(chat_id, |c| c.history(40))?;
+    anyhow::ensure!(!rows.is_empty(), "这段对话还没有消息");
+    let transcript = rows
+        .iter()
+        .map(|m| format!("[{}] {}", m.role, m.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prior = st
+        .hub
+        .with_chat(chat_id, |c| c.meta())
+        .ok()
+        .flatten()
+        .map(|m| m.summary)
+        .unwrap_or_default();
+    let msgs = recap_prompt(&transcript, &prior);
+    let raw = call_recap_model(st, &msgs, 400).await?;
+    let recap = clean_recap(&raw).unwrap_or_default();
+    anyhow::ensure!(!recap.is_empty(), "模型没给出可用的前情提要，稍后再试");
+    anyhow::ensure!(
+        !looks_like_transcript(&recap),
+        "模型在复述原文而不是写提要，稍后再试"
+    );
+    st.hub.with_chat(chat_id, |c| c.set_summary(&recap))?;
+    // 提要同时写进 Markdown 的 摘要/，Obsidian 里也能直接看到「前面发生了什么」
+    if let Err(e) = st.hub.sync_vault_recap(chat_id) {
+        eprintln!("[vault] 提要落盘失败(已跳过): {e:#}");
+    }
+    // 记下这次压缩到第几条，自动刷新时据此判断要不要再跑
+    let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
+    {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = mem.set_setting(&format!("recap_upto:{chat_id}"), &last_id.to_string());
+    }
+    Ok(recap)
+}
+
+/// 执行一次提取。返回 Ok(Some(summary)) 表示成功写入；
+/// Ok(None) 表示本轮跳过（消息不足 / 模型输出不可解析）；Err 只在最底层 IO 故障时出现。
+pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Result<Option<String>> {
+    let connection = crate::config::connection_settings(st);
+    if connection.summary_model.trim().is_empty() {
+        return Ok(None);
+    }
+
+    // 1) 快照未处理对话（只读本条会话的 chat.db，短临界区，不跨 await 持锁）
+    let (transcript, upto_id, snapshot) = {
+        let hub = &st.hub;
+        let count = hub.with_chat(chat_id, |c| c.count_unprocessed())?;
+        if count < st.summary_rounds {
+            return Ok(None); // 还不够一轮批量，等下次触发
+        }
+        let rows = hub.with_chat(chat_id, |c| c.unprocessed(60))?;
+        let upto_id = rows.last().map(|(id, _)| *id).unwrap_or(0);
+        let transcript = rows
+            .iter()
+            .map(|(_, m)| format!("[{}] {}", m.role, m.content))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (transcript, upto_id, rows)
+    };
+    if transcript.trim().is_empty() {
+        return Ok(None);
+    }
+
+    // 2) 调提取模型：先按 SOP 要 JSON 卡片（temperature=0 可复现）
+    let msgs = extract_prompt(&transcript, &[]);
+    let raw = call_summary_model(st, &msgs, 512).await?;
+
+    // 3) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
+    let (summary, fallback, facts) = match parse_card(&raw, &transcript) {
+        Some(card) => {
+            let rendered = render_card(&card);
+            if rendered.trim().is_empty() {
+                // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
+                st.hub.mark_processed(chat_id, upto_id)?;
+                return Ok(None);
+            }
+            (rendered, false, card.facts)
+        }
+        None => {
+            let head: String = raw.chars().take(80).collect();
+            eprintln!("[summarize] {card}: 卡片不可解析，回退纯文本: {head:?}");
+            let legacy = format!(
+                "对话记录：\n{}\n\n请把以上对话提炼成 1~2 句第三人称事实陈述，直接输出：",
+                quote_lines(&transcript)
+            );
+            let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
+            let raw2 = call_summary_model(st, &msgs, 512).await?;
+            match extract_summary(&raw2) {
+                Some(s) => (s, true, Vec::new()),
+                None => {
+                    let head: String = raw2.chars().take(80).collect();
+                    eprintln!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
+                    return Ok(None);
+                }
+            }
+        }
+    };
+    if fallback {
+        eprintln!("[summarize] {card}: 本次走纯文本回退");
+    }
+
+    // 4) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
+    let inserted = {
+        let hub = &st.hub;
+        if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
+            return Ok(None); // Deleted, cleared or regenerated while the model was running.
+        }
+        let inserted = {
+            let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+            mem.commit_memory_batch_in(card, chat_id, &summary, upto_id)?
+        };
+        hub.mark_processed(chat_id, upto_id)?;
+        inserted
+    };
+    if !inserted {
+        eprintln!("[summarize] {card}: extraction batch already committed at message {upto_id}");
+    }
+
+    // 5) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到
+    if inserted {
+        write_entity_notes(st, chat_id, &facts);
+    }
+    Ok(Some(summary))
+}
+
+/// 把高置信的「身份 / 关系 / 设定」事实按主体归档到对应类目。
+/// 只写文件，不改内存库；失败了不影响本次提取结果。
+fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
+    if facts.is_empty() {
+        return;
+    }
+    let Ok(Some(meta)) = st.hub.with_chat(chat_id, |c| c.meta()) else {
+        return;
+    };
+    let book = meta.chat_title;
+    if book.trim().is_empty() {
+        return;
+    }
+    let vault = st.hub.vault();
+    let known = vault.note_titles(&book);
+    for fact in facts {
+        if fact.c != "高" {
+            continue; // 待确认的先不落盘，避免把猜测写成设定
+        }
+        let category = fact.cat.as_str();
+        let subject = fact.s.trim();
+        if subject.is_empty() {
+            continue;
+        }
+        // 事件不按主体开文件，统一进一本「大事记」，按时间顺着读
+        let note = if category == "事件" {
+            "大事记"
+        } else {
+            subject
+        };
+        // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查
+        let line = format!(
+            "[{}] {} {} {} #{}",
+            fact.t,
+            subject,
+            fact.r.trim(),
+            fact.o.trim(),
+            category
+        );
+        if let Err(e) = vault.append_entity_fact(&book, category, note, line.trim_end_matches('。'))
+        {
+            eprintln!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
+            continue;
+        }
+        // 客体已经是书里真实存在的节点，就把这层关系写成带关系词的双链
+        let target = fact.o.trim().trim_end_matches('。');
+        if !target.is_empty() && target != subject && known.contains(target) {
+            let rel = format!("{} [[{}]]", fact.r.trim().trim_end_matches('。'), target);
+            if let Err(e) = vault.append_entity_fact(&book, category, note, &rel) {
+                eprintln!("[vault] 关系行落盘失败(已跳过): {e:#}");
+            }
+        }
+    }
+}
