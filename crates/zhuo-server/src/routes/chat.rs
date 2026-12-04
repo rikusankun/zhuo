@@ -76,6 +76,42 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             Ok(h) => h,
             Err(e) => return sse_error(format!("read history: {e:#}")),
         };
+        // 设定回读：这本书目录下的 Markdown 设定也进索引，
+        // 在 Obsidian 里改完下一句就生效（文件即数据库，不靠手动导入）
+        // ⚠️ 必须在拿 memory 锁之前做完：hub.vault() / with_chat() 内部会再读全局设置，
+        // 而 std::sync::Mutex 不可重入，持锁调用会把自己锁死、连着整个 worker 卡住。
+        let book_title = st
+            .hub
+            .with_chat(&chat_id, |c| c.meta())
+            .ok()
+            .flatten()
+            .map(|m| m.chat_title)
+            .unwrap_or_default();
+        let book_entries = if book_title.trim().is_empty() {
+            Vec::new()
+        } else {
+            match st.hub.vault().read_book(&book_title) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    eprintln!("[vault] 设定回读失败(已跳过): {e:#}");
+                    Vec::new()
+                }
+            }
+        };
+        // 前情提要 + 实体档案也走 hub/vault，同样必须在拿锁之前取好
+        let recap = st
+            .hub
+            .with_chat(&chat_id, |c| c.meta())
+            .ok()
+            .flatten()
+            .map(|m| m.summary.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let recap_chars = recap.as_ref().map(|s| s.chars().count()).unwrap_or(0);
+        let entity = if book_title.trim().is_empty() {
+            None
+        } else {
+            lore::entity_block(&st.hub.vault(), &book_title, &req.message, 2, 800)
+        };
         let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         // 角色补充设定：覆盖卡里为空/想改的字段，不动原始角色卡文件
         if let Ok(Some(raw)) = mem.get_setting(&format!("card_overrides:{}", card.id)) {
@@ -122,23 +158,8 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             &req.world_info,
             Some(&scan),
         );
-        // 设定回读：这本书目录下的 Markdown 设定也进索引，
-        // 在 Obsidian 里改完下一句就生效（文件即数据库，不靠手动导入）
-        let book_title = st
-            .hub
-            .with_chat(&chat_id, |c| c.meta())
-            .ok()
-            .flatten()
-            .map(|m| m.chat_title)
-            .unwrap_or_default();
-        if !book_title.trim().is_empty() {
-            match st.hub.vault().read_book(&book_title) {
-                Ok(entries) if !entries.is_empty() => {
-                    lore.extend(lore::vault_lore_entries(&book_title, &entries));
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("[vault] 设定回读失败(已跳过): {e:#}"),
-            }
+        if !book_entries.is_empty() {
+            lore.extend(lore::vault_lore_entries(&book_title, &book_entries));
         }
         if let Err(e) = mem.replace_lore_entries(&card.id, &lore) {
             return sse_error(format!("index character lore: {e:#}"));
@@ -148,21 +169,6 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             Err(e) => return sse_error(format!("retrieve prompt context: {e:#}")),
         };
         let retrieval = retrieval_block(&hits);
-        // 前情提要：更早剧情的滚动压缩，放在检索块最前面（预算被裁时优先保住它）
-        let recap = st
-            .hub
-            .with_chat(&chat_id, |c| c.meta())
-            .ok()
-            .flatten()
-            .map(|m| m.summary.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let recap_chars = recap.as_ref().map(|s| s.chars().count()).unwrap_or(0);
-        // 实体档案：问句里点名或提到的人/地/物，直接把它的笔记摘进来
-        let entity = if book_title.trim().is_empty() {
-            None
-        } else {
-            lore::entity_block(&st.hub.vault(), &book_title, &req.message, 2, 800)
-        };
         let retrieval = match (recap, entity, retrieval) {
             (Some(recap), Some(entity), Some(rb)) => {
                 Some(format!("【前情提要】\n{recap}\n\n{entity}\n{rb}"))

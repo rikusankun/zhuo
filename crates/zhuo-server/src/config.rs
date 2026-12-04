@@ -48,7 +48,9 @@ fn default_temperature() -> f32 {
     0.0
 }
 fn default_max_tokens() -> u32 {
-    400
+    // 推理型云端模型（如 step-5）会先吐大段 thinking，400 常被思考吃光、正文为空，
+    // 所以默认放到 1200；本地 30B 生成也够用，真嫌慢可在设置里调回去。
+    1200
 }
 fn default_top_p() -> f32 {
     0.0

@@ -126,34 +126,48 @@ impl ChatProvider for OpenAiProvider {
         }
 
         let mut partial = String::new();
+        let mut reasoning_chars: usize = 0;
+        let mut finish_reason = String::new();
         use futures_util::StreamExt;
         let mut stream = resp.bytes_stream();
+        // SSE 行可能被 TCP 拆成两段，必须自己按 \n 拼行，否则半行 JSON 会被丢掉
+        let mut buf = String::new();
         while let Some(chunk) = stream.next().await {
             if should_stop() {
                 break;
             }
             let chunk = chunk.map_err(|e| format!("stream read: {e}"))?;
-            let text = String::from_utf8_lossy(&chunk);
-            for line in text.lines() {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(idx) = buf.find('\n') {
+                let line: String = buf[..idx].trim().to_string();
+                buf.drain(..=idx);
                 if should_stop() {
                     break;
                 }
-                let line = line.trim();
                 if let Some(payload) = line.strip_prefix("data: ") {
                     if payload == "[DONE]" {
                         break;
                     }
                     if let Ok(ev) = serde_json::from_str::<Value>(payload) {
-                        // OpenAI-compatible delta
-                        if let Some(delta) = ev
-                            .get("choices")
-                            .and_then(|c| c.get(0))
-                            .and_then(|c| c.get("delta"))
-                        {
-                            if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
-                                if !content.is_empty() {
-                                    partial.push_str(content);
-                                    on_event(LlmEvent::Token(content.to_string()));
+                        if let Some(choice) = ev.get("choices").and_then(|c| c.get(0)) {
+                            if let Some(reason) =
+                                choice.get("finish_reason").and_then(|r| r.as_str())
+                            {
+                                finish_reason = reason.to_string();
+                            }
+                            if let Some(delta) = choice.get("delta") {
+                                // 推理模型的思考过程不计入正文，只用来判断是不是被思考吃满了预算
+                                if let Some(thought) =
+                                    delta.get("reasoning_content").and_then(|c| c.as_str())
+                                {
+                                    reasoning_chars += thought.chars().count();
+                                }
+                                if let Some(content) = delta.get("content").and_then(|c| c.as_str())
+                                {
+                                    if !content.is_empty() {
+                                        partial.push_str(content);
+                                        on_event(LlmEvent::Token(content.to_string()));
+                                    }
                                 }
                             }
                         }
@@ -169,6 +183,11 @@ impl ChatProvider for OpenAiProvider {
             }
         }
 
+        if partial.trim().is_empty() && finish_reason == "length" {
+            return Err(format!(
+                "模型的思考过程占满了 max_tokens（思考 {reasoning_chars} 字，正文 0 字），请把最大生成长度调大（建议 1200 以上）或换非推理模型"
+            ));
+        }
         Ok(partial)
     }
 }
