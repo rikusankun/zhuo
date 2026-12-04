@@ -91,6 +91,85 @@ impl Vault {
         Ok(())
     }
 
+    /// 把一条已被拆出来的设定移到另一类目：改 frontmatter 的 category/tags，再把文件挪到新目录。
+    /// 目标文件已存在时不动，返回 false。
+    pub fn move_to_category(&self, book: &str, title: &str, category: &str) -> Result<bool> {
+        if !CATEGORIES.contains(&category) {
+            return Ok(false);
+        }
+        let Some((entry, path)) = self
+            .read_book_with_paths(book)?
+            .into_iter()
+            .find(|(e, _)| e.title == title)
+        else {
+            return Ok(false);
+        };
+        if entry.category == category {
+            return Ok(false);
+        }
+        let mut next = entry.clone();
+        next.category = category.to_string();
+        let block = lore_block(book, category, &next);
+        let old = fs::read_to_string(&path)?;
+        // 手写的「## 相关」双链段原样接回去
+        let block = with_kept_links(&block, &old);
+        let dir = self.book_dir(book).join(safe_name(category, 20));
+        fs::create_dir_all(&dir)?;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("条目.md")
+            .to_string();
+        let target = dir.join(&name);
+        if target.exists() && target != path {
+            return Ok(false);
+        }
+        write_atomic(&target, block.as_bytes())?;
+        if target != path {
+            fs::remove_file(&path)?;
+            remove_empty_dirs(path.parent());
+        }
+        Ok(true)
+    }
+
+    /// 给书里所有条目补 `tags:` 行（老文件没有标签时用），正文与「## 相关」段不动。
+    /// 返回补了几份。
+    pub fn ensure_tags(&self, book: &str) -> Result<usize> {
+        let mut fixed = 0;
+        for (entry, path) in self.read_book_with_paths(book)? {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(end) = text.find("\n---") else {
+                continue;
+            };
+            let (front, rest) = text.split_at(end);
+            if front.contains("\ntags:") {
+                continue;
+            }
+            let tags = format!("tags: {}\n", lore_tags(&entry.category, &entry));
+            let next = match front.find("\ncategory:") {
+                Some(pos) => {
+                    let line_end = front[pos..]
+                        .find('\n')
+                        .map(|i| pos + i + 1)
+                        .unwrap_or(front.len());
+                    format!(
+                        "{}{}{}{}",
+                        &front[..line_end],
+                        tags,
+                        &front[line_end..],
+                        rest
+                    )
+                }
+                None => format!("{}{}{}", front, tags, rest),
+            };
+            write_atomic(&path, next.as_bytes())?;
+            fixed += 1;
+        }
+        Ok(fixed)
+    }
+
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
     /// 同一句话只写一次；返回 false 表示已存在、没动文件。
     pub fn append_entity_fact(
@@ -122,9 +201,11 @@ impl Vault {
             return Ok(true);
         }
         let body = format!(
-            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\nname: \"{}\"\n---\n\n# {}\n\n## 记忆\n\n{}\n",
+            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\n---\n\n# {}\n\n## 记忆\n\n{}\n",
             escape(book),
             escape(category),
+            escape(category),
+            escape(name),
             escape(name),
             name,
             bullet
@@ -808,9 +889,10 @@ fn lore_block(book: &str, category: &str, entry: &BookEntry) -> String {
         .map(|d| d.to_string())
         .unwrap_or_else(|| "null".to_string());
     format!(
-        "---\ntype: lore\nbook: \"{}\"\ncategory: \"{}\"\nkeys: {}\nsecondary_keys: {}\nconstant: {}\nselective: {}\norder: {}\ndepth: {}\nenabled: {}\n---\n\n{}\n",
+        "---\ntype: lore\nbook: \"{}\"\ncategory: \"{}\"\ntags: {}\nkeys: {}\nsecondary_keys: {}\nconstant: {}\nselective: {}\norder: {}\ndepth: {}\nenabled: {}\n---\n\n{}\n",
         escape(book),
         escape(category),
+        lore_tags(category, entry),
         keys,
         secondary,
         entry.constant,
@@ -820,6 +902,45 @@ fn lore_block(book: &str, category: &str, entry: &BookEntry) -> String {
         entry.enabled,
         entry.content.trim()
     )
+}
+
+/// 世界书条目的标签：`[lore, 类目, 标题]`，Obsidian 里能直接按类目筛。
+/// YAML 数组元素加引号，避免标题里的冒号/括号把 frontmatter 弄坏。
+fn lore_tags(category: &str, entry: &BookEntry) -> String {
+    let title = entry
+        .keys
+        .first()
+        .map(|k| k.as_str())
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or(entry.title.as_str());
+    let mut out = String::from("[\"lore\"");
+    for tag in [category, title] {
+        let tag = tag.trim();
+        if tag.is_empty() || tag.contains(['"', '\n', '\r', '[', ']']) {
+            continue;
+        }
+        out.push_str(", \"");
+        out.push_str(tag);
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+fn remove_empty_dirs(mut dir: Option<&std::path::Path>) {
+    while let Some(d) = dir {
+        if fs::read_dir(d)
+            .map(|mut i| i.next().is_none())
+            .unwrap_or(false)
+        {
+            if fs::remove_dir(d).is_err() {
+                return;
+            }
+        } else {
+            return;
+        }
+        dir = d.parent();
+    }
 }
 
 /// 去掉正文里的 Obsidian 双链，只留显示文字：`[[灵根]]` → `灵根`，`[[a|b]]` → `b`。
@@ -1342,6 +1463,58 @@ mod tests {
         assert!(text.contains("苏菲 住在 冬堡"));
         // 实体笔记不是世界书条目，不该被当成设定读回来
         assert!(vault.read_book("测试书").unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn reclassify_moves_file_and_keeps_links() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_reclass_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+
+        let entry = BookEntry {
+            title: "灵根".into(),
+            category: "设定".into(),
+            keys: vec!["灵根".into()],
+            secondary_keys: vec![],
+            content: "灵根分五行，见 [[修真境界]]。".into(),
+            constant: true,
+            selective: true,
+            order: 0,
+            depth: None,
+            enabled: true,
+        };
+        vault.write_book("测试书", &[entry]).unwrap();
+        let text =
+            fs::read_to_string(vault.book_dir("测试书").join("设定").join("灵根.md")).unwrap();
+        assert!(
+            text.contains("tags: [\"lore\", \"设定\", \"灵根\"]"),
+            "{text}"
+        );
+
+        assert!(vault.move_to_category("测试书", "灵根", "道具").unwrap());
+        let moved = vault.book_dir("测试书").join("道具").join("灵根.md");
+        assert!(moved.is_file());
+        assert!(!vault
+            .book_dir("测试书")
+            .join("设定")
+            .join("灵根.md")
+            .exists());
+        let text = fs::read_to_string(&moved).unwrap();
+        assert!(text.contains("category: \"道具\""));
+        assert!(text.contains("tags: [\"lore\", \"道具\", \"灵根\"]"));
+        assert!(text.contains("[[修真境界]]"), "双链不能丢");
+        // 读回来还是同一条，只是类目变了
+        let back = vault.read_book("测试书").unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].category, "道具");
+        // 类目不在五类里就不动
+        assert!(!vault
+            .move_to_category("测试书", "灵根", "乱七八糟")
+            .unwrap());
 
         let _ = fs::remove_dir_all(&p);
     }

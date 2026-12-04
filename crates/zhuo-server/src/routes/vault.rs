@@ -23,6 +23,14 @@ pub struct ExportVaultRequest {
     pub chat: String,
 }
 
+/// POST /api/vault/reclassify 的入参：一条条目标题 → 目标类目
+#[derive(Debug, serde::Deserialize)]
+pub struct ReclassifyRequest {
+    pub book: String,
+    #[serde(default)]
+    pub mapping: std::collections::HashMap<String, String>,
+}
+
 fn vault_info(st: &ServerState) -> serde_json::Value {
     let root = st.hub.vault_root();
     // 服务的工作目录可能变，回给前端一律用绝对路径（去掉 Windows 的 \\?\ 前缀）
@@ -210,6 +218,70 @@ pub async fn import_vault(State(st): State<ServerState>) -> Json<serde_json::Val
             "failed": report.failed,
             "vault": vault_info(&st),
         })),
+        Err(e) => Json(json!({"error": format!("{e:#}")})),
+    }
+}
+
+/// POST /api/vault/reclassify { book, mapping: { "标题": "类目" } }
+/// 把条目挪到指定类目：只改 frontmatter 的 category/tags 并移动文件，正文与双链不动。
+pub async fn reclassify_vault(
+    State(st): State<ServerState>,
+    Json(req): Json<ReclassifyRequest>,
+) -> Json<serde_json::Value> {
+    let book = req.book.trim().to_string();
+    if book.is_empty() {
+        return Json(json!({"error": "book 不能为空"}));
+    }
+    let vault = st.hub.vault();
+    let mut moved = Vec::new();
+    let mut kept = Vec::new();
+    let mut missing = Vec::new();
+    let mut mapping = req.mapping;
+    let titles: Vec<String> = mapping.keys().cloned().collect();
+    let existing: std::collections::HashSet<String> = vault
+        .read_book(&book)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    for title in titles {
+        let category = match mapping.remove(&title) {
+            Some(c) => c.trim().to_string(),
+            None => continue,
+        };
+        if !zhuo_memory::vault::CATEGORIES.contains(&category.as_str()) {
+            kept.push(json!({"title": title, "reason": "类目不在五类里"}));
+            continue;
+        }
+        if !existing.contains(&title) {
+            missing.push(title);
+            continue;
+        }
+        match vault.move_to_category(&book, &title, &category) {
+            Ok(true) => moved.push(json!({"title": title, "category": category})),
+            Ok(false) => kept.push(json!({"title": title, "reason": "已是该类目或目标重名"})),
+            Err(e) => kept.push(json!({"title": title, "reason": format!("{e:#}")})),
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "moved": moved,
+        "skipped": kept,
+        "missing": missing,
+    }))
+}
+
+/// POST /api/vault/retag { book } —— 给老条目补 tags 行，便于 Obsidian 按类目筛
+pub async fn retag_vault(
+    State(st): State<ServerState>,
+    Json(req): Json<ReclassifyRequest>,
+) -> Json<serde_json::Value> {
+    let book = req.book.trim().to_string();
+    if book.is_empty() {
+        return Json(json!({"error": "book 不能为空"}));
+    }
+    match st.hub.vault().ensure_tags(&book) {
+        Ok(fixed) => Json(json!({"ok": true, "fixed": fixed})),
         Err(e) => Json(json!({"error": format!("{e:#}")})),
     }
 }
