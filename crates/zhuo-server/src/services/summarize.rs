@@ -641,7 +641,7 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     let raw = call_summary_model(st, &msgs, 512).await?;
 
     // 3) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
-    let (summary, fallback) = match parse_card(&raw, &transcript) {
+    let (summary, fallback, facts) = match parse_card(&raw, &transcript) {
         Some(card) => {
             let rendered = render_card(&card);
             if rendered.trim().is_empty() {
@@ -649,7 +649,7 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
                 st.hub.mark_processed(chat_id, upto_id)?;
                 return Ok(None);
             }
-            (rendered, false)
+            (rendered, false, card.facts)
         }
         None => {
             let head: String = raw.chars().take(80).collect();
@@ -661,7 +661,7 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
             let raw2 = call_summary_model(st, &msgs, 512).await?;
             match extract_summary(&raw2) {
-                Some(s) => (s, true),
+                Some(s) => (s, true, Vec::new()),
                 None => {
                     let head: String = raw2.chars().take(80).collect();
                     eprintln!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
@@ -690,7 +690,50 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     if !inserted {
         eprintln!("[summarize] {card}: extraction batch already committed at message {upto_id}");
     }
+
+    // 5) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到
+    if inserted {
+        write_entity_notes(st, chat_id, &facts);
+    }
     Ok(Some(summary))
+}
+
+/// 把高置信的「身份 / 关系 / 设定」事实按主体归档到对应类目。
+/// 只写文件，不改内存库；失败了不影响本次提取结果。
+fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
+    if facts.is_empty() {
+        return;
+    }
+    let Ok(Some(meta)) = st.hub.with_chat(chat_id, |c| c.meta()) else {
+        return;
+    };
+    let book = meta.chat_title;
+    if book.trim().is_empty() {
+        return;
+    }
+    for fact in facts {
+        if fact.c != "高" {
+            continue; // 待确认的先不落盘，避免把猜测写成设定
+        }
+        let category = match fact.t.as_str() {
+            "身份" | "关系" => "角色",
+            "设定" => "设定",
+            "事件" => "事件",
+            _ => continue,
+        };
+        let subject = fact.s.trim();
+        if subject.is_empty() {
+            continue;
+        }
+        let line = format!("{} {} {}", fact.s.trim(), fact.r.trim(), fact.o.trim());
+        if let Err(e) =
+            st.hub
+                .vault()
+                .append_entity_fact(&book, category, subject, line.trim_end_matches('。'))
+        {
+            eprintln!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
+        }
+    }
 }
 
 #[cfg(test)]

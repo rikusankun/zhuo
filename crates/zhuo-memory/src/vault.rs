@@ -91,6 +91,48 @@ impl Vault {
         Ok(())
     }
 
+    /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
+    /// 同一句话只写一次；返回 false 表示已存在、没动文件。
+    pub fn append_entity_fact(
+        &self,
+        book: &str,
+        category: &str,
+        name: &str,
+        line: &str,
+    ) -> Result<bool> {
+        let line = line.trim();
+        let name = name.trim();
+        if name.is_empty() || line.is_empty() {
+            return Ok(false);
+        }
+        let dir = self.book_dir(book).join(safe_name(category, 20));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.md", safe_name(name, 60)));
+        let bullet = format!("- {line}");
+        if path.is_file() {
+            let text = fs::read_to_string(&path)?;
+            if text.contains(&bullet) {
+                return Ok(false);
+            }
+            let mut next = text.trim_end().to_string();
+            next.push('\n');
+            next.push_str(&bullet);
+            next.push('\n');
+            write_atomic(&path, next.as_bytes())?;
+            return Ok(true);
+        }
+        let body = format!(
+            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\nname: \"{}\"\n---\n\n# {}\n\n## 记忆\n\n{}\n",
+            escape(book),
+            escape(category),
+            escape(name),
+            name,
+            bullet
+        );
+        write_atomic(&path, body.as_bytes())?;
+        Ok(true)
+    }
+
     /// 给整个库拍一份快照，放在库的上级目录（不会出现在 Obsidian 的库里）。
     /// 只保留最近 `keep` 份，超出的从旧到新删掉。
     pub fn snapshot(&self, keep: usize) -> Result<Option<PathBuf>> {
@@ -1269,6 +1311,37 @@ mod tests {
             3,
             "快照数量应被裁到 keep 份"
         );
+
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn entity_facts_append_once_per_file() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_entity_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let vault = Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+
+        assert!(vault
+            .append_entity_fact("测试书", "角色", "苏菲", "苏菲 是 冬堡学院的学生")
+            .unwrap());
+        // 同一句不重复写
+        assert!(!vault
+            .append_entity_fact("测试书", "角色", "苏菲", "苏菲 是 冬堡学院的学生")
+            .unwrap());
+        assert!(vault
+            .append_entity_fact("测试书", "角色", "苏菲", "苏菲 住在 冬堡")
+            .unwrap());
+
+        let path = vault.book_dir("测试书").join("角色").join("苏菲.md");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("type: entity"));
+        assert!(text.contains("category: \"角色\""));
+        assert_eq!(text.matches("冬堡学院的学生").count(), 1);
+        assert!(text.contains("苏菲 住在 冬堡"));
+        // 实体笔记不是世界书条目，不该被当成设定读回来
+        assert!(vault.read_book("测试书").unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&p);
     }
