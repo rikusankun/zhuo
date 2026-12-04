@@ -28,6 +28,8 @@ export type Connection = {
   api_key: string;
   model: string;
   summary_model: string;
+  summary_base_url: string;
+  summary_num_gpu: number | null;
   num_gpu: number | null;
   temperature: number;
   max_tokens: number;

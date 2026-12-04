@@ -16,6 +16,12 @@ pub struct ConnectionSettings {
     pub model: String,
     #[serde(default)]
     pub summary_model: String,
+    /// 后台提取模型单独的服务地址（空 = 跟主模型用同一个）；主模型走云端时填本机 Ollama。
+    #[serde(default)]
+    pub summary_base_url: String,
+    /// 后台提取模型的 GPU 层数（0 = 纯 CPU，空 = 0）；主模型不占显存时可以调满。
+    #[serde(default)]
+    pub summary_num_gpu: Option<i64>,
     #[serde(default)]
     pub num_gpu: Option<i64>,
     #[serde(default = "default_temperature")]
@@ -82,6 +88,8 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
         api_key: String::new(),
         model: String::new(),
         summary_model: String::new(),
+        summary_base_url: String::new(),
+        summary_num_gpu: None,
         num_gpu: None,
         temperature: 0.0,
         max_tokens: 400,
@@ -103,6 +111,8 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
             cfg.model = saved.model;
         }
         cfg.summary_model = saved.summary_model;
+        cfg.summary_base_url = saved.summary_base_url;
+        cfg.summary_num_gpu = saved.summary_num_gpu;
         cfg.num_gpu = saved.num_gpu;
         if !st.env_api_key && !saved.api_key.trim().is_empty() && saved.api_key != "••••••••"
         {

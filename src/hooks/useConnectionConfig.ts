@@ -9,6 +9,8 @@ const defaults: Connection = {
   api_key: '',
   model: '',
   summary_model: '',
+  summary_base_url: '',
+  summary_num_gpu: null,
   num_gpu: null,
   temperature: 0.0,
   max_tokens: 400,

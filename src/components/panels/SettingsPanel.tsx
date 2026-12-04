@@ -215,6 +215,15 @@ export function SettingsPanel({
               {visibleModels.map(model => <option key={model.id} value={model.id}>{model.displayName}</option>)}
             </select>
           </label>
+          <label>
+            后台模型地址（留空跟随主模型）
+            <input value={connection.summary_base_url} onChange={e => setConnection({ ...connection, summary_base_url: e.target.value })} placeholder="http://127.0.0.1:11434" />
+          </label>
+          <label>
+            后台模型显存层数
+            <b>{connection.summary_num_gpu ? `${connection.summary_num_gpu} 层` : '纯 CPU'}</b>
+            <input type="range" min="0" max="99" step="1" value={connection.summary_num_gpu ?? 0} onChange={e => void saveConnection({ ...connection, summary_num_gpu: Number(e.target.value) }, false)} />
+          </label>
         </>
       )}
       <label>
@@ -223,7 +232,7 @@ export function SettingsPanel({
         <input type="range" min="0" max="99" step="1" value={connection.num_gpu ?? 0} onChange={e => changeNumGpu(Number(e.target.value))} />
         <button type="button" onClick={() => changeNumGpu(null)} disabled={connection.num_gpu === null} className="ghost auto-gpu">自动</button>
       </label>
-      <small className="settings-help">6GB 显卡建议 15 层；12GB 以上可尝试 99 层。后台提取模型固定使用 CPU。</small>
+      <small className="settings-help">6GB 显卡建议 12 层；12GB 以上可尝试 99 层。后台提取模型默认纯 CPU；主模型走云端时，可把后台模型也放上显卡。</small>
       <div className="panel-section-title">生成参数</div>
       <label>
         温度（temperature）

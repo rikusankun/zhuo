@@ -270,8 +270,14 @@ async fn call_model(
     max_tokens: u32,
     num_gpu: Option<i64>,
     temperature: f32,
+    base_url_override: Option<&str>,
 ) -> Result<String> {
-    let connection = crate::config::connection_settings(st);
+    let mut connection = crate::config::connection_settings(st);
+    if let Some(url) = base_url_override {
+        // 后台模型可以单独指向本机 Ollama：主模型走云端时，提取仍然留在本地。
+        connection.base_url = url.trim().trim_end_matches('/').to_string();
+        connection.provider = "ollama".into();
+    }
     let native = crate::config::uses_native_ollama(&connection, st.ollama_native);
     let base_url = crate::config::api_base_url(&connection, native);
     anyhow::ensure!(!model.trim().is_empty(), "未配置模型");
@@ -302,10 +308,14 @@ async fn call_model(
     Ok(outcome.content)
 }
 
-/// 调摘要小模型（记忆提取用：强制 CPU，不抢主模型显存）。
+/// 调摘要小模型（记忆提取用：默认 CPU，不抢主模型显存；配置了独立地址与层数后可按设置上卡）。
 async fn call_summary_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Result<String> {
-    let model = crate::config::connection_settings(st).summary_model.clone();
-    call_model(st, msgs, &model, max_tokens, Some(0), 0.0).await
+    let connection = crate::config::connection_settings(st);
+    let model = connection.summary_model.clone();
+    let url = connection.summary_base_url.trim();
+    let endpoint = (!url.is_empty()).then_some(url);
+    let num_gpu = Some(connection.summary_num_gpu.unwrap_or(0));
+    call_model(st, msgs, &model, max_tokens, num_gpu, 0.0, endpoint).await
 }
 
 /// 调主模型做提要（质量优先，temperature 低但不为 0，避免死板复读）。
@@ -314,7 +324,7 @@ async fn call_main_model(st: &ServerState, msgs: &[Msg], max_tokens: u32) -> Res
     let num_gpu = (connection.provider == "ollama")
         .then_some(connection.num_gpu)
         .flatten();
-    call_model(st, msgs, &connection.model, max_tokens, num_gpu, 0.3).await
+    call_model(st, msgs, &connection.model, max_tokens, num_gpu, 0.3, None).await
 }
 
 /// 模型在复述原对话而不是写提要 —— 这种输出不能进上下文。

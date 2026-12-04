@@ -77,6 +77,17 @@ pub async fn set_connection(
     }
     cfg.model = cfg.model.trim().to_string();
     cfg.summary_model = cfg.summary_model.trim().to_string();
+    cfg.summary_base_url = cfg.summary_base_url.trim().trim_end_matches('/').to_string();
+    if !cfg.summary_base_url.is_empty() {
+        let ok = reqwest::Url::parse(&cfg.summary_base_url)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        if !ok {
+            return Json(json!({"error":"后台模型地址必须是有效的 HTTP/HTTPS 地址"}));
+        }
+    }
+    if let Some(g) = cfg.summary_num_gpu {
+        cfg.summary_num_gpu = Some(g.clamp(0, 99));
+    }
     if cfg.api_key.trim().is_empty() || cfg.api_key == "••••••••" {
         cfg.api_key = connection_settings(&st).api_key;
     }
