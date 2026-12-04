@@ -104,6 +104,11 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseEvent {
     Token(String),
+    /// 推理模型的思考过程（OpenAI 的 delta.reasoning_content / Ollama 的 message.thinking）。
+    /// 不进正文，只用于判断「正文为空是不是被思考吃满了预算」。
+    Reasoning(String),
+    /// 上游给的结束原因：stop / length / ……（缺省为空）
+    FinishReason(String),
     Usage(Usage),
     Done,
 }
@@ -217,6 +222,22 @@ fn parse_event(data: &str, events: &mut Vec<SseEvent>, done: &mut bool) -> Resul
             events.push(SseEvent::Token(content.to_string()));
         }
     }
+    if let Some(thought) = v
+        .pointer("/choices/0/delta/reasoning_content")
+        .and_then(Value::as_str)
+    {
+        if !thought.is_empty() {
+            events.push(SseEvent::Reasoning(thought.to_string()));
+        }
+    }
+    if let Some(reason) = v
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+    {
+        if !reason.is_empty() {
+            events.push(SseEvent::FinishReason(reason.to_string()));
+        }
+    }
     Ok(())
 }
 
@@ -265,6 +286,33 @@ pub struct StreamOutcome {
     pub done: bool,
     /// 是否被调用方主动中断（on_token 返回 false）；部分内容保留在 content
     pub aborted: bool,
+    /// 推理模型的思考正文（不进上下文，仅诊断用）
+    pub reasoning: String,
+    /// 上游结束原因；None = 上游没给
+    pub finish_reason: Option<String>,
+}
+
+impl StreamOutcome {
+    /// 正文为空、且上游是被长度截断的 —— 基本等于「思考把预算吃光了」。
+    pub fn truncated_by_reasoning(&self) -> bool {
+        self.content.trim().is_empty()
+            && self.finish_reason.as_deref() == Some("length")
+            && !self.reasoning.trim().is_empty()
+    }
+
+    /// 给用户看的错误说明；不该报错时返回 None。
+    pub fn empty_content_error(&self) -> Option<String> {
+        if !self.content.trim().is_empty() {
+            return None;
+        }
+        if self.truncated_by_reasoning() {
+            return Some(format!(
+                "模型的思考过程占满了 max_tokens（思考 {} 字，正文 0 字），请把最大生成长度调大（建议 1200 以上）或换非推理模型",
+                self.reasoning.chars().count()
+            ));
+        }
+        None
+    }
 }
 
 /// 应用一个事件到 outcome。返回 false = 调用方要求中断（不再拉取后续字节）。
@@ -277,6 +325,14 @@ fn apply(
         SseEvent::Token(t) => {
             outcome.content.push_str(&t);
             on_token(&t)
+        }
+        SseEvent::Reasoning(t) => {
+            outcome.reasoning.push_str(&t);
+            true
+        }
+        SseEvent::FinishReason(r) => {
+            outcome.finish_reason = Some(r);
+            true
         }
         SseEvent::Usage(u) => {
             outcome.usage = Some(u);
@@ -386,6 +442,18 @@ impl NdjsonBridge {
                         format!(
                             "data: {}\r\n\r\n",
                             json!({ "choices": [{ "delta": { "content": content } }] })
+                        )
+                        .as_bytes(),
+                    );
+                }
+            }
+            // 原生通道的思考过程（qwen3 / deepseek-r1 这类），同样只做诊断不计正文
+            if let Some(thought) = v.pointer("/message/thinking").and_then(Value::as_str) {
+                if !thought.is_empty() {
+                    out.extend_from_slice(
+                        format!(
+                            "data: {}\r\n\r\n",
+                            json!({ "choices": [{ "delta": { "reasoning_content": thought } }] })
                         )
                         .as_bytes(),
                     );
@@ -552,7 +620,11 @@ pub async fn stream_chat_ex_with_first_token_timeout(
             chunk.to_vec()
         };
         for ev in parser.push(&framed)? {
-            if matches!(&ev, SseEvent::Token(token) if !token.is_empty()) {
+            // 思考 token 也算「上游活着」：推理模型可能先想 60 秒才吐正文，
+            // 不该被首字超时判死。
+            if matches!(&ev, SseEvent::Token(t) if !t.is_empty())
+                || matches!(&ev, SseEvent::Reasoning(t) if !t.is_empty())
+            {
                 first_token_received = true;
             }
             if !apply(ev, &mut outcome, &mut on_token) {
@@ -587,6 +659,13 @@ pub async fn stream_chat_ex_with_first_token_timeout(
     }
     outcome.done = parser.done && !aborted;
     outcome.aborted = aborted;
+    // 统一判定：正文空 + 被长度截断 + 思考有内容 = 思考吃满预算。
+    // 放在传输层出口，云端 SSE 和本地原生通道共用同一个错误口径。
+    if !aborted {
+        if let Some(err) = outcome.empty_content_error() {
+            return Err(anyhow!(err));
+        }
+    }
     Ok(outcome)
 }
 
@@ -676,6 +755,102 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn parser_separates_reasoning_from_content() {
+        let frames = [
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"先想"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"再想"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{"content":"你好"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}).to_string(),
+        ];
+        let mut parser = SseParser::new();
+        let refs: Vec<&str> = frames.iter().map(|s| s.as_str()).collect();
+        let events = parser.push(&sse(&refs)).unwrap();
+
+        let reasoning: String = events
+            .iter()
+            .filter_map(|e| match e {
+                SseEvent::Reasoning(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, "先想再想", "思考不该混进正文");
+        assert_eq!(tokens(&events), "你好");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, SseEvent::FinishReason(r) if r == "stop")),
+            "结束原因要能读到"
+        );
+    }
+
+    #[tokio::test]
+    async fn reasoning_eating_the_budget_reports_a_clear_error() {
+        let frames = [
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"想了很久很久"},"finish_reason":null}]})
+                .to_string(),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"length"}]}).to_string(),
+        ];
+        let refs: Vec<&str> = frames.iter().map(|s| s.as_str()).collect();
+        let base = mock_server(sse(&refs)).await;
+        let cfg = StreamConfig {
+            base_url: &base,
+            api_key: "test-key",
+            model: "mock-model",
+            include_usage: false,
+            dump_path: None,
+            response_format: None,
+            temperature: None,
+            max_tokens: Some(300),
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            repetition_penalty: None,
+            num_gpu: None,
+            ollama_native: false,
+            keep_alive: None,
+            stop: None,
+        };
+        let err = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("思考"), "{msg}");
+        assert!(msg.contains("max_tokens"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn empty_content_without_reasoning_is_not_an_error() {
+        // 上游直接空终止（不是被截断）：交给上层决定怎么处理，不在这里误报
+        let base = mock_server(sse(&[])).await;
+        let cfg = StreamConfig {
+            base_url: &base,
+            api_key: "test-key",
+            model: "mock-model",
+            include_usage: false,
+            dump_path: None,
+            response_format: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            repetition_penalty: None,
+            num_gpu: None,
+            ollama_native: false,
+            keep_alive: None,
+            stop: None,
+        };
+        let outcome = stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+            .await
+            .expect("空流不算错误");
+        assert!(outcome.content.is_empty());
+        assert!(outcome.empty_content_error().is_none());
     }
 
     #[test]

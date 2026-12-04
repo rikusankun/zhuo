@@ -301,48 +301,13 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         ]
         .into_iter()
         .collect();
-        let is_ollama = connection_clone.provider == "ollama";
+        // 只有线格式与 OpenAI 不同的厂商才走适配器；ollama / openai / custom 等
+        // 一律走 zhuo-llm 这一个传输层（原生 NDJSON 与 SSE 都在里面收口），
+        // 避免两套解析各修各的、修了一边漏一边。
         let provider = provider_for(&connection_clone.provider);
 
         let mut partial = String::new();
-        let result = if is_ollama {
-            let cfg = StreamConfig {
-                base_url: base.as_str(),
-                api_key: key.as_str(),
-                model: model.as_str(),
-                include_usage: st2.include_usage,
-                dump_path: None,
-                response_format: None,
-                temperature: Some(connection_clone.temperature),
-                max_tokens: Some(connection_clone.max_tokens),
-                top_p: Some(connection_clone.top_p),
-                frequency_penalty: Some(connection_clone.frequency_penalty),
-                presence_penalty: Some(connection_clone.presence_penalty),
-                repetition_penalty: Some(connection_clone.repetition_penalty),
-                num_gpu: (connection_clone.provider == "ollama")
-                    .then_some(connection_clone.num_gpu)
-                    .flatten(),
-                ollama_native: native,
-                keep_alive: Some("30m"),
-                stop: Some(&stop_strings),
-            };
-            let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
-                &cfg,
-                &msgs,
-                Some(std::time::Duration::from_secs(30)),
-                |tok| {
-                    if client_aborted.load(Ordering::Relaxed) {
-                        return false;
-                    }
-                    partial.push_str(tok);
-                    tx.send(json!({ "token": tok }).to_string()).is_ok()
-                },
-            );
-            tokio::select! {
-                result = generation => Some(result),
-                _ = tx.closed() => None,
-            }
-        } else {
+        let result = if let Some(provider) = provider {
             let url = provider.chat_url(&connection, &model);
             let headers = provider.build_headers(&key);
             let body = provider.build_request_body(
@@ -384,6 +349,44 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 }
                 Ok(Err(e)) => Some(Err(anyhow::anyhow!(e))),
                 Err(_) => Some(Err(anyhow::anyhow!("provider request timed out"))),
+            }
+        } else {
+            // 统一传输层：ollama 走原生 NDJSON（num_gpu 才生效），其余走 OpenAI SSE
+            let cfg = StreamConfig {
+                base_url: base.as_str(),
+                api_key: key.as_str(),
+                model: model.as_str(),
+                include_usage: st2.include_usage,
+                dump_path: None,
+                response_format: None,
+                temperature: Some(connection_clone.temperature),
+                max_tokens: Some(connection_clone.max_tokens),
+                top_p: Some(connection_clone.top_p),
+                frequency_penalty: Some(connection_clone.frequency_penalty),
+                presence_penalty: Some(connection_clone.presence_penalty),
+                repetition_penalty: Some(connection_clone.repetition_penalty),
+                num_gpu: (connection_clone.provider == "ollama")
+                    .then_some(connection_clone.num_gpu)
+                    .flatten(),
+                ollama_native: native,
+                keep_alive: Some("30m"),
+                stop: Some(&stop_strings),
+            };
+            let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
+                &cfg,
+                &msgs,
+                Some(std::time::Duration::from_secs(30)),
+                |tok| {
+                    if client_aborted.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    partial.push_str(tok);
+                    tx.send(json!({ "token": tok }).to_string()).is_ok()
+                },
+            );
+            tokio::select! {
+                result = generation => Some(result),
+                _ = tx.closed() => None,
             }
         };
         let result = match result {

@@ -14,11 +14,9 @@ use zhuo_llm::Msg;
 
 mod anthropic;
 mod google;
-mod openai;
 
 pub use anthropic::AnthropicProvider;
 pub use google::GoogleProvider;
-pub use openai::OpenAiProvider;
 
 /// Provider type enum
 #[allow(dead_code)]
@@ -90,12 +88,16 @@ pub trait ChatProvider: Send + Sync {
     ) -> Result<String, String>;
 }
 
-/// Provider registry: returns the provider adapter for a given provider name
-pub fn provider_for(name: &str) -> Box<dyn ChatProvider> {
+/// Provider registry.
+///
+/// 只有线格式与 OpenAI-compatible 不同的厂商才需要适配器（Anthropic messages、
+/// Gemini generateContent）。返回 `None` 表示「走统一传输层 zhuo-llm」——
+/// ollama / openai / custom / deepseek / moonshot 等全是 OpenAI 形状，不该再分叉。
+pub fn provider_for(name: &str) -> Option<Box<dyn ChatProvider>> {
     match name {
-        "anthropic" => Box::new(AnthropicProvider),
-        "google" => Box::new(GoogleProvider),
-        _ => Box::new(OpenAiProvider),
+        "anthropic" => Some(Box::new(AnthropicProvider)),
+        "google" => Some(Box::new(GoogleProvider)),
+        _ => None,
     }
 }
 
