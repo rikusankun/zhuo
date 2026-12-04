@@ -117,10 +117,13 @@ async fn main() -> anyhow::Result<()> {
         println!("  [提示] 未设置 ZHUO_MODEL，默认 qwen2.5-coder:3b；本机缓存的完整名可用 ollama list 查看");
     }
     println!(
-        "  GPU 分流     : 主模型 num_gpu={} / 提取模型 num_gpu=0（强制 CPU）",
+        "  GPU 分流     : 主模型 num_gpu={} / 提取模型 num_gpu={}",
         connection
             .num_gpu
-            .map_or_else(|| "自动".to_string(), |n| n.to_string())
+            .map_or_else(|| "自动".to_string(), |n| n.to_string()),
+        connection
+            .summary_num_gpu
+            .map_or_else(|| "未设置（按 0 处理）".to_string(), |n| n.to_string())
     );
     if configured {
         println!(
