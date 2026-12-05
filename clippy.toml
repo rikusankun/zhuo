@@ -1,0 +1,5 @@
+# beautifulrust 的 clippy.toml，只留测试豁免这一条：
+# 测试里 panic 就是断言，不该逼着写 expect("...").
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

@@ -7,3 +7,27 @@ members = [
     "crates/zhuo-server",
 ]
 # 纯 Web 架构：只保留 5 个核心 crate（桌面端与旧分叉已物理移除）
+
+# 来源：beautifulrust 的 lints.toml，按本仓实际情况取了子集。
+# 没搬过来的：pedantic 全组（4 个 crate 会炸出几百条噪声）、
+# print_stdout/print_stderr（server 是应用不是库，eprintln! 是它的日志出口）、
+# missing_docs（还没到那一步）。
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"   # 每个 unsafe 操作自带 unsafe 块
+unreachable_pub = "warn"          # pub 但实际没导出的，收回去
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# 抑制必须说明理由，而且失效时自己提醒你删掉。
+# 这组直接针对曾经的坑：4 处 #[allow(dead_code)] 把死代码盖了两个月，
+# 因为 allow 从不报警。换成 #[expect] 后代码一旦活过来就会提示「该抑制已过期」。
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+# 测试里允许 unwrap（panic 本身就是断言），生产代码要求 ? 或 expect(理由)。
+# 需要 Cargo.toml 里配 [lints.clippy] unwrap_used 对应的测试豁免见下方 allow-*-in-tests。
+unwrap_used = "warn"
+
+# assert! 要写清楚什么不对，别让人对着 "assertion failed" 猜。
+missing_assert_message = "warn"

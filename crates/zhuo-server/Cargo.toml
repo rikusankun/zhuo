@@ -17,3 +17,17 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 zhuo-card = { path = "../zhuo-card" }
 zhuo-llm = { path = "../zhuo-llm" }
 zhuo-memory = { path = "../zhuo-memory" }
+# Cargo 不允许「workspace = true」再加单项覆盖，所以这个 crate 整份手写。
+# 与根 Cargo.toml 的 [workspace.lints] 保持一致，只差一条：
+#   unreachable_pub = "allow" —— binary crate 没有外部消费者，pub 等于 crate 内可见，
+#   开着它只会把 149 个 pub fn 全报一遍（实测）。
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unreachable_pub = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unwrap_used = "warn"
+missing_assert_message = "warn"

@@ -13,3 +13,6 @@ zhuo-llm = { path = "../zhuo-llm" }
 
 [dev-dependencies]
 zhuo-card = { path = "../zhuo-card" }
+
+[lints]
+workspace = true
