@@ -66,13 +66,22 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
         if count < st.summary_rounds {
             return Ok(None); // 还不够一轮批量，等下次触发
         }
-        let rows = hub.with_chat(chat_id, |c| c.unprocessed(60))?;
+        // 取 30 条而不是 60：30B-A3B 的 context 只有 4096，实测 60 条长对话
+        // 会到 4405 token 直接被 Ollama 400 打回，整轮白跑。
+        let rows = hub.with_chat(chat_id, |c| c.unprocessed(30))?;
         let upto_id = rows.last().map(|(id, _)| *id).unwrap_or(0);
-        let transcript = rows
+        let mut transcript = rows
             .iter()
             .map(|(_, m)| format!("[{}] {}", m.role, m.content))
             .collect::<Vec<_>>()
             .join("\n");
+        // 兜底：30 条也可能全是长段（露骨段落动辄一千字）。SOP 1.4 要求截尾并记录，
+        // 这里按字符数硬截，宁可从尾部丢几条，也比整轮 400 白跑强。
+        const MAX_TRANSCRIPT_CHARS: usize = 4000;
+        if transcript.chars().count() > MAX_TRANSCRIPT_CHARS {
+            transcript = transcript.chars().take(MAX_TRANSCRIPT_CHARS).collect();
+            eprintln!("[summarize] {card}: 单轮对话超过 {MAX_TRANSCRIPT_CHARS} 字，已截尾");
+        }
         // 书名就是 vault 里的目录名，用来读这本书已有的实体清单
         let book = hub
             .with_chat(chat_id, |c| c.meta())

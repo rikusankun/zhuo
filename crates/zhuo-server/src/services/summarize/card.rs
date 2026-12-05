@@ -148,13 +148,19 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
             let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
             let ty = item.get("t").and_then(|x| x.as_str()).unwrap_or("").trim();
             let c = item.get("c").and_then(|x| x.as_str()).unwrap_or("").trim();
-            // 枚举校验：类型先归一（「事」「事例」→ 事件），置信必须在枚举内
+            // 枚举校验：类型先归一（「事」「事例」→ 事件）。
             let Some(ty) = normalize_type(ty) else {
                 continue;
             };
-            if !FACT_CONF.contains(&c) {
-                continue;
-            }
+            // 置信字段非法时降级为「中」，不丢整条。
+            //
+            // 之前这里是 `continue`，后果是灾难性的：30B 模型把类目名填进了 c
+            // （`"c":"角色"`），八条事实全被判非法、全丢，于是整本书的实体笔记
+            // 一条都没落过盘，而记忆库里只躺着摘要行 —— 症状隐蔽了两个多月。
+            //
+            // 降级是安全的：下面还有归属校验，编造的 s/o 照样过不去；
+            // 而「中」本来就要人工确认才升级，宁可疑一点也别让一次提取全军覆没。
+            let c = if FACT_CONF.contains(&c) { c } else { "中" };
             if s.is_empty() || o.is_empty() {
                 continue;
             }
@@ -299,9 +305,23 @@ mod tests {
 
     #[test]
     fn card_requires_enum_values() {
+        // 类型非法 → 丢；置信非法 → 降级为「中」保留（见 parse_card 里的说明）
         let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"心情","c":"高"},{"s":"苏菲","r":"是","o":"学生","t":"身份","c":"可能"}],"recap":""}"#;
         let card = parse_card(raw, "苏菲是学生。").unwrap();
-        assert!(card.facts.is_empty(), "类型与置信必须落在枚举内");
+        assert_eq!(card.facts.len(), 1, "类型非法仍要丢");
+        assert_eq!(card.facts[0].t, "身份");
+        assert_eq!(card.facts[0].c, "中", "非法置信降级为中，不丢整条");
+    }
+
+    #[test]
+    fn card_survives_confidence_filled_with_category() {
+        // 回归：30B 曾把类目名填进 c（"c":"角色"），旧逻辑整条丢弃，
+        // 导致整本书的实体笔记一条都没落盘。这里锁住「不能因此丢事实」。
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"冬堡学院","t":"身份","c":"角色","cat":"角色"}],"recap":""}"#;
+        let card = parse_card(raw, "我是苏菲，冬堡学院的学生。").unwrap();
+        assert_eq!(card.facts.len(), 1, "c 填成类目名时不能整条丢弃");
+        assert_eq!(card.facts[0].c, "中");
+        assert_eq!(card.facts[0].cat, "角色", "cat 本身照常生效");
     }
 
     #[test]
