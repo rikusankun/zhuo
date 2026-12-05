@@ -193,13 +193,14 @@ fn report_card_quality(card_id: &str, card: &Card) {
         return;
     }
     eprintln!(
-        "[summarize] {card_id}: 卡片 {} 条（待确认 {pending}），拦下 {} 条（类型 {} / 关系词 {} / 空字段 {} / 编造 {}）",
+        "[summarize] {card_id}: 卡片 {} 条（待确认 {pending}），拦下 {} 条（类型 {} / 关系词 {} / 空字段 {} / 编造 {} / 身体动作 {}）",
         card.facts.len(),
         card.rejected.len(),
         count("type"),
         count("relation"),
         count("empty"),
         count("invented"),
+        count("body"),
     );
     // 只打前三条，够看清模型当前在哪儿犯错；要全量就走反例回流
     for r in card.rejected.iter().take(3) {

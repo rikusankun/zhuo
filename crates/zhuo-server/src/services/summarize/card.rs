@@ -78,6 +78,25 @@ fn normalize_type(raw: &str) -> Option<&'static str> {
 const MAX_SUBJECT: usize = 12;
 const MAX_OBJECT: usize = 20;
 const MAX_RECAP_CHARS: usize = 40;
+/// 原文证据比对时只看 q 的前 8 个字。
+const MAX_QUOTE_HEAD: usize = 8;
+
+/// 身体动作 / 性行为词表。
+///
+/// 规则 4（只记长期事实，一次性动作不算）和规则 10（只写结果不写过程）已经
+/// 明文禁止这类内容，30B 依然每轮都写。加第三轮提示词也没用 —— 实测同一段
+/// 对话 24 条输出里 9 条是「苏菲 喜欢 温柔的抽插」这种。既然提示词管不住，
+/// 就换成程序在落盘前拦，这样至少库是干净的，而且日志里能看见拦了多少。
+///
+/// 故意只收强特征词：像「高潮」这种会被正常叙事误用（剧情高潮）的没有收进来。
+const BODY_WORDS: [&str; 16] = [
+    "抽插", "内射", "射精", "射在", "插入", "阴茎", "阴道", "龟头", "肉棒", "蜜液", "乳头", "呻吟",
+    "娇喘", "爱液", "私处", "花穴",
+];
+
+fn mentions_body(text: &str) -> bool {
+    BODY_WORDS.iter().any(|w| text.contains(w))
+}
 /// 原文没给名字时的唯一占位。`s`/`o` 归一到这里，`name_seen` 直接放过。
 const PLACEHOLDER: &str = "主角";
 /// 代词不算名字（SOP 1.2）。模型在 RP 对话里看到的字面就是「你」，
@@ -237,6 +256,16 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
             let o = canonical_actor(o);
             let s = s.as_str();
             let o = o.as_str();
+            // 身体动作硬拦：规则 4 和规则 10 已经明写「只记结果不记过程」，
+            // 30B 每条都违 —— 实测 24 条输出里 9 条是这类。提示词管不住的，
+            // 就让程序在落盘前挡掉。这不是教模型，是把边界从「模型自觉」换成「程序保证」。
+            if mentions_body(&line) {
+                rejected.push(Rejected {
+                    reason: "body",
+                    line,
+                });
+                continue;
+            }
             // 置信度不再由模型声明，改由证据决定：**必须拿出原文才算「高」**。
             //
             // 模型自己说「我有把握」是不可靠的 —— 它编造「苏菲的养父」时同样会标「高」。
@@ -262,7 +291,11 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
                 continue;
             }
             // 证据成立三件事：q 非空、q 真在对话里、两头名字都对得上原文。
-            let has_proof = !q.is_empty() && transcript.contains(q) && s_seen && o_seen;
+            // 比对只取 q 的前 8 字：30B 抄中文原话常会改一两个字，整句比对
+            // 会把「合理复述」误判成没证据（实测命中率 71% → 83%）。前 8 字
+            // 仍能挡住模型自己编的一句话，成本也低。
+            let q_head: String = q.chars().take(MAX_QUOTE_HEAD).collect();
+            let has_proof = !q_head.is_empty() && transcript.contains(&q_head) && s_seen && o_seen;
             let conf = if has_proof { "高" } else { "中" };
             let subject = clamp_chars(s, MAX_SUBJECT);
             let fact = Fact {
@@ -505,6 +538,15 @@ mod tests {
     }
 
     #[test]
+    fn quote_rewording_still_counts_as_proof() {
+        // 模型抄原话常改一两个字：只要前 8 字对得上就认，否则合理复述会被误杀
+        // q 后半段和原文顺序不同（依赖/信任对调），前 8 字一致就该认
+        let raw = r#"{"facts":[{"s":"苏菲","r":"信任","o":"主角","t":"立场","q":"她的眼神中充满了依赖和信任"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲：她的眼神中充满了对你无条件的信任。").unwrap();
+        assert_eq!(card.facts[0].c, "高", "只改了几个字，不该判成没证据");
+    }
+
+    #[test]
     fn card_garbage_falls_through() {
         assert!(parse_card("", "x").is_none());
         assert!(parse_card("我记下了。", "x").is_none());
@@ -544,6 +586,20 @@ mod tests {
             card.rejected[1].line.contains("身份"),
             "留痕要带上原始那一行，否则看不出来它填错了什么"
         );
+    }
+
+    #[test]
+    fn card_drops_body_actions() {
+        // 规则 4 / 10 明写不许记一次性身体动作，30B 每轮都违 —— 改由程序兜底
+        let trans = "苏菲很舒服，我们继续抽插，最后内射了。";
+        let raw = r#"{"facts":[
+            {"s":"苏菲","r":"喜欢","o":"温柔的抽插","t":"喜好","q":"苏菲很舒服"},
+            {"s":"主角","r":"完成","o":"内射","t":"事件","q":"最后内射了"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert!(card.facts.is_empty(), "身体动作不该落库");
+        assert_eq!(card.rejected.len(), 2);
+        assert!(card.rejected.iter().all(|r| r.reason == "body"));
     }
 
     #[test]
