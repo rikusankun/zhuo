@@ -74,7 +74,7 @@ fn normalize_type(raw: &str) -> Option<&'static str> {
 }
 
 /// 置信枚举（SOP 3.5）：高直接入库，中带〔待确认〕标记。
-const FACT_CONF: [&str; 2] = ["高", "中"];
+/// 置信度现在由 `q` 是否真在原文里决定，不再由模型自己声明。
 const MAX_SUBJECT: usize = 12;
 const MAX_OBJECT: usize = 20;
 const MAX_RECAP_CHARS: usize = 40;
@@ -125,16 +125,8 @@ fn name_seen(name: &str, transcript: &str) -> bool {
     name == PLACEHOLDER || transcript.contains(name)
 }
 
-/// 解析并校验记忆卡片。不知道书里已有实体时用它（类目全部按类型兜底）。
-pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
-    parse_card_with(raw, transcript, &[])
-}
-
-/// 带实体表的版本：`known` 是 `[(名字, 类目)]`，用来给每条事实定归档类目。
-///
-/// 全部事实被丢弃但 recap 仍可用时返回空事实卡片；
-/// 完全解析不出来返回 None（调用方走回退）。
-pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) -> Option<Card> {
+/// 从模型输出里挖出 JSON 值。容忍思维链残留、代码围栏、被 max_tokens 截断。
+fn extract_json(raw: &str) -> Option<serde_json::Value> {
     let t = raw.trim();
     if t.is_empty() {
         return None;
@@ -155,8 +147,8 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
     }
     let body = &t[start..=end];
     // 被截断的 JSON 很常见（模型撞到 max_tokens）：逐个回退到上一个完整的对象再补括号
-    let v: serde_json::Value = match serde_json::from_str(body) {
-        Ok(v) => v,
+    match serde_json::from_str(body) {
+        Ok(v) => Some(v),
         Err(_) => {
             let mut parsed = None;
             // 截断位置恰好落在某个完整对象之后：直接补上数组与对象闭合
@@ -195,9 +187,22 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
                     break;
                 }
             }
-            parsed?
+            parsed
         }
-    };
+    }
+}
+
+/// 解析并校验记忆卡片。不知道书里已有实体时用它（类目全部按类型兜底）。
+pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
+    parse_card_with(raw, transcript, &[])
+}
+
+/// 带实体表的版本：`known` 是 `[(名字, 类目)]`，用来给每条事实定归档类目。
+///
+/// 全部事实被丢弃但 recap 仍可用时返回空事实卡片；
+/// 完全解析不出来返回 None（调用方走回退）。
+pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) -> Option<Card> {
+    let v = extract_json(raw)?;
 
     let mut facts: Vec<Fact> = Vec::new();
     let mut rejected: Vec<Rejected> = Vec::new();
@@ -207,7 +212,7 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
             let r = item.get("r").and_then(|x| x.as_str()).unwrap_or("").trim();
             let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
             let ty = item.get("t").and_then(|x| x.as_str()).unwrap_or("").trim();
-            let c = item.get("c").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
             let line = format!("{s} {r} {o}").trim().to_string();
             // 枚举校验：类型先归一（「事」「事例」→ 事件）。
             let Some(ty) = normalize_type(ty) else {
@@ -232,15 +237,11 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
             let o = canonical_actor(o);
             let s = s.as_str();
             let o = o.as_str();
-            // 置信字段非法时降级为「中」，不丢整条。
+            // 置信度不再由模型声明，改由证据决定：**必须拿出原文才算「高」**。
             //
-            // 之前这里是 `continue`，后果是灾难性的：30B 模型把类目名填进了 c
-            // （`"c":"角色"`），八条事实全被判非法、全丢，于是整本书的实体笔记
-            // 一条都没落过盘，而记忆库里只躺着摘要行 —— 症状隐蔽了两个多月。
-            //
-            // 降级是安全的：下面还有归属校验，编造的 s/o 照样过不去；
-            // 而「中」本来就要人工确认才升级，宁可疑一点也别让一次提取全军覆没。
-            let c = if FACT_CONF.contains(&c) { c } else { "中" };
+            // 模型自己说「我有把握」是不可靠的 —— 它编造「苏菲的养父」时同样会标「高」。
+            // 而编造的东西通常拿不出原句：q 空着，或者 q 根本不在对话里。
+            // 这条规则也顺手替掉了原来那个 c 字段（模型曾把类目名填进 c，让整本书两个月零落盘）。
             if s.is_empty() || o.is_empty() {
                 rejected.push(Rejected {
                     reason: "empty",
@@ -260,11 +261,9 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
                 });
                 continue;
             }
-            let conf = if c == "高" && (!s_seen || !o_seen) {
-                "中"
-            } else {
-                c
-            };
+            // 证据成立三件事：q 非空、q 真在对话里、两头名字都对得上原文。
+            let has_proof = !q.is_empty() && transcript.contains(q) && s_seen && o_seen;
+            let conf = if has_proof { "高" } else { "中" };
             let subject = clamp_chars(s, MAX_SUBJECT);
             let fact = Fact {
                 cat: resolve_cat(&subject, ty, known).to_string(),
@@ -419,8 +418,9 @@ mod tests {
 
     #[test]
     fn card_survives_confidence_filled_with_category() {
-        // 回归：30B 曾把类目名填进 c（"c":"角色"），旧逻辑整条丢弃，
-        // 导致整本书的实体笔记一条都没落盘。这里锁住「不能因此丢事实」。
+        // 历史事故：30B 曾把类目名填进置信字段（"c":"角色"），旧逻辑整条丢弃，
+        // 导致整本书的实体笔记一条都没落盘。c 字段已经废弃（置信改由 q 判），
+        // 这里继续锁住「多出来的字段不能把事实带走」。
         let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"冬堡学院","t":"身份","c":"角色","cat":"角色"}],"recap":""}"#;
         let card = parse_card(raw, "我是苏菲，冬堡学院的学生。").unwrap();
         assert_eq!(card.facts.len(), 1, "c 填成类目名时不能整条丢弃");
@@ -430,7 +430,8 @@ mod tests {
 
     #[test]
     fn card_dedupes_within_batch() {
-        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"身份","c":"中"},{"s":"苏菲","r":"为","o":"学生","t":"身份","c":"高"}],"recap":""}"#;
+        // 前一条没有原文证据、后一条有 —— 同一条事实应保留被原文撑住的那条
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"身份"},{"s":"苏菲","r":"是","o":"学生","t":"身份","q":"苏菲是学生"}],"recap":""}"#;
         let card = parse_card(raw, "苏菲是学生。").unwrap();
         assert_eq!(card.facts.len(), 1);
         assert_eq!(card.facts[0].c, "高", "同一条保留置信更高的");
@@ -478,6 +479,29 @@ mod tests {
         let trans: String = (0..12).map(|i| format!("苏菲记了事{i}。")).collect();
         let card = parse_card(&raw, &trans).unwrap();
         assert_eq!(card.facts.len(), 8);
+    }
+
+    #[test]
+    fn confidence_requires_quoted_proof() {
+        // 合同：模型必须拿出原文才算「高」。编造的东西通常拿不出原句，
+        // 这比让它自己声明「我有把握」可靠得多。
+        let trans = "苏菲：我是苏菲，冬堡学院的学生。";
+        let raw = r#"{"facts":[
+            {"s":"苏菲","r":"是","o":"冬堡学院的学生","t":"身份","q":"我是苏菲，冬堡学院的学生"},
+            {"s":"苏菲","r":"有","o":"主人","t":"关系","q":"我是你的主人"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 2);
+        assert_eq!(card.facts[0].c, "高", "q 真在原文里");
+        assert_eq!(card.facts[1].c, "中", "q 对不上原文，不许算高");
+    }
+
+    #[test]
+    fn confidence_downgrades_without_quote() {
+        // 没给 q：即使两头名字都对得上原文，也只能算待确认
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"身份"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲是学生。").unwrap();
+        assert_eq!(card.facts[0].c, "中");
     }
 
     #[test]

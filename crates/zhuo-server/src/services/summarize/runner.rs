@@ -106,11 +106,16 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     };
     let entities: Vec<String> = entity_index.iter().map(|(n, _)| n.clone()).collect();
 
-    // 3) 调提取模型：先按 SOP 要 JSON 卡片（temperature=0 可复现）
+    // 3) 单步抽取：一次拿 s/r/o/t/q，置信度由 q 是否真有原文决定
+    //
+    // 之前试过分两步（先抽三元组、再判类型）：实测类型判断零收益 —— 同一段对话
+    // `主角 温柔地对待 苏菲` 两次都判成事件，条数反而从 5 掉到 3，还多花 4-6 秒。
+    // 类型判不准的根因不在步数，是模型看不到这句话在整个故事里的位置。
+    // 但 q 这个「原文证据」机制是实收益，所以保留，收进单步。
     let msgs = extract_prompt(&transcript, &entities);
     let raw = call_summary_model(st, &msgs, 512).await?;
 
-    // 4) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
+    // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
     let (summary, fallback, facts) = match parse_card_with(&raw, &transcript, &entity_index) {
         Some(parsed) => {
             report_card_quality(card, &parsed);
