@@ -2,6 +2,10 @@
 //! 覆盖：event: 行、: ping 注释、无 [DONE]、错误帧、多行 data、中文多字节分包、usage 帧。
 //! `ollama_real_*.sse` 来自本地 Ollama 真模型（非 mock），含 choices:[] 的 usage 帧与 timings。
 
+// clippy.toml 的 allow-unwrap-in-tests 只覆盖单元测试，集成测试目录不在 cfg(test) 里。
+// 这里的 unwrap 是夹具：解析失败就该 panic 让用例挂掉，不需要降级为上层的错误路径。
+#![allow(clippy::unwrap_used, reason = "集成测试夹具，解析失败即应失败")]
+
 use zhuo_llm::{SseEvent, SseParser, Usage};
 
 const MIXED: &[u8] = include_bytes!("fixtures/mixed.sse");

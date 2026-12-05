@@ -36,8 +36,8 @@ pub async fn stream_chat_ex_with_first_token_timeout(
     } else {
         format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'))
     };
-    let body = if native {
-        ollama_native_body(cfg, messages, cfg.num_gpu.unwrap())
+    let body = if let (true, Some(num_gpu)) = (native, cfg.num_gpu) {
+        ollama_native_body(cfg, messages, num_gpu)
     } else {
         let stop = cfg.stop.map(|s| &s[..s.len().min(4)]);
         serde_json::to_value(ChatReq {

@@ -407,8 +407,11 @@ pub async fn import_regex(
     if scripts.is_empty() {
         return Json(json!({"error":"未找到有效的 ST Regex 脚本"}));
     }
+    let Ok(payload) = serde_json::to_string(&scripts) else {
+        return Json(json!({"error":"正则脚本序列化失败"}));
+    };
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match mem.set_setting("regex_scripts", &serde_json::to_string(&scripts).unwrap()) {
+    match mem.set_setting("regex_scripts", &payload) {
         Ok(()) => Json(json!({"ok":true,"scripts":scripts})),
         Err(e) => Json(json!({"error":format!("{e:#}")})),
     }

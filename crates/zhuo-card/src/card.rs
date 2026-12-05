@@ -63,12 +63,12 @@ impl Card {
     }
 
     pub fn to_v2_json(&self) -> Value {
-        let mut root = if self.raw.is_object() {
-            self.raw.clone()
+        // 非对象的原始卡兜底成空表；直接拿 Map，省掉一次 as_object_mut 的 unwrap。
+        let mut obj = if self.raw.is_object() {
+            self.raw.as_object().cloned().unwrap_or_default()
         } else {
-            serde_json::json!({})
+            serde_json::Map::new()
         };
-        let obj = root.as_object_mut().unwrap();
         obj.insert("spec".into(), Value::String("chara_card_v2".into()));
         obj.insert("spec_version".into(), Value::String("2.0".into()));
         let mut data = obj
@@ -104,7 +104,7 @@ impl Card {
             }
         }
         obj.insert("data".into(), Value::Object(data));
-        root
+        Value::Object(obj)
     }
 }
 

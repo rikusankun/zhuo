@@ -34,7 +34,7 @@ fn strings_field(v: &Value, names: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn parse_world_book_value(v: &Value) -> Option<WorldBook> {
+pub(crate) fn parse_world_book_value(v: &Value) -> Option<WorldBook> {
     let entries_v = v.get("entries")?;
     let mut entries = Vec::new();
     let vals: Vec<(String, &Value)> = match entries_v {
@@ -107,7 +107,7 @@ pub fn parse_world_book_bytes(bytes: &[u8]) -> Result<WorldBook> {
         .ok_or_else(|| anyhow!("World Info must contain an entries object or array"))
 }
 
-pub fn world_book_to_v2(book: &WorldBook) -> Value {
+pub(crate) fn world_book_to_v2(book: &WorldBook) -> Value {
     serde_json::json!({"name":book.name,"description":book.description,"scan_depth":book.scan_depth,"entries":book.entries.iter().map(|e|serde_json::json!({"id":e.id,"keys":e.keys,"secondary_keys":e.secondary_keys,"content":e.content,"constant":e.constant,"selective":e.selective,"case_sensitive":e.case_sensitive,"match_whole_words":e.match_whole_words,"enabled":e.enabled,"insertion_order":e.order,"scan_depth":e.scan_depth})).collect::<Vec<_>>()})
 }
 

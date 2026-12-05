@@ -351,7 +351,8 @@ pub fn unfold_rx(
             match rx.recv().await {
                 Some(payload) => Some((Ok(Event::default().data(payload)), rx)),
                 None => {
-                    if let Some(cb) = on_close.lock().unwrap().take() {
+                    // 流结束后取回调；锁中毒也要拿到它，否则 on_close 永远不触发。
+                    if let Some(cb) = on_close.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         cb();
                     }
                     None

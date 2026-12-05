@@ -331,11 +331,12 @@ pub fn apply_output_regex(input: &str, scripts: &[RegexScript]) -> String {
         })
         .fold(input.to_string(), |text, script| {
             let raw = script.find_regex.trim();
-            let (pattern, flags) = if raw.starts_with('/') && raw[1..].rfind('/').is_some() {
-                let end = raw.rfind('/').unwrap();
-                (&raw[1..end], &raw[end + 1..])
-            } else {
-                (raw, "")
+            let (pattern, flags) = match raw.strip_prefix('/') {
+                Some(rest) => match rest.rfind('/') {
+                    Some(i) => (&rest[..i], &rest[i + 1..]),
+                    None => (raw, ""),
+                },
+                None => (raw, ""),
             };
             let mut builder = regex::RegexBuilder::new(pattern);
             builder

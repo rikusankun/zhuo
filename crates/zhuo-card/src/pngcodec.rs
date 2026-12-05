@@ -18,7 +18,11 @@ pub fn write_v2_png(source: &[u8], card_json: &Value) -> Result<Vec<u8>> {
     let mut pos = 8;
     let mut inserted = false;
     while pos + 12 <= source.len() {
-        let len = u32::from_be_bytes(source[pos..pos + 4].try_into().unwrap()) as usize;
+        // 长度由上面的边界检查保证，切片转数组不会失败；用 let-else 而不是 unwrap。
+        let Ok(raw) = source[pos..pos + 4].try_into() else {
+            return Err(anyhow!("broken PNG chunk"));
+        };
+        let len = u32::from_be_bytes(raw) as usize;
         let end = pos + 12 + len;
         if end > source.len() {
             return Err(anyhow!("broken PNG chunk"));
@@ -69,7 +73,10 @@ pub(crate) fn parse_png_card(bytes: &[u8]) -> Result<Value> {
     let mut chunks: Vec<(String, Vec<u8>)> = Vec::new();
     let mut pos = 8usize;
     while pos + 12 <= bytes.len() {
-        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let Ok(raw) = bytes[pos..pos + 4].try_into() else {
+            return Err(anyhow!("broken PNG chunk"));
+        };
+        let len = u32::from_be_bytes(raw) as usize;
         let end = pos + 12 + len;
         if end > bytes.len() {
             break; // 非法长度，停止避免死循环
