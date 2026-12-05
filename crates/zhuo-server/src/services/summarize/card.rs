@@ -123,8 +123,11 @@ const PLACEHOLDER: &str = "主角";
 /// 代词不算名字（SOP 1.2）。模型在 RP 对话里看到的字面就是「你」，
 /// 照抄下来会在 Obsidian 里长成一张巨大的误反链网 —— 每条含「你」的句子
 /// 都可能被挂上去，图谱直接糊掉。所以落盘前一律归一。
-const PRONOUNS: [&str; 14] = [
+const PRONOUNS: [&str; 20] = [
     "你", "我", "他", "她", "它", "您", "咱", "俺", "你们", "我们", "他们", "她们", "它们", "大家",
+    // 称呼语：RP 对话里角色不会直呼玩家的真名，喊的是「主人」「大人」这类。
+    // 照抄下来会凭空长出一个叫「主人」的实体，反链全挂到它名下。
+    "主人", "大人", "殿下", "阁下", "少爷", "小姐",
 ];
 
 /// 把代词归一成占位名，其他名字原样返回。
@@ -572,6 +575,14 @@ mod tests {
         assert!(parse_card("", "x").is_none());
         assert!(parse_card("我记下了。", "x").is_none());
         assert!(parse_card("{ broken }", "x").is_none());
+    }
+
+    #[test]
+    fn card_maps_honorific_to_placeholder() {
+        // RP 里角色喊的是「主人」，不是玩家的名字。照抄会凭空长出一个叫「主人」的实体。
+        let raw = r#"{"facts":[{"s":"苏菲","r":"效力于","o":"主人","t":"关系","q":"苏菲：主人"}],"recap":""}"#;
+        let card = parse_card(raw, "苏菲：主人，我效力于您。").unwrap();
+        assert_eq!(card.facts[0].o, "主角");
     }
 
     #[test]

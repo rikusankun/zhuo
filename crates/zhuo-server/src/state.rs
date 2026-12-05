@@ -23,7 +23,11 @@ pub struct ServerState {
     pub memory: Arc<Mutex<MemoryStore>>,
     /// 后台提取用的 1B 小模型（ZHUO_SUMMARY_MODEL；为空 = 自动提取关闭）
     pub summary_model: Arc<String>,
-    /// 触发提取的未处理消息条数阈值（ZHUO_SUMMARY_ROUNDS，默认 8）
+    /// 触发提取的未处理消息条数阈值（ZHUO_SUMMARY_ROUNDS，默认 20）
+    ///
+    /// 20 条消息约等于 10 轮一问一答。调低会让搬运频繁抢占模型（每次 30 秒起），
+    /// 调高则最近一段对话迟迟不落盘。每次真正搬多少条由 `run_extraction` 里的
+    /// 单轮上限决定，跟这个阈值是两件事。
     pub summary_rounds: usize,
     /// per-card 提取防并发：正在提取的卡集合
     extracting: Arc<Mutex<HashSet<String>>>,
@@ -158,7 +162,7 @@ impl ServerState {
             summary_rounds: std::env::var("ZHUO_SUMMARY_ROUNDS")
                 .ok()
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(8),
+                .unwrap_or(20),
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_chat_end: Arc::new(Mutex::new(None)),
