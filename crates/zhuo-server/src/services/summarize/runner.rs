@@ -5,7 +5,7 @@ use zhuo_llm::Msg;
 
 use crate::state::ServerState;
 
-use super::card::{parse_card, render_card, Card, Fact};
+use super::card::{parse_card_with, render_card, Card, Fact};
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{extract_prompt, quote_lines, recap_prompt, EXTRACT_SYSTEM_LEGACY};
 use super::recap::{clean_recap, looks_like_transcript};
@@ -99,18 +99,19 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     //    就不会被 name_seen 判成编造而白降一档置信。
     //    名单必须定序——同一本书每次喂进去的顺序不一致，temperature=0 也复现不出同样的卡片。
     //    只取角色/地点/道具/事件四个类目，不含「设定」：见 `Vault::entity_names` 的说明。
-    let entities: Vec<String> = if book.trim().is_empty() {
+    let entity_index: Vec<(String, String)> = if book.trim().is_empty() {
         Vec::new()
     } else {
-        st.hub.vault().entity_names(&book)
+        st.hub.vault().entity_index(&book)
     };
+    let entities: Vec<String> = entity_index.iter().map(|(n, _)| n.clone()).collect();
 
     // 3) 调提取模型：先按 SOP 要 JSON 卡片（temperature=0 可复现）
     let msgs = extract_prompt(&transcript, &entities);
     let raw = call_summary_model(st, &msgs, 512).await?;
 
     // 4) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
-    let (summary, fallback, facts) = match parse_card(&raw, &transcript) {
+    let (summary, fallback, facts) = match parse_card_with(&raw, &transcript, &entity_index) {
         Some(parsed) => {
             report_card_quality(card, &parsed);
             let rendered = render_card(&parsed);

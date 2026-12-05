@@ -34,19 +34,27 @@ pub struct Rejected {
 }
 
 /// 归档类目（五类，与 vault::CATEGORIES 一致）。
-/// 模型没写或写了别的，就按类型兜底：身份/关系/喜好/立场 → 角色，事件 → 事件，其余 → 设定。
-fn normalize_cat(raw: &str, t: &str) -> &'static str {
-    match raw.trim() {
-        "角色" | "人物" | "人" => "角色",
-        "地点" | "地方" | "场所" | "位置" => "地点",
-        "道具" | "物品" | "装备" | "法宝" => "道具",
-        "事件" | "剧情" | "经历" => "事件",
-        "设定" | "规则" | "世界观" | "体系" => "设定",
-        _ => match t {
-            "身份" | "关系" | "喜好" | "立场" => "角色",
-            "事件" => "事件",
-            _ => "设定",
-        },
+///
+/// 类目由**主体**决定，不由这句话决定，所以模型根本不该判它 ——
+/// 事实是挂在主体名下的，「苏菲是学生」进 `角色/苏菲.md` 是因为苏菲是角色，
+/// 跟这句话讲的是身份还是关系无关。让模型猜这一层，只会白丢一个字段的准确率。
+/// （实测：它把「主人拥有苏菲的教育费用」判成设定，而主人是角色。）
+///
+/// 先查书里已有的实体表；查不到（新实体头一次出现）再按类型兜底。
+fn resolve_cat(subject: &str, t: &str, known: &[(String, String)]) -> &'static str {
+    if let Some((_, cat)) = known.iter().find(|(name, _)| name == subject) {
+        match cat.as_str() {
+            "角色" => return "角色",
+            "地点" => return "地点",
+            "道具" => return "道具",
+            "事件" => return "事件",
+            _ => {}
+        }
+    }
+    match t {
+        "身份" | "关系" | "喜好" | "立场" => "角色",
+        "事件" => "事件",
+        _ => "设定",
     }
 }
 
@@ -117,9 +125,16 @@ fn name_seen(name: &str, transcript: &str) -> bool {
     name == PLACEHOLDER || transcript.contains(name)
 }
 
-/// 解析并校验记忆卡片。全部事实被丢弃但 recap 仍可用时返回空事实卡片；
-/// 完全解析不出来返回 None（调用方走回退）。
+/// 解析并校验记忆卡片。不知道书里已有实体时用它（类目全部按类型兜底）。
 pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
+    parse_card_with(raw, transcript, &[])
+}
+
+/// 带实体表的版本：`known` 是 `[(名字, 类目)]`，用来给每条事实定归档类目。
+///
+/// 全部事实被丢弃但 recap 仍可用时返回空事实卡片；
+/// 完全解析不出来返回 None（调用方走回退）。
+pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) -> Option<Card> {
     let t = raw.trim();
     if t.is_empty() {
         return None;
@@ -250,14 +265,14 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
             } else {
                 c
             };
+            let subject = clamp_chars(s, MAX_SUBJECT);
             let fact = Fact {
-                s: clamp_chars(s, MAX_SUBJECT),
+                cat: resolve_cat(&subject, ty, known).to_string(),
+                s: subject,
                 r: clamp_chars(r, 8),
                 o: clamp_chars(o, MAX_OBJECT),
                 t: ty.to_string(),
                 c: conf.to_string(),
-                cat: normalize_cat(item.get("cat").and_then(|x| x.as_str()).unwrap_or(""), ty)
-                    .to_string(),
             };
             // 批内去重：同主体同客体同类型只留一条（保留置信更高的）
             match facts
@@ -310,22 +325,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cat_falls_back_and_normalizes() {
-        assert_eq!(normalize_cat("人物", "身份"), "角色");
-        assert_eq!(normalize_cat("法宝", "设定"), "道具");
-        assert_eq!(normalize_cat("", "关系"), "角色");
-        assert_eq!(normalize_cat("", "事件"), "事件");
-        assert_eq!(normalize_cat("乱写", "设定"), "设定");
+    fn cat_comes_from_entity_table_then_falls_back_to_type() {
+        let known = vec![
+            ("苏菲".to_string(), "角色".to_string()),
+            ("冬堡".to_string(), "地点".to_string()),
+            ("青玉戒指".to_string(), "道具".to_string()),
+        ];
+        // 表里有：类目跟主体走，跟这句话讲什么无关
+        assert_eq!(resolve_cat("苏菲", "设定", &known), "角色");
+        assert_eq!(resolve_cat("冬堡", "设定", &known), "地点");
+        assert_eq!(resolve_cat("青玉戒指", "身份", &known), "道具");
+        // 表里没有（新实体）：按类型兜底
+        assert_eq!(resolve_cat("某个新人", "身份", &known), "角色");
+        assert_eq!(resolve_cat("某个新人", "关系", &known), "角色");
+        assert_eq!(resolve_cat("某个新人", "事件", &known), "事件");
+        assert_eq!(resolve_cat("某个新人", "设定", &known), "设定");
+    }
 
-        // 模型给了 cat 就用它；没给就按类型兜底
-        let raw = r#"{"facts":[
-            {"s":"冬堡","r":"是","o":"苏菲求学的城市","t":"设定","c":"高","cat":"地点"},
-            {"s":"苏菲","r":"持有","o":"青玉戒指","t":"设定","c":"高","cat":"道具"},
-            {"s":"苏菲","r":"是","o":"冬堡学院的学生","t":"身份","c":"高"}
-        ],"recap":""}"#;
-        let card = parse_card(raw, "苏菲在冬堡求学，手里戴着青玉戒指。").unwrap();
-        let cats: Vec<&str> = card.facts.iter().map(|f| f.cat.as_str()).collect();
-        assert_eq!(cats, vec!["地点", "道具", "角色"]);
+    #[test]
+    fn card_ignores_category_from_model() {
+        // 模型不再填 cat。即使它硬塞一个错的，也以主体现有类目为准。
+        let known = vec![("苏菲".to_string(), "角色".to_string())];
+        let raw = r#"{"facts":[{"s":"苏菲","r":"是","o":"学生","t":"身份","c":"高","cat":"设定"}],"recap":""}"#;
+        let card = parse_card_with(raw, "苏菲是学生。", &known).unwrap();
+        assert_eq!(
+            card.facts[0].cat, "角色",
+            "类目由主体查表决定，不吃模型填的值"
+        );
     }
 
     #[test]

@@ -245,8 +245,22 @@ impl Vault {
     /// 「信息面板」「当前时间」。把这些当成书里的实体名喂给提取模型，
     /// 模型会顺着继续往这个方向提，把垃圾固化成"书中的角色"。
     pub fn entity_names(&self, book: &str) -> Vec<String> {
+        self.entity_index(book)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// 书里已有实体，带所属类目：`[("苏菲", "角色"), ("冬堡", "地点")]`。
+    ///
+    /// 用途：归档类目（cat）不再让模型判断，改由主体查这张表。
+    /// 「苏菲是学生」该进 `角色/苏菲.md` 是因为苏菲是角色，不是因为这句子
+    /// 讲的是身份 —— 类目是实体的属性，不是事实的属性，模型没必要为它做一次猜测。
+    ///
+    /// 不含「设定」：设定不是实体，是按条目组织的内容，见 `docs/memory-sop.md` §1.1。
+    pub fn entity_index(&self, book: &str) -> Vec<(String, String)> {
         let dir = self.book_dir(book);
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<(String, String)> = Vec::new();
         for cat in ["角色", "地点", "道具", "事件"] {
             let Ok(files) = fs::read_dir(dir.join(cat)) else {
                 continue;
@@ -257,7 +271,7 @@ impl Vault {
                     continue;
                 }
                 if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    out.push(stem.to_string());
+                    out.push((stem.to_string(), cat.to_string()));
                 }
             }
         }
