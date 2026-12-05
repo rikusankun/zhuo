@@ -386,6 +386,39 @@ fn unsafe_names_stay_on_disk_safely() {
 }
 
 #[test]
+fn trash_dir_is_not_scanned_as_entity_notes() {
+    // 回归：把笔记挪进 `_回收站` 之后，sync 又把它当成新笔记收编了，
+    // 于是 state.notes 里多出 `_回收站/你` 这种键 —— 等于「删除」没删掉。
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_trash_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    let book = "测试书";
+    assert!(vault
+        .append_entity_fact(book, "角色", "苏菲", "[身份] 苏菲 是 学生")
+        .unwrap());
+    // 用户把笔记挪进回收站（Obsidian 里删除就是这个效果）
+    let trash = vault.book_dir(book).join("_回收站");
+    fs::create_dir_all(&trash).unwrap();
+    fs::rename(
+        vault.book_dir(book).join("角色").join("苏菲.md"),
+        trash.join("苏菲.md"),
+    )
+    .unwrap();
+
+    let sync = vault.sync_note_state(book).unwrap();
+    assert_eq!(sync.deleted, vec!["角色/苏菲".to_string()]);
+    assert_eq!(sync.adopted, 0, "回收站里的笔记不该被收编");
+    let keys = vault.note_titles(book);
+    assert!(
+        keys.iter().all(|k| !k.starts_with("_回收站")),
+        "回收站不该出现在笔记清单里: {keys:?}"
+    );
+}
+
+#[test]
 fn deleted_entity_note_is_not_resurrected() {
     let mut p = std::env::temp_dir();
     p.push(format!("zhuo_tomb_{}", std::process::id()));

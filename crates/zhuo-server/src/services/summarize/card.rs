@@ -12,11 +12,25 @@ pub struct Fact {
     pub cat: String,
 }
 
-/// 一张记忆卡片：若干事实 + 本段剧情推进。
+/// 一张记忆卡片：若干事实 + 本段剧情推进 + 本轮被校验拦下的条目。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Card {
     pub facts: Vec<Fact>,
     pub recap: String,
+    /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
+    /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
+    pub rejected: Vec<Rejected>,
+}
+
+/// 一条被拦下的事实，连同拦下它的原因。
+///
+/// `reason` 用固定字符串而不是枚举，是为了日志好读、反例回流好分类；
+/// 取值只有四种：type / relation / empty / invented。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rejected {
+    pub reason: &'static str,
+    /// 还原成可读的一行，例如「苏菲 关系 对方」
+    pub line: String,
 }
 
 /// 归档类目（五类，与 vault::CATEGORIES 一致）。
@@ -171,6 +185,7 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
     };
 
     let mut facts: Vec<Fact> = Vec::new();
+    let mut rejected: Vec<Rejected> = Vec::new();
     if let Some(arr) = v.get("facts").and_then(|x| x.as_array()) {
         for item in arr.iter().take(8) {
             let s = item.get("s").and_then(|x| x.as_str()).unwrap_or("").trim();
@@ -178,14 +193,23 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
             let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
             let ty = item.get("t").and_then(|x| x.as_str()).unwrap_or("").trim();
             let c = item.get("c").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let line = format!("{s} {r} {o}").trim().to_string();
             // 枚举校验：类型先归一（「事」「事例」→ 事件）。
             let Some(ty) = normalize_type(ty) else {
+                rejected.push(Rejected {
+                    reason: "type",
+                    line,
+                });
                 continue;
             };
             // 关系词退化：`r` 填成类型名或类目名（`苏菲 关系 对方`）。
             // 这类整条都是废的，直接丢 —— 不像 `c` 那样能降级，因为 r 填错
             // 说明模型没理解这句话，保留下来只是往库里堆脏数据。
             if !r.is_empty() && relation_is_typename(r) {
+                rejected.push(Rejected {
+                    reason: "relation",
+                    line,
+                });
                 continue;
             }
             // 代词归一：`你`/`我` 不是实体名，落盘后会把整个 Obsidian 图谱拖成一张误反链网。
@@ -203,6 +227,10 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
             // 而「中」本来就要人工确认才升级，宁可疑一点也别让一次提取全军覆没。
             let c = if FACT_CONF.contains(&c) { c } else { "中" };
             if s.is_empty() || o.is_empty() {
+                rejected.push(Rejected {
+                    reason: "empty",
+                    line,
+                });
                 continue;
             }
             // 归属校验（SOP 5.3）：
@@ -211,6 +239,10 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
             let s_seen = name_seen(s, transcript);
             let o_seen = name_seen(o, transcript);
             if !s_seen && !o_seen {
+                rejected.push(Rejected {
+                    reason: "invented",
+                    line,
+                });
                 continue;
             }
             let conf = if c == "高" && (!s_seen || !o_seen) {
@@ -245,10 +277,15 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
     );
+    // 只要模型给了 facts 数组（哪怕全被拦下），就算可解析 —— 拦下的条目要留给日志看。
     if facts.is_empty() && recap.is_empty() && v.get("facts").is_none() {
         return None;
     }
-    Some(Card { facts, recap })
+    Some(Card {
+        facts,
+        recap,
+        rejected,
+    })
 }
 
 /// 把卡片渲染成可入库、可注入上下文的文本（SOP 2 的落库形态）。
@@ -435,6 +472,28 @@ mod tests {
         assert_eq!(card.facts.len(), 1);
         assert_eq!(card.facts[0].s, "主角", "「你」必须归一成占位名");
         assert_eq!(card.facts[0].o, "苏菲");
+    }
+
+    #[test]
+    fn card_records_why_each_fact_was_dropped() {
+        // 合同：拦下的条目必须留痕。下次模型换个花样填错字段时，
+        // 日志里要能立刻看出是哪一类错，而不是像「c 事故」那样静默两个月。
+        let trans = "苏菲是冬堡学院的学生。";
+        let raw = r#"{"facts":[
+            {"s":"苏菲","r":"是","o":"学生","t":"心情","c":"高","cat":"角色"},
+            {"s":"苏菲","r":"身份","o":"学生","t":"身份","c":"高","cat":"角色"},
+            {"s":"","r":"是","o":"学生","t":"身份","c":"高","cat":"角色"},
+            {"s":"张三","r":"是","o":"李四","t":"身份","c":"高","cat":"角色"},
+            {"s":"苏菲","r":"是","o":"学生","t":"身份","c":"高","cat":"角色"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 1, "只有最后一条合法");
+        let reasons: Vec<&str> = card.rejected.iter().map(|r| r.reason).collect();
+        assert_eq!(reasons, vec!["type", "relation", "empty", "invented"]);
+        assert!(
+            card.rejected[1].line.contains("身份"),
+            "留痕要带上原始那一行，否则看不出来它填错了什么"
+        );
     }
 
     #[test]

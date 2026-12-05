@@ -420,7 +420,11 @@ impl Vault {
             let Some(category) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if category == BODY_DIR || category == SUMMARY_DIR || category.starts_with('.') {
+            if category == BODY_DIR
+                || category == SUMMARY_DIR
+                || category == TRASH_DIR
+                || category.starts_with('.')
+            {
                 continue;
             }
             let Ok(files) = fs::read_dir(&path) else {

@@ -5,7 +5,7 @@ use zhuo_llm::Msg;
 
 use crate::state::ServerState;
 
-use super::card::{parse_card, render_card, Fact};
+use super::card::{parse_card, render_card, Card, Fact};
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{extract_prompt, quote_lines, recap_prompt, EXTRACT_SYSTEM_LEGACY};
 use super::recap::{clean_recap, looks_like_transcript};
@@ -111,14 +111,15 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
 
     // 4) 解析 + 校验；失败走旧版纯文本提示词重试一次（SOP 5.1 回退）
     let (summary, fallback, facts) = match parse_card(&raw, &transcript) {
-        Some(card) => {
-            let rendered = render_card(&card);
+        Some(parsed) => {
+            report_card_quality(card, &parsed);
+            let rendered = render_card(&parsed);
             if rendered.trim().is_empty() {
                 // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
                 st.hub.mark_processed(chat_id, upto_id)?;
                 return Ok(None);
             }
-            (rendered, false, card.facts)
+            (rendered, false, parsed.facts)
         }
         None => {
             let head: String = raw.chars().take(80).collect();
@@ -160,11 +161,44 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
         eprintln!("[summarize] {card}: extraction batch already committed at message {upto_id}");
     }
 
-    // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到
-    if inserted {
-        write_entity_notes(st, chat_id, &facts);
-    }
+    // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
+    //
+    // 这里刻意不看 `inserted`：记忆行是幂等的（ON CONFLICT DO NOTHING），
+    // 一旦某一轮把记忆行提交了、笔记却因为目录写失败等原因没落成，
+    // 之后重跑永远补不上 —— 「两个月零落盘」就有这一半原因。
+    // `append_entity_fact` 自己按整行去重，重复调用只会多读一次文件，不会写出重复内容。
+    write_entity_notes(st, chat_id, &facts);
     Ok(Some(summary))
+}
+
+/// 把这一轮卡片的成色打进日志。
+///
+/// 以前校验失败是静默 `continue`，于是「c 字段被填成类目名、八条全丢、
+/// 整整两个月零落盘」这种事故，在日志里一句痕迹都不留。没有这几个数，
+/// 调提示词就只能靠肉眼扫输出，改好改坏都说不清。
+fn report_card_quality(card_id: &str, card: &Card) {
+    let pending = card.facts.iter().filter(|f| f.c == "中").count();
+    let count = |reason: &str| card.rejected.iter().filter(|x| x.reason == reason).count();
+    if card.rejected.is_empty() {
+        eprintln!(
+            "[summarize] {card_id}: 卡片 {} 条（待确认 {pending}），无丢弃",
+            card.facts.len()
+        );
+        return;
+    }
+    eprintln!(
+        "[summarize] {card_id}: 卡片 {} 条（待确认 {pending}），拦下 {} 条（类型 {} / 关系词 {} / 空字段 {} / 编造 {}）",
+        card.facts.len(),
+        card.rejected.len(),
+        count("type"),
+        count("relation"),
+        count("empty"),
+        count("invented"),
+    );
+    // 只打前三条，够看清模型当前在哪儿犯错；要全量就走反例回流
+    for r in card.rejected.iter().take(3) {
+        eprintln!("[summarize] {card_id}: 丢弃({}) {}", r.reason, r.line);
+    }
 }
 
 /// 把高置信的「身份 / 关系 / 设定」事实按主体归档到对应类目。
