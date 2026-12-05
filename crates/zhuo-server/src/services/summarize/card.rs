@@ -56,8 +56,38 @@ const FACT_CONF: [&str; 2] = ["高", "中"];
 const MAX_SUBJECT: usize = 12;
 const MAX_OBJECT: usize = 20;
 const MAX_RECAP_CHARS: usize = 40;
-/// 原文没给名字时的占位，跳过名字校验。
-const PLACEHOLDERS: [&str; 2] = ["主角", "对方"];
+/// 原文没给名字时的唯一占位。`s`/`o` 归一到这里，`name_seen` 直接放过。
+const PLACEHOLDER: &str = "主角";
+/// 代词不算名字（SOP 1.2）。模型在 RP 对话里看到的字面就是「你」，
+/// 照抄下来会在 Obsidian 里长成一张巨大的误反链网 —— 每条含「你」的句子
+/// 都可能被挂上去，图谱直接糊掉。所以落盘前一律归一。
+const PRONOUNS: [&str; 14] = [
+    "你", "我", "他", "她", "它", "您", "咱", "俺", "你们", "我们", "他们", "她们", "它们", "大家",
+];
+
+/// 把代词归一成占位名，其他名字原样返回。
+fn canonical_actor(name: &str) -> String {
+    if PRONOUNS.contains(&name) {
+        PLACEHOLDER.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// 关系词不能是类型名或类目名。
+///
+/// 30B 在长上下文里会退化：把 `t` 的值抄进 `r`，产出
+/// `苏菲 关系 对方`、`苏菲 身份 冬堡学院的学生` 这种读不通的记录。
+/// 这类整条都是废的 —— 关系填错说明模型根本没读懂这句，留着只是脏数据。
+///
+/// 只认严格枚举名，不认别名：「经历」「剧情」这些既是类型别名也是合法动词，
+/// 收进来会误杀 `苏菲 经历 试炼` 这种正常记录。
+fn relation_is_typename(r: &str) -> bool {
+    matches!(
+        r,
+        "身份" | "关系" | "喜好" | "事件" | "设定" | "立场" | "角色" | "人物" | "地点" | "道具"
+    )
+}
 
 fn clamp_chars(s: &str, n: usize) -> String {
     s.trim()
@@ -70,7 +100,7 @@ fn clamp_chars(s: &str, n: usize) -> String {
 
 /// 名字校验（SOP 5.3）：主体与客体必须在该窗口原文里出现过，否则判为编造。
 fn name_seen(name: &str, transcript: &str) -> bool {
-    PLACEHOLDERS.contains(&name) || transcript.contains(name)
+    name == PLACEHOLDER || transcript.contains(name)
 }
 
 /// 解析并校验记忆卡片。全部事实被丢弃但 recap 仍可用时返回空事实卡片；
@@ -152,6 +182,17 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
             let Some(ty) = normalize_type(ty) else {
                 continue;
             };
+            // 关系词退化：`r` 填成类型名或类目名（`苏菲 关系 对方`）。
+            // 这类整条都是废的，直接丢 —— 不像 `c` 那样能降级，因为 r 填错
+            // 说明模型没理解这句话，保留下来只是往库里堆脏数据。
+            if !r.is_empty() && relation_is_typename(r) {
+                continue;
+            }
+            // 代词归一：`你`/`我` 不是实体名，落盘后会把整个 Obsidian 图谱拖成一张误反链网。
+            let s = canonical_actor(s);
+            let o = canonical_actor(o);
+            let s = s.as_str();
+            let o = o.as_str();
             // 置信字段非法时降级为「中」，不丢整条。
             //
             // 之前这里是 `continue`，后果是灾难性的：30B 模型把类目名填进了 c
@@ -381,5 +422,33 @@ mod tests {
         assert!(parse_card("", "x").is_none());
         assert!(parse_card("我记下了。", "x").is_none());
         assert!(parse_card("{ broken }", "x").is_none());
+    }
+
+    #[test]
+    fn card_maps_pronoun_to_placeholder() {
+        // 回归：模型直接把「你」当角色名，写出了 `角色/你.md`。
+        // 「你」在每句对话里都出现，会通过 name_seen，然后变成全库最大的误反链节点。
+        let trans = "你温柔地对苏菲说：别怕。";
+        let raw =
+            r#"{"facts":[{"s":"你","r":"温柔地对待","o":"苏菲","t":"关系","c":"高"}],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 1);
+        assert_eq!(card.facts[0].s, "主角", "「你」必须归一成占位名");
+        assert_eq!(card.facts[0].o, "苏菲");
+    }
+
+    #[test]
+    fn card_drops_relation_filled_with_type_name() {
+        // 回归：`苏菲 关系 对方` / `苏菲 身份 冬堡学院的学生` —— r 抄了 t 的值。
+        let trans = "苏菲是冬堡学院的学生，她和你第一次见面。";
+        let raw = r#"{"facts":[
+            {"s":"苏菲","r":"关系","o":"对方","t":"关系","c":"高"},
+            {"s":"苏菲","r":"身份","o":"冬堡学院的学生","t":"身份","c":"高"},
+            {"s":"苏菲","r":"是","o":"冬堡学院的学生","t":"身份","c":"高"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 1, "r 填类型名的两条要丢");
+        assert_eq!(card.facts[0].r, "是");
+        assert_eq!(card.facts[0].o, "冬堡学院的学生");
     }
 }
