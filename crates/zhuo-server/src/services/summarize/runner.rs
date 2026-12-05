@@ -66,18 +66,19 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
         if count < st.summary_rounds {
             return Ok(None); // 还不够一轮批量，等下次触发
         }
-        // 取 30 条而不是 60：30B-A3B 的 context 只有 4096，实测 60 条长对话
-        // 会到 4405 token 直接被 Ollama 400 打回，整轮白跑。
-        let rows = hub.with_chat(chat_id, |c| c.unprocessed(30))?;
+        // 40 条：30B-A3B 的 context 只有 4096，实测 60 条长对话会到 4405 token
+        // 直接被 Ollama 400 打回，整轮白跑。提示词瘦身后（省了约 240 token）
+        // 40 条是新的上限，下面还有字符数兜底。
+        let rows = hub.with_chat(chat_id, |c| c.unprocessed(40))?;
         let upto_id = rows.last().map(|(id, _)| *id).unwrap_or(0);
         let mut transcript = rows
             .iter()
             .map(|(_, m)| format!("[{}] {}", m.role, m.content))
             .collect::<Vec<_>>()
             .join("\n");
-        // 兜底：30 条也可能全是长段（露骨段落动辄一千字）。SOP 1.4 要求截尾并记录，
-        // 这里按字符数硬截，宁可从尾部丢几条，也比整轮 400 白跑强。
-        const MAX_TRANSCRIPT_CHARS: usize = 4000;
+        // 兜底：条数放宽后，长段对话更容易顶到 context。按字符数硬截，
+        // 宁可从尾部丢几条，也比整轮 400 白跑强（SOP 1.4）。
+        const MAX_TRANSCRIPT_CHARS: usize = 4600;
         if transcript.chars().count() > MAX_TRANSCRIPT_CHARS {
             transcript = transcript.chars().take(MAX_TRANSCRIPT_CHARS).collect();
             eprintln!("[summarize] {card}: 单轮对话超过 {MAX_TRANSCRIPT_CHARS} 字，已截尾");
@@ -104,7 +105,28 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     } else {
         st.hub.vault().entity_index(&book)
     };
-    let entities: Vec<String> = entity_index.iter().map(|(n, _)| n.clone()).collect();
+    // 只会喂「这段对话里真的出现过」的实体名。
+    //
+    // 以前是把整本书的实体名一股脑塞进去（最多 60 个），但其中绝大多数在这段
+    // 对话里根本没露面 —— 白占 context，还分散注意力。4096 的窗口里，
+    // 省下的几百 token 就是能多塞几条对话。
+    // 全被筛掉时退回前 20 个：新书第一次提取没有历史实体，得让模型知道大致有哪些名字。
+    let entities: Vec<String> = {
+        let hit: Vec<String> = entity_index
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| transcript.contains(n.as_str()))
+            .collect();
+        if hit.is_empty() {
+            entity_index
+                .iter()
+                .take(20)
+                .map(|(n, _)| n.clone())
+                .collect()
+        } else {
+            hit
+        }
+    };
 
     // 3) 单步抽取：一次拿 s/r/o/t/q，置信度由 q 是否真有原文决定
     //
