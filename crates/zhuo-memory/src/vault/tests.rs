@@ -456,6 +456,45 @@ fn pending_fact_promotes_into_memory_once_confirmed() {
     let _ = fs::remove_dir_all(&p);
 }
 
+/// 前端「记忆」面板要能读到实体笔记里的事实，且已确认/待确认分开。
+#[test]
+fn list_entity_notes_returns_both_sections() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_listnotes_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[关系] 苏菲 效力于 主角 #角色")
+        .unwrap();
+    vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[身份] 苏菲 担任 恋人 #角色")
+        .unwrap();
+    vault
+        .append_entity_fact("测试书", "地点", "冬堡", "[设定] 冬堡 在 北境 #地点")
+        .unwrap();
+
+    let notes = vault.list_entity_notes("测试书");
+    assert_eq!(notes.len(), 2, "两篇笔记：{notes:?}");
+    let sufei = notes.iter().find(|n| n.name == "苏菲").unwrap();
+    assert_eq!(sufei.category, "角色");
+    assert_eq!(sufei.memory, vec!["[关系] 苏菲 效力于 主角 #角色"]);
+    assert_eq!(sufei.pending, vec!["[身份] 苏菲 担任 恋人 #角色"]);
+    let dongbao = notes.iter().find(|n| n.name == "冬堡").unwrap();
+    assert_eq!(dongbao.pending.len(), 0);
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn split_note_facts_skips_backlink_lines() {
+    let text = "# 苏菲\n\n## 记忆\n- [关系] 苏菲 效力于 主角 #角色\n- 效力于 [[主角]]\n\n## 待确认\n- [身份] 苏菲 担任 恋人 #角色\n";
+    let (memory, pending) = split_note_facts(text);
+    assert_eq!(memory, vec!["[关系] 苏菲 效力于 主角 #角色"]);
+    assert_eq!(pending, vec!["[身份] 苏菲 担任 恋人 #角色"]);
+}
+
 #[test]
 fn reclassify_moves_file_and_keeps_links() {
     let mut p = std::env::temp_dir();

@@ -445,7 +445,8 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                     let cn = card_key.clone();
                     let chat_for_summary = active_chat.clone();
                     tokio::spawn(async move {
-                        let r = memory_service::summarize_card(&st3, &cn, &chat_for_summary).await;
+                        let r = memory_service::summarize_card(&st3, &cn, &chat_for_summary, false)
+                            .await;
                         match r {
                             Ok(memory_service::SummaryOutcome::Completed(s)) => {
                                 eprintln!("[summarize] {cn}: 自动提取 -> {s}");

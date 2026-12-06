@@ -24,6 +24,9 @@ pub struct SummarizeRequest {
     /// 指定会话；不传则取该角色最近的会话
     #[serde(default)]
     pub chat: String,
+    /// 手动触发时忽略「攒够 20 条」的门槛，有几条搬几条
+    #[serde(default)]
+    pub force: bool,
 }
 
 fn memory_payload(hits: &[MemoryHit]) -> Value {
@@ -129,14 +132,15 @@ pub async fn summarize(
     } else {
         req.chat.clone()
     };
-    match memory_service::summarize_card(&st, &key, &chat).await {
+    match memory_service::summarize_card(&st, &key, &chat, req.force).await {
         Ok(SummaryOutcome::Disabled) => Json(json!({"error": "未选择记忆提取模型，自动提取关闭"})),
         Ok(SummaryOutcome::Busy) => {
             Json(json!({"ok": false, "skipped": "该卡正在提取中，请稍后再试"}))
         }
-        Ok(SummaryOutcome::Skipped) => {
-            Json(json!({"ok": false, "skipped": "未处理消息不足或模型输出不可解析"}))
-        }
+        Ok(SummaryOutcome::Skipped) => Json(json!({
+            "ok": false,
+            "skipped": "没有可整理的新对话，或模型输出不可解析（原因见 backend.log）"
+        })),
         Ok(SummaryOutcome::Completed(summary)) => Json(json!({"ok": true, "summary": summary})),
         Err(e) => Json(json!({"error": format!("{e:#}")})),
     }

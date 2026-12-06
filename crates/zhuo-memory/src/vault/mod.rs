@@ -99,6 +99,21 @@ pub struct BodyFile {
     pub rows: Vec<MessageRow>,
 }
 
+/// 一条实体笔记当前的事实行（已确认 / 待确认分开）。
+///
+/// 这是给前端「记忆」面板的只读视图。之前面板只能看到 `memories` 表里
+/// 一整块提取文本，真正结构化的实体档案躺在 md 里，页面上一条都看不见，
+/// 用户只能去 Obsidian 翻。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EntityNote {
+    pub category: String,
+    pub name: String,
+    /// `## 记忆` 区的行，形如 `[关系] 苏菲 效力于 主角 #角色`
+    pub memory: Vec<String>,
+    /// `## 待确认` 区的行
+    pub pending: Vec<String>,
+}
+
 impl Vault {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -280,7 +295,45 @@ impl Vault {
         out
     }
 
+    /// 列出这本书所有实体笔记及其事实行，供前端「记忆」面板展示。
+    ///
+    /// 只读：不碰账本、不改文件、不记墓碑 —— 纯展示用。
+    pub fn list_entity_notes(&self, book: &str) -> Vec<EntityNote> {
+        let dir = self.book_dir(book);
+        let mut out = Vec::new();
+        for cat in ["角色", "地点", "道具", "事件"] {
+            let Ok(files) = fs::read_dir(dir.join(cat)) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let p = file.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Ok(text) = fs::read_to_string(&p) else {
+                    continue;
+                };
+                let (memory, pending) = split_note_facts(&text);
+                if memory.is_empty() && pending.is_empty() {
+                    continue;
+                }
+                out.push(EntityNote {
+                    category: cat.to_string(),
+                    name: stem.to_string(),
+                    memory,
+                    pending,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.category.cmp(&b.category).then(a.name.cmp(&b.name)));
+        out
+    }
+
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
+    ///
     /// 写入前先做一次别名归一：同一类目里已有高度相似的笔记，就并进去，不另开一份。
     /// 同一句话只写一次；返回 false 表示已存在、没动文件。
     ///
@@ -1069,6 +1122,50 @@ impl Vault {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
+}
+
+/// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。
+///
+/// 只认二级标题下的 `- ` 列表行；`# 苏菲` 这类一级标题和 frontmatter 都跳过。
+/// 行首的 `- ` 丢掉，留下的正文和写入时传进去的 `line` 完全一致 ——
+/// 前端拿它回来点「确认」时能原样喂回 `append_entity_fact`。
+fn split_note_facts(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut memory = Vec::new();
+    let mut pending = Vec::new();
+    // 0 = 区块外，1 = 记忆区，2 = 待确认区
+    let mut target = 0u8;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.starts_with("## ") {
+            target = match t {
+                "## 记忆" => 1,
+                "## 待确认" => 2,
+                _ => 0,
+            };
+            continue;
+        }
+        if target == 0 {
+            continue;
+        }
+        let trimmed = t.trim();
+        let Some(body) = trimmed.strip_prefix("- ") else {
+            continue;
+        };
+        let body = body.trim();
+        if body.is_empty() {
+            continue;
+        }
+        // `- 亲吻 [[苏菲]]` 这类是反链索引行，不是事实；混进来前端会当成记忆条目展示
+        if !body.starts_with('[') && body.contains("[[") {
+            continue;
+        }
+        if target == 1 {
+            memory.push(body.to_string());
+        } else {
+            pending.push(body.to_string());
+        }
+    }
+    (memory, pending)
 }
 
 /// 待确认事实的二级标题：单独一块，不和「记忆」里的确定事实混在一起。

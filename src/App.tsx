@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Brain, Menu, Settings, UserRound, X } from 'lucide-react';
-import { api, type Card } from './api/client';
+import { api, isApiError, type Card } from './api/client';
 // 注意：这里只导入 Hook，不要在这里调用
 import { 
   useConversation, useConnectionConfig, useModelManager, 
@@ -41,10 +41,27 @@ function AppContent() {
   const { data: { connectionStatus, modelFilter, visibleModels }, actions: { setModelFilter, testConnection, refreshModels }, status: { isLoading: modelsLoading } } = useModelManager(connection);
   const { data: { cards, cardId, newRole }, actions: { setCards, setCardId, setNewRole, createCard, deleteCard: characterDeleteCard, importCard } } = useCharacter();
   const { data: { persona, lore, loreHits: contextLoreHits }, actions: { setLore } } = useContext();
-  const { data: { memories, memoryTotal, memoryUncertain, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory } } = useMemory(cardId);
   const { data: { compat, regexScripts }, actions: { importAsset, exportCard } } = useAssetManager({ connection, cardId });
   const context = useMemo(() => ({ persona, lore_entries: lore }), [persona, lore]);
   const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
+  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact } } = useMemory(cardId, chatId);
+
+  const [summarizing, setSummarizing] = useState(false);
+  const handleSummarize = useCallback(async () => {
+    if (!cardId || !chatId || summarizing) return;
+    setSummarizing(true);
+    try {
+      const r = await api.summary.run(cardId, chatId);
+      if (isApiError(r)) addToast('error', r.error);
+      else if (r.ok) addToast('success', r.summary ? `已整理：${r.summary}` : '已整理');
+      else addToast('info', r.skipped || '这次没有可整理的内容');
+      await loadMemory();
+    } catch (e) {
+      addToast('error', String(e));
+    } finally {
+      setSummarizing(false);
+    }
+  }, [cardId, chatId, summarizing, loadMemory]);
 
   const handleDeleteCard = useCallback(async (item: Card) => {
     await characterDeleteCard(item);
@@ -195,6 +212,9 @@ function AppContent() {
           {panel === 'memory' && (
             <MemoryPanel 
               memories={memories} memoryTotal={memoryTotal} memoryUncertain={memoryUncertain} messagesLength={messages.length} 
+              entityNotes={entityNotes} pendingCount={pendingCount} unprocessed={unprocessed}
+              onSummarize={handleSummarize} summarizing={summarizing}
+              promoteFact={(note, line) => promoteFact(note, line).then(ok => { addToast(ok ? 'success' : 'error', ok ? '这条已确认' : '确认失败，请重试'); return ok; })}
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
               removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}
               saveState={() => saveState(stateText).then(r => r.ok ? addToast('success', '角色状态已保存') : addToast('error', r.error || '')).catch(e => addToast('error', String(e)))} 

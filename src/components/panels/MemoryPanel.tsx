@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Brain, RefreshCw, Search, Trash2 } from 'lucide-react';
-import type { Memory } from '../../api/client';
+import { Brain, Check, RefreshCw, Search, Trash2 } from 'lucide-react';
+import type { EntityNote, Memory } from '../../api/client';
 
 export type MemoryPanelProps = {
   memories: Memory[];
@@ -12,6 +12,17 @@ export type MemoryPanelProps = {
   stateText: string;
   setStateText: (text: string) => void;
   saveState: () => void;
+  /** 当前这本书的实体笔记 */
+  entityNotes?: EntityNote[];
+  /** 待确认事实条数（按条算） */
+  pendingCount?: number;
+  /** 还没整理的对话条数 */
+  unprocessed?: number;
+  /** 把一条待确认事实确认进记忆区 */
+  promoteFact?: (note: EntityNote, line: string) => Promise<boolean>;
+  /** 手动触发一次搬运 */
+  onSummarize?: () => Promise<void>;
+  summarizing?: boolean;
 };
 
 type Filter = 'all' | 'high' | 'mid';
@@ -30,9 +41,10 @@ const dayLabel = (created: string) => {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
 
-export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState }: MemoryPanelProps) {
+export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false }: MemoryPanelProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [busyLine, setBusyLine] = useState('');
 
   const groups = useMemo(() => {
     const q = query.trim();
@@ -50,9 +62,10 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
   }, [memories, query, filter]);
 
   const counts = useMemo(() => {
-    const mid = memoryUncertain;
-    return { all: memoryTotal, high: Math.max(0, memoryTotal - mid), mid };
-  }, [memoryTotal, memoryUncertain]);
+    // 待确认按「事实条数」算：md 里 `## 待确认` 的行 + 旧记忆块里带〔待确认〕标记的
+    const mid = pendingCount + memoryUncertain;
+    return { all: memoryTotal + pendingCount, high: memoryTotal, mid };
+  }, [memoryTotal, memoryUncertain, pendingCount]);
 
   return (
     <div className="panel-scroll form-stack">
@@ -60,6 +73,57 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
         <div><span>长期记忆</span><strong>{memoryTotal}</strong></div>
         <div><span>当前消息</span><strong>{messagesLength}</strong></div>
       </div>
+      <div className="memory-actions">
+        <button className="secondary" disabled={summarizing || !onSummarize} onClick={() => { void onSummarize?.(); }}>
+          <RefreshCw size={13} />{summarizing ? '搬运中，可能要几十秒…' : '立即整理'}
+        </button>
+        <span>手动跑一轮搬运，不管攒够没攒够</span>
+      </div>
+      {unprocessed > 0 && (
+        <div className="memory-note">
+          还有 <strong>{unprocessed}</strong> 条对话没整理，攒够轮数会自动搬运。
+        </div>
+      )}
+      {entityNotes.length > 0 && (
+        <>
+          <div className="panel-section-title"><span>实体档案</span><em>写在这本书的 Markdown 里</em></div>
+          <div className="memory-list">
+            {entityNotes.map(note => (
+              <div className="memory-group" key={`${note.category}/${note.name}`}>
+                <div className="memory-day">{note.name}<em>{note.category} · 记忆 {note.memory.length} 条{note.pending.length > 0 ? ` · 待确认 ${note.pending.length}` : ''}</em></div>
+                {note.pending.map(line => (
+                  <div className="memory-item unsure" key={line}>
+                    <p>{factText(line)}<span className="memory-tag">待确认</span></p>
+                    {promoteFact && (
+                      <button
+                        className="memory-ok"
+                        title="确认这条事实"
+                        aria-label="确认这条事实"
+                        disabled={busyLine === line}
+                        onClick={async () => {
+                          setBusyLine(line);
+                          await promoteFact(note, line);
+                          setBusyLine('');
+                        }}
+                      >
+                        <Check size={13} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {note.memory.length > 0 && (
+                  <details className="memory-more">
+                    <summary>查看已确认的 {note.memory.length} 条</summary>
+                    {note.memory.map(line => (
+                      <div className="memory-item" key={line}><p>{factText(line)}</p></div>
+                    ))}
+                  </details>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
       <div className="panel-section-title split">
         <span><Brain size={14} />记忆库{memoryTotal > memories.length ? `（已显示 ${memories.length} 条）` : ''}</span>
         <button onClick={loadMemory}><RefreshCw size={14} />刷新</button>
@@ -86,7 +150,7 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
       <div className="memory-list">
         {groups.unsure.length > 0 && (
           <div className="memory-group">
-            <div className="memory-day unsure">待确认<em>{groups.unsure.length} 条 · 主体或对象没在原文出现</em></div>
+            <div className="memory-day unsure">待确认<em>{groups.unsure.length} 条 · 原文里找不到对应的证据句</em></div>
             {groups.unsure.map(x => (
               <div className="memory-item unsure" key={x.id}>
                 <p>{x.display ?? x.summary}<span className="memory-tag">待确认</span></p>
@@ -124,6 +188,13 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
     </div>
   );
 }
+
+/** `[身份] 苏菲 担任 恋人 #角色` → `苏菲 担任 恋人`；只负责展示，回传后端要原始行 */
+const factText = (line: string) =>
+  line
+    .replace(/^\[[^\]]*\]\s*/, '')
+    .replace(/\s*#\S+\s*$/, '')
+    .trim();
 
 function Empty({ icon, text }: { icon: React.ReactNode; text: string }) {
   return <div className="panel-empty compact">{icon}<p>{text}</p></div>;

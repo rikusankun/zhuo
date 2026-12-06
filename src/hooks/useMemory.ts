@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, isApiError, type Memory } from '../api/client';
+import { api, isApiError, type EntityNote, type Memory } from '../api/client';
 import type { HookReturn } from './types';
 
 export type UseMemoryData = {
   memories: Memory[];
   memoryTotal: number;
   memoryUncertain: number;
+  /** 这本书的实体笔记（md 里 `## 记忆` 与 `## 待确认`） */
+  entityNotes: EntityNote[];
+  /** 待确认的事实条数，按事实算而不是按记忆块算 */
+  pendingCount: number;
+  /** 还没被整理的对话条数 */
+  unprocessed: number;
   stateText: string;
 };
 
@@ -14,13 +20,17 @@ export type UseMemoryActions = {
   loadMemory: () => Promise<void>;
   saveState: (text: string) => Promise<{ ok: boolean; error?: string }>;
   removeMemory: (id: number) => Promise<boolean>;
+  promoteFact: (note: EntityNote, line: string) => Promise<boolean>;
   clearMemory: () => void;
 };
 
-export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryActions> {
+export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData, UseMemoryActions> {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memoryTotal, setMemoryTotal] = useState(0);
   const [memoryUncertain, setMemoryUncertain] = useState(0);
+  const [entityNotes, setEntityNotes] = useState<EntityNote[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [unprocessed, setUnprocessed] = useState(0);
   const [stateText, setStateText] = useState('{}');
   const memoryRequest = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -32,6 +42,9 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
     setMemories([]);
     setMemoryTotal(0);
     setMemoryUncertain(0);
+    setEntityNotes([]);
+    setPendingCount(0);
+    setUnprocessed(0);
     setStateText('{}');
   }, []);
 
@@ -40,14 +53,26 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
     if (!cardId) return;
     setLoading(true);
     setMemError(null);
-    void Promise.all([api.memory.list(cardId), api.state.get(cardId)]).then(([m, s]) => {
+    void Promise.all([
+      api.memory.list(cardId),
+      api.state.get(cardId),
+      chatId ? api.vault.notes(chatId) : Promise.resolve(null),
+    ]).then(([m, s, n]) => {
       if (version !== memoryRequest.current) return;
       if (isApiError(m)) throw new Error(m.error);
       if (isApiError(s)) throw new Error(s.error);
       setMemories(m.memories || []);
       setMemoryTotal(m.total || 0);
       setMemoryUncertain(m.uncertain || 0);
+      setUnprocessed(m.unprocessed || 0);
       setStateText(JSON.stringify(s.state || {}, null, 2));
+      if (n && !isApiError(n)) {
+        setEntityNotes(n.notes || []);
+        setPendingCount(n.pending || 0);
+      } else {
+        setEntityNotes([]);
+        setPendingCount(0);
+      }
     }).catch(e => {
       if (version === memoryRequest.current) {
         setMemError(String(e));
@@ -56,7 +81,7 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
     }).finally(() => {
       if (version === memoryRequest.current) setLoading(false);
     });
-  }, [cardId]);
+  }, [cardId, chatId]);
 
   const saveState = useCallback(async (text: string): Promise<{ ok: boolean; error?: string }> => {
     setLoading(true);
@@ -111,9 +136,30 @@ export function useMemory(cardId: string): HookReturn<UseMemoryData, UseMemoryAc
     }
   }, [cardId]);
 
+  const promoteFact = useCallback(async (note: EntityNote, line: string): Promise<boolean> => {
+    if (!chatId) return false;
+    try {
+      const r = await api.vault.promote({ chat: chatId, category: note.category, name: note.name, line });
+      if (isApiError(r) || r.ok === false) {
+        setMemError(r.error || '确认失败');
+        return false;
+      }
+      setEntityNotes(prev => prev.map(n => (
+        n.category === note.category && n.name === note.name
+          ? { ...n, pending: n.pending.filter(x => x !== line), memory: [...n.memory, line] }
+          : n
+      )));
+      setPendingCount(c => Math.max(0, c - 1));
+      return true;
+    } catch (e) {
+      setMemError(String(e));
+      return false;
+    }
+  }, [chatId]);
+
   return {
-    data: { memories, memoryTotal, memoryUncertain, stateText },
-    actions: { setStateText, loadMemory, saveState, removeMemory, clearMemory },
+    data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText },
+    actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, clearMemory },
     status: {
       isLoading: loading,
       error: memError,

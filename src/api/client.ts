@@ -30,6 +30,13 @@ export type Memory = {
   source_round: number;
   confidence?: 'high' | 'mid';
 };
+/** 一本实体笔记：md 里的「记忆」与「待确认」两区 */
+export type EntityNote = {
+  category: string;
+  name: string;
+  memory: string[];
+  pending: string[];
+};
 export type Connection = {
   provider: string;
   base_url: string;
@@ -212,6 +219,16 @@ export const api = {
         failed?: string[];
         error?: string;
       }>('/api/vault/import', jsonBody('POST', {})),
+    notes: (chat: string) =>
+      requestJson<{
+        ok?: boolean;
+        book?: string;
+        notes?: EntityNote[];
+        pending?: number;
+        error?: string;
+      }>(`/api/vault/notes?chat=${encodeURIComponent(chat)}`),
+    promote: (payload: { chat: string; category: string; name: string; line: string }) =>
+      requestJson<{ ok?: boolean; error?: string }>('/api/vault/promote', jsonBody('POST', payload)),
   },
   compatibility: {
     get: () => requestJson<{
@@ -248,9 +265,16 @@ export const api = {
       return response.body;
     },
   },
+  summary: {
+    run: (card: string, chat: string) =>
+      requestJson<{ ok?: boolean; summary?: string; skipped?: string; error?: string }>(
+        '/api/summarize',
+        jsonBody('POST', { card, chat, force: true }),
+      ),
+  },
   memory: {
     list: (card: string) =>
-      requestJson<{ memories?: Memory[]; total?: number; uncertain?: number }>(
+      requestJson<{ memories?: Memory[]; total?: number; uncertain?: number; unprocessed?: number }>(
         `/api/memories?card=${encodeURIComponent(card)}&limit=100`,
       ),
     remove: (card: string, id: number) =>

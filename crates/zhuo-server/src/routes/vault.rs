@@ -38,6 +38,34 @@ pub struct ProbeRequest {
     pub query: String,
 }
 
+/// GET /api/vault/notes?chat= —— 一条会话的实体笔记及事实行
+#[derive(Debug, serde::Deserialize)]
+pub struct NotesQuery {
+    #[serde(default)]
+    pub chat: String,
+}
+
+/// POST /api/vault/promote —— 把待确认的一行确认进 `## 记忆`
+#[derive(Debug, serde::Deserialize)]
+pub struct PromoteRequest {
+    #[serde(default)]
+    pub chat: String,
+    pub category: String,
+    pub name: String,
+    /// 前端拿回来的原始行，形如 `[身份] 苏菲 担任 恋人 #角色`
+    pub line: String,
+}
+
+/// 会话 id → 书名（vault 目录名）。空字符串表示找不到。
+fn book_of(st: &ServerState, chat: &str) -> String {
+    st.hub
+        .with_chat(chat, |c| c.meta())
+        .ok()
+        .flatten()
+        .map(|m| m.chat_title)
+        .unwrap_or_default()
+}
+
 fn vault_info(st: &ServerState) -> serde_json::Value {
     let root = st.hub.vault_root();
     // 服务的工作目录可能变，回给前端一律用绝对路径（去掉 Windows 的 \\?\ 前缀）
@@ -308,6 +336,55 @@ pub async fn probe_entities(
     match crate::services::lore::entity_block(&st.hub.vault(), &book, &query, 2, 800) {
         Some(block) => Json(json!({"ok": true, "block": block})),
         None => Json(json!({"ok": true, "block": null, "hint": "没有命中的实体笔记"})),
+    }
+}
+
+/// GET /api/vault/notes?chat= —— 这本书的实体笔记，按「已确认 / 待确认」分组
+///
+/// 搬运把事实写进 md，但页面上一直看不见：`/api/memories` 给的是整块提取文本。
+/// 这个只读接口补上结构化事实这一层，前端「记忆」面板据此展示和确认。
+pub async fn list_notes(
+    State(st): State<ServerState>,
+    axum::extract::Query(q): axum::extract::Query<NotesQuery>,
+) -> Json<serde_json::Value> {
+    let book = book_of(&st, q.chat.trim());
+    if book.trim().is_empty() {
+        return Json(json!({ "ok": false, "error": "找不到这条会话", "notes": [] }));
+    }
+    let notes = st.hub.vault().list_entity_notes(&book);
+    let pending: usize = notes.iter().map(|n| n.pending.len()).sum();
+    Json(json!({
+        "ok": true,
+        "book": book,
+        "notes": notes,
+        "pending": pending,
+    }))
+}
+
+/// POST /api/vault/promote —— 确认一条待确认事实
+///
+/// 走的是 `append_entity_fact`：它内部会先把同正文的待确认行从 `## 待确认`
+/// 摘掉，再写进 `## 记忆`，所以这里不需要另写一套搬移逻辑。
+pub async fn promote_note(
+    State(st): State<ServerState>,
+    Json(req): Json<PromoteRequest>,
+) -> Json<serde_json::Value> {
+    let book = book_of(&st, req.chat.trim());
+    if book.trim().is_empty() {
+        return Json(json!({ "ok": false, "error": "找不到这条会话" }));
+    }
+    let line = req.line.trim();
+    if line.is_empty() {
+        return Json(json!({ "ok": false, "error": "事实内容为空" }));
+    }
+    match st
+        .hub
+        .vault()
+        .append_entity_fact(&book, req.category.trim(), req.name.trim(), line)
+    {
+        Ok(true) => Json(json!({ "ok": true })),
+        Ok(false) => Json(json!({ "ok": false, "error": "这条已经确认过了" })),
+        Err(e) => Json(json!({ "error": format!("{e:#}") })),
     }
 }
 

@@ -201,6 +201,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/reclassify", post(routes::reclassify_vault))
         .route("/api/vault/retag", post(routes::retag_vault))
         .route("/api/vault/entity-probe", post(routes::probe_entities))
+        .route("/api/vault/notes", get(routes::list_notes))
+        .route("/api/vault/promote", post(routes::promote_note))
         .route("/api/vault/import", post(routes::import_vault))
         .layer(middleware::from_fn(cors))
         .with_state(st.clone());

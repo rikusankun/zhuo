@@ -462,6 +462,19 @@ body::before{
 .memory-day.unsure em{color:#9a7b4d}
 .memory-item.unsure{border-color:rgba(200,150,80,.32);background:rgba(196,140,60,.07)}
 .memory-tag{margin-left:6px;padding:1px 5px;border-radius:5px;background:rgba(196,140,60,.18);color:#e2b273;font-size:10px;letter-spacing:.04em}
+.memory-ok{position:absolute;top:7px;right:7px;padding:5px;border:0;border-radius:6px;background:transparent;color:#6b6070;cursor:pointer;transition:.15s}
+.memory-item:hover .memory-ok,.memory-ok:focus-visible{opacity:1}
+.memory-ok:hover{color:#9fe1c4;background:rgba(52,140,100,.18)}
+.memory-ok:disabled{opacity:.4;cursor:default}
+.memory-note{padding:9px 11px;border:1px dashed rgba(140,110,200,.4);border-radius:9px;background:rgba(120,90,190,.08);color:var(--muted);font-size:11px;line-height:1.6}
+.memory-note strong{color:#c9b3f5;font-weight:600}
+.memory-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.memory-actions button{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.memory-actions span{color:#8f84a3;font-size:11px}
+.memory-more summary{padding:6px 2px;color:#8f84a3;font-size:11px;cursor:pointer;list-style:none}
+.memory-more summary::-webkit-details-marker{display:none}
+.memory-more summary:hover{color:var(--text)}
+.memory-more .memory-item{margin-top:6px}
 
 /* 连接状态行 */.connection-bar{display:flex;align-items:center;gap:12px;margin-top:-2px}
 .connection-bar .dot{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}

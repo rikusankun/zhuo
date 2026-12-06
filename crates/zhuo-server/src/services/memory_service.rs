@@ -68,7 +68,12 @@ pub fn commit_extracted_memory(
     store.commit_memory_batch_in(card, chat_id, summary, upto_message_id)
 }
 
-pub async fn summarize_card(st: &ServerState, card: &str, chat_id: &str) -> Result<SummaryOutcome> {
+pub async fn summarize_card(
+    st: &ServerState,
+    card: &str,
+    chat_id: &str,
+    force: bool,
+) -> Result<SummaryOutcome> {
     if !st.summary_enabled() {
         return Ok(SummaryOutcome::Disabled);
     }
@@ -78,7 +83,7 @@ pub async fn summarize_card(st: &ServerState, card: &str, chat_id: &str) -> Resu
         return Ok(SummaryOutcome::Busy);
     };
 
-    let result = crate::services::summarize::run_extraction(st, &key, chat_id).await;
+    let result = crate::services::summarize::run_extraction(st, &key, chat_id, force).await;
     result.map(|summary| match summary {
         Some(summary) => SummaryOutcome::Completed(summary),
         None => SummaryOutcome::Skipped,

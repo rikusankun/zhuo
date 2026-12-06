@@ -53,7 +53,12 @@ pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Resul
 
 /// 执行一次提取。返回 Ok(Some(summary)) 表示成功写入；
 /// Ok(None) 表示本轮跳过（消息不足 / 模型输出不可解析）；Err 只在最底层 IO 故障时出现。
-pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Result<Option<String>> {
+pub async fn run_extraction(
+    st: &ServerState,
+    card: &str,
+    chat_id: &str,
+    force: bool,
+) -> Result<Option<String>> {
     let connection = crate::config::connection_settings(st);
     if connection.summary_model.trim().is_empty() {
         return Ok(None);
@@ -63,8 +68,12 @@ pub async fn run_extraction(st: &ServerState, card: &str, chat_id: &str) -> Resu
     let (transcript, upto_id, snapshot, book) = {
         let hub = &st.hub;
         let count = hub.with_chat(chat_id, |c| c.count_unprocessed())?;
-        if count < st.summary_rounds {
+        // 自动触发时攒够一轮才动；手动「立即整理」有几条搬几条
+        if !force && count < st.summary_rounds {
             return Ok(None); // 还不够一轮批量，等下次触发
+        }
+        if count == 0 {
+            return Ok(None);
         }
         // 40 条：30B-A3B 的 context 只有 4096，实测 60 条长对话会到 4405 token
         // 直接被 Ollama 400 打回，整轮白跑。提示词瘦身后（省了约 240 token）
