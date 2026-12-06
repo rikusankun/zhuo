@@ -83,6 +83,7 @@ async fn reasoning_eating_the_budget_reports_a_clear_error() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -114,6 +115,7 @@ async fn empty_content_without_reasoning_is_not_an_error() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -330,6 +332,7 @@ async fn upstream_http_error_includes_response_body() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(99),
+        num_ctx: None,
         think: None,
         ollama_native: true,
         keep_alive: None,
@@ -381,6 +384,7 @@ async fn stream_chat_ex_collects_usage_and_dumps_bytes() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -443,6 +447,7 @@ async fn abort_mid_stream_keeps_partial_content() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -511,6 +516,7 @@ async fn native_channel_sends_num_gpu_and_parses_ndjson() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(0),
+        num_ctx: None,
         think: None,
         ollama_native: true,
         keep_alive: None,
@@ -528,9 +534,48 @@ async fn native_channel_sends_num_gpu_and_parses_ndjson() {
         "必须走 Ollama 原生端点: {raw:?}"
     );
     let req = request_json(&captured);
-    assert_eq!(req["options"]["num_gpu"], 0, "提取模型强制纯 CPU");
+    assert_eq!(req["options"]["num_gpu"], 0, "GPU 层数原样下发");
     assert_eq!(req["options"]["num_predict"], 64);
     assert_eq!(req["stream"], true);
+}
+
+/// num_ctx 必须落在 `options` 里，且和聊天用同一个值。
+///
+/// 这是「打字后卡 20 多秒」的守门测试：Ollama 一旦发现 num_ctx / num_gpu / keep_alive
+/// 和已加载的 runner 不一致，就会卸载重载 18GB 权重。后台提取和聊天只要有一个参数不同，
+/// 每轮对话都会付一次重载代价。
+#[tokio::test]
+async fn native_channel_carries_num_ctx_and_keep_alive() {
+    let body = b"{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}\n"
+        .to_vec();
+    let (base, captured) = capture_mock_server(body).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: Some(0.0),
+        max_tokens: Some(32),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: Some(12),
+        num_ctx: Some(8192),
+        think: Some(false),
+        ollama_native: true,
+        keep_alive: Some("30m"),
+        stop: None,
+    };
+    stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    assert_eq!(req["options"]["num_ctx"], 8192, "上下文长度要下发，否则默认 4096 截断");
+    assert_eq!(req["options"]["num_gpu"], 12);
+    assert_eq!(req["keep_alive"], "30m", "keep_alive 不同一样会触发重载");
 }
 
 /// 关思考必须落在请求体**顶层** `think`，不是 `options.think`。
@@ -559,6 +604,7 @@ async fn native_channel_sends_top_level_think_false() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(12),
+        num_ctx: None,
         think: Some(false),
         ollama_native: true,
         keep_alive: None,
@@ -599,6 +645,7 @@ async fn native_channel_omits_think_when_unset() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: true,
         keep_alive: None,
@@ -636,6 +683,7 @@ async fn native_channel_survives_byte_by_byte_utf8_split() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(99),
+        num_ctx: None,
         think: None,
         ollama_native: true,
         keep_alive: None,
@@ -666,6 +714,7 @@ async fn compat_channel_also_carries_options_num_gpu() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(99),
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -710,6 +759,7 @@ async fn first_token_deadline_returns_a_distinct_timeout_error() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -773,6 +823,7 @@ async fn first_token_deadline_does_not_limit_later_generation() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -808,6 +859,7 @@ async fn compat_channel_sends_stop_strings() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -839,6 +891,7 @@ async fn stop_none_omits_field() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -874,6 +927,7 @@ async fn stop_empty_omits_field() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -916,6 +970,7 @@ async fn compat_channel_truncates_stop_to_four() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        num_ctx: None,
         think: None,
         ollama_native: false,
         keep_alive: None,
@@ -943,4 +998,161 @@ async fn compat_channel_truncates_stop_to_four() {
             .unwrap()
             .as_slice()
     );
+}
+
+// ---------- P4：三种上游线格式的固定样例 ----------
+
+/// Anthropic Messages 的原始字节流（事件类型 + data 行，原样照抄官方形状）
+const ANTHROPIC_SAMPLE: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"你\"}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"好\"}}\n\n",
+    "event: message_delta\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+    "event: message_stop\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+#[test]
+fn anthropic_wire_reads_text_usage_and_stop() {
+    let mut parser = crate::wire::VendorParser::new(Wire::Anthropic);
+    let events = parser.push(ANTHROPIC_SAMPLE.as_bytes()).unwrap();
+
+    assert_eq!(tokens(&events), "你好", "Anthropic 正文应只取 delta.text");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            SseEvent::Usage(Usage {
+                prompt_tokens: Some(12),
+                completion_tokens: Some(5),
+                total_tokens: Some(17),
+            })
+        )),
+        "prompt token 在 message_start、正文 token 在 message_delta，必须合并成一条用量: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SseEvent::FinishReason(r) if r == "stop")),
+        "end_turn 应归一成 stop"
+    );
+    assert!(parser.done(), "message_stop 之后应标记结束");
+}
+
+#[test]
+fn anthropic_wire_survives_byte_by_byte_split() {
+    let mut parser = crate::wire::VendorParser::new(Wire::Anthropic);
+    let mut out = String::new();
+    for b in ANTHROPIC_SAMPLE.as_bytes() {
+        out.push_str(&tokens(&parser.push(&[*b]).unwrap()));
+    }
+    assert_eq!(out, "你好", "逐字节分包（含中文被切开）不该丢字");
+}
+
+#[test]
+fn anthropic_wire_error_frame_is_an_error() {
+    let mut parser = crate::wire::VendorParser::new(Wire::Anthropic);
+    let err = parser
+        .push(b"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"credit balance is too low\"}}\n\n")
+        .unwrap_err();
+    assert!(err.to_string().contains("credit balance is too low"));
+}
+
+/// Gemini 开 alt=sse 时的形状
+const GEMINI_SSE_SAMPLE: &str = concat!(
+    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"你\"}],\"role\":\"model\"}}]}\n\n",
+    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"好\"}],\"role\":\"model\"}}]}\n\n",
+    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":2,\"totalTokenCount\":11}}\n\n",
+);
+
+/// 不开 alt=sse 时是一串裸 JSON 对象（被包在数组里），没有 data: 前缀
+const GEMINI_BARE_SAMPLE: &str = concat!(
+    "[{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"你\"}]}}]}\n",
+    ",{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"好\"}]},\"finishReason\":\"MAX_TOKENS\"}]",
+    ",\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":4}}]",
+);
+
+#[test]
+fn gemini_wire_reads_sse_frames() {
+    let mut parser = crate::wire::VendorParser::new(Wire::Gemini);
+    let events = parser.push(GEMINI_SSE_SAMPLE.as_bytes()).unwrap();
+    assert_eq!(tokens(&events), "你好");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            SseEvent::Usage(Usage {
+                prompt_tokens: Some(9),
+                completion_tokens: Some(2),
+                total_tokens: Some(11),
+            })
+        )),
+        "usageMetadata 要转成统一用量: {events:?}"
+    );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, SseEvent::FinishReason(r) if r == "stop")));
+}
+
+#[test]
+fn gemini_wire_reads_bare_json_array() {
+    let mut parser = crate::wire::VendorParser::new(Wire::Gemini);
+    let mut out = String::new();
+    let mut finish = None;
+    let mut bytes = Vec::new();
+    for b in GEMINI_BARE_SAMPLE.as_bytes() {
+        bytes.extend_from_slice(&parser.push(&[*b]).unwrap());
+    }
+    bytes.extend(parser.finish().unwrap());
+    for ev in &bytes {
+        match ev {
+            SseEvent::Token(t) => out.push_str(t),
+            SseEvent::FinishReason(r) => finish = Some(r.clone()),
+            _ => {}
+        }
+    }
+    assert_eq!(out, "你好", "裸 JSON 对象流也要能切出正文");
+    assert_eq!(finish.as_deref(), Some("length"), "MAX_TOKENS 应归一成 length");
+}
+
+#[tokio::test]
+async fn stream_wire_sends_mapped_request_and_reads_events() {
+    // 走真实 HTTP：证明厂商请求也吃的是 stream.rs 里那唯一一段传输循环
+    let (base, captured) = capture_mock_server(ANTHROPIC_SAMPLE.as_bytes().to_vec()).await;
+    let req = crate::stream::WireRequest {
+        url: format!("{base}/v1/messages"),
+        headers: vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("anthropic-version".to_string(), "2023-06-01".to_string()),
+        ],
+        body: serde_json::json!({"model":"claude","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}),
+        wire: Wire::Anthropic,
+        dump_path: None,
+        first_token_timeout: Some(Duration::from_secs(10)),
+        no_proxy: true,
+    };
+    let mut got = String::new();
+    let outcome = stream_wire(req, |tok| {
+        got.push_str(tok);
+        true
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(got, "你好");
+    assert_eq!(outcome.content, "你好");
+    assert_eq!(outcome.usage.and_then(|u| u.total_tokens), Some(17));
+    assert!(outcome.done, "收到 message_stop 应视为正常结束");
+
+    let raw = captured.lock().unwrap().clone();
+    assert!(raw.starts_with("POST /v1/messages "), "请求路径: {raw}");
+    assert!(
+        raw.to_lowercase().contains("anthropic-version: 2023-06-01"),
+        "厂商头要原样带上: {raw}"
+    );
+    let body = request_json(&captured);
+    assert_eq!(body["model"], "claude");
+    assert_eq!(body["stream"], true);
 }

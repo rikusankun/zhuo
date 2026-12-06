@@ -5,7 +5,6 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1"
-async-trait = "0.1"
 axum = "0.7"
 base64 = "0.22"
 futures-util = "0.3"
@@ -13,7 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 reqwest = { version = "0.12", features = ["json"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "time"] }
 zhuo-card = { path = "../zhuo-card" }
 zhuo-llm = { path = "../zhuo-llm" }
 zhuo-memory = { path = "../zhuo-memory" }

@@ -6,7 +6,15 @@ members = [
     "crates/zhuo-memory",
     "crates/zhuo-server",
 ]
-# 纯 Web 架构：只保留 5 个核心 crate（桌面端与旧分叉已物理移除）
+# 纯 Web 架构：只保留 4 个核心 crate（桌面端与旧分叉已物理移除）
+
+# 发布构建：这项目的热路径全在 CPU 侧（jieba 分词、FTS5 检索、prompt 组装、
+# SSE 逐帧解析），debug 构建下这些能占到首字前耗时的绝大部分。
+# lto="thin" + codegen-units=1 换 10~20% 的运行速度，代价是干净编译慢一点，
+# 增量编译几乎不受影响（依赖不变时只重编本仓）。
+[profile.release]
+lto = "thin"
+codegen-units = 1
 
 # 来源：beautifulrust 的 lints.toml，按本仓实际情况取了子集。
 # 没搬过来的：pedantic 全组（4 个 crate 会炸出几百条噪声）、
