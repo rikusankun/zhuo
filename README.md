@@ -10,7 +10,7 @@
 
 角色卡、对话、世界设定和长期记忆保存在本机 SQLite。每条对话同时写成一份 Markdown 文件夹（正文、角色、地点、提要），可以直接用 Obsidian 打开、搜索、双链；索引删了也能从 Markdown 重建。
 
-不需要云端账号，不需要 Docker，也没有桌面壳。装好 Rust、Node、Ollama，`npm run start` 一条命令把三样一起跑起来。
+不需要云端账号，不需要 Docker，也没有桌面壳。装好 Rust 和 Ollama，`cargo run -p zhuo-server` 一条命令把服务开起来，浏览器打开 `http://127.0.0.1:1120` 就是完整界面——前端产物由后端直接托管，**运行时不需要 Node**。只有改前端源码时才需要 Node 工具链。
 
 ## 当前状态
 
@@ -19,7 +19,7 @@
 | 环节 | 状态 | 说明 |
 | --- | --- | --- |
 | 本地聊天 | ✅ | 角色卡、流式、上下文预算、重新生成；本地 30B 热态首字约 2 秒 |
-| 记忆提取 | ✅ | 每 4 条未处理消息自动跑一轮，模型只负责生成，边界由程序校验 |
+| 记忆提取 | ✅ | 默认每 20 条未处理消息自动跑一轮（`ZHUO_SUMMARY_ROUNDS` 可调），模型只负责生成，边界由程序校验 |
 | 五类目落盘 | ✅ | 角色 / 地点 / 道具 / 事件 / 设定，写进同一本书的对应目录 |
 | 实体档案回读 | ✅ | 下一轮点名就能命中，实测注入日志：`实体档案注入 <书>: 苏菲(角色)` |
 | Obsidian 直读 | ✅ | 改 Markdown 下一句生效，不用手动导入 |
@@ -28,7 +28,7 @@
 | 反向同步的删除语义 | ✅ | 正文只增不删；实体笔记删掉即失效，记进 `.zhuo-state.json` 的墓碑，下一轮提取不再复活，新建同名笔记即恢复 |
 | 向量召回 | — | 暂时不打算做：jieba + FTS5 的词面检索在当前语料规模够用 |
 
-最后验证：2026-12-04，`cargo test --workspace` 157 个用例通过，clippy 与 tsc 干净。
+最后验证：2026-12-07，`cargo test --workspace` 206 个用例通过（4 个 crate 分别 20 / 32 / 10 / 63 + 81）。clippy 本轮复跑干净；tsc 上一次验证干净。
 
 ## 目录
 
@@ -164,7 +164,7 @@ characters: ["苏菲"]
 
 ## 新手快速启动
 
-以下步骤以 Windows 为例；macOS 和 Linux 用户可安装相同工具，再在项目目录运行对应的 npm 命令。
+以下步骤以 Windows 为例；macOS 和 Linux 用户可安装相同工具，命令换成对应平台的写法。
 
 ### 1. 安装 Rust
 
@@ -175,14 +175,23 @@ rustc --version
 cargo --version
 ```
 
-### 2. 安装 Node.js
+### 2. 安装 Node.js（可选，只有改前端才需要）
 
-安装 [Node.js LTS](https://nodejs.org/)，建议使用 Node.js 20 或更新的 LTS 版本。npm 会随 Node.js 一起安装：
+运行本身不需要 Node：前端产物（`dist/`）由 Rust 后端直接托管。只有你要修改 `src/` 下的 React 源码时才需要装 [Node.js LTS](https://nodejs.org/)（20 或更新）来构建：
 
 ```powershell
 node --version
 npm --version
 ```
+
+从 Git 克隆仓库（`dist/` 不在版本库里）时，先构建一次前端：
+
+```powershell
+npm install
+npm run build
+```
+
+之后就可以完全不碰 Node，直接用后端启动。
 
 ### 3. 安装 Ollama 和模型
 
@@ -217,21 +226,30 @@ ollama pull huihui_ai/qwen2.5-abliterate:7b-instruct-q4_K_M
 
 模型下载和首次加载需要时间。Ollama 默认监听 `127.0.0.1:11434`。启动脚本发现该端口没有服务时，会尝试运行本机的 `ollama serve`；如果 Ollama 已经在运行，脚本会直接使用现有服务。
 
-### 4. 安装项目依赖并启动
+### 4. 启动
 
 在项目根目录执行：
+
+```powershell
+cargo run -p zhuo-server
+```
+
+首次运行会下载依赖并编译，耗时会比之后启动更长。看到 `前端 : dist（已内置托管，无需 Node）` 和 `监听 : http://127.0.0.1:1120` 后，浏览器打开：
+
+- 界面（前端 + API 同一端口）：<http://127.0.0.1:1120>
+
+退出时在终端按 `Ctrl+C`。
+
+想改前端源码时，用开发模式（这时才需要 Node）：
 
 ```powershell
 npm install
 npm run start
 ```
 
-`npm run start` 会同时启动 Ollama 检查/服务、Rust 后端和 Vite 前端。首次运行 Rust 后端时，Cargo 会下载依赖并编译，耗时会比之后启动更长。保持该终端窗口运行，然后打开：
+`npm run start` 会同时启动 Rust 后端和 Vite（`3020`），并检查本机 Ollama；`/api` 请求由 Vite 代理到 `1120`，改样式或组件会自动热更新。开发时就打开 <http://localhost:3020>。
 
-- 前端：<http://localhost:3020>
-- 后端：<http://127.0.0.1:1120>
-
-退出时在启动终端按 `Ctrl+C`。
+后端找不到 `dist/` 时不会报错，只提供 API 并在启动日志里提示；`ZHUO_DIST` 可以指定产物目录，例如把 exe 和 `dist/` 打包发到别处时用。
 
 ### 5. 选择模型并开始聊天
 
@@ -245,7 +263,7 @@ npm run start
 
 - Ollama 本地 Base URL 默认是 `http://127.0.0.1:11434`。模型列表通过后端代理 Ollama 的 `/api/tags` 获取。
 - 主聊天模型在设置面板中选择；未从模型列表选择前，可先运行 `ollama pull <模型名>`。
-- 主模型 `num_gpu` 默认是 `15`，是给 8GB 以上显卡的起点。实际可用层数取决于模型大小、上下文长度和系统显存，出现显存不足时应调低。
+- 主模型 `num_gpu` **没有内置默认值**：设置面板里留空时，层数交给 Ollama 自己决定；填入数字后才由本应用下发 `options.num_gpu`，且只对 Ollama 原生通道有效。实际可用层数取决于模型大小、上下文长度和系统显存，出现显存不足时应调低。
 - 后台记忆提取模型默认走 CPU（`summary_num_gpu` 留空或 0），也可以填层数让它上显卡。选 7B 级别的模型比 1.5B 抽得准；只走 CPU 时速度慢一些（约 8 t/s）。
 - 两个模型可以同时常驻：Ollama 默认允许加载 2 个，主模型上显卡、提取模型进内存由 CPU 计算，互不驱逐。**如果主模型和提取模型是同一个模型名、同一个层数，只会加载一份。**
 
@@ -267,7 +285,7 @@ npm run start
 - **14 层是断崖**：预填速度从 33 t/s 掉到 10 t/s，说明层数已超出可用显存，多余部分在 CPU 与显存之间反复搬运。看到首 token 变慢而不是变快，就该往回降。
 - **生成速度几乎不随层数变化**：MoE 模型每轮只激活约 3B 参数，瓶颈在内存带宽而非算力，多上两层不会让出字更快。
 - 提取模型 7B 在 CPU 上约 8 t/s，抽 6 行对话约 6 秒；一次喂太多条会明显变慢，建议每次触发时控制在 20 条以内。
-- 设置面板的选择保存在 `app_settings` 数据表中，并优先于环境变量里的模型默认值。
+- 连接配置只有一个来源：`config::connection_settings()`。优先级是 **网页设置面板 > 环境变量 > 内置默认**，即某个字段在面板里存过非空值就以面板为准，没存过才回退读环境变量（`ZHUO_API_BASE` / `ZHUO_API_KEY` / `ZHUO_MODEL` / `ZHUO_SUMMARY_MODEL` / `ZHUO_MAIN_NUM_GPU`）。启动日志里的「配置来源」会告诉你当前生效的是哪一层。
 - 也可在设置面板连接其他 OpenAI 兼容服务。远程服务的 Base URL、密钥和模型要求以服务商文档为准。
 
 ---
@@ -300,28 +318,29 @@ npm run start
 Copy-Item .env.example .env
 ```
 
-大多数新手无需修改 `.env`；推荐在网页设置面板配置模型。`.env.example` 仅包含可公开的示例值，不要把自己的 API Key、令牌或其他凭据写入示例文件或提交到版本库。
+连接和模型优先在网页设置面板里配，`.env` 只作为「面板没填过」时的兜底默认（优先级：**面板 > 环境变量 > 内置默认**）。某字段只要在面板里存过非空值，环境变量就被忽略；面板留空，环境变量才接手。`.env.example` 仅包含可公开的示例值，不要把自己的 API Key、令牌或其他凭据写入示例文件或提交到版本库。
 
-常用变量如下：
+常用变量如下，「生效」指本次运行真的会读到并影响行为：
 
-| 变量 | 默认值/用途 |
-| --- | --- |
-| `ZHUO_API_BASE` | 推理服务地址；本地 Ollama 示例为 `http://127.0.0.1:11434/v1` |
-| `ZHUO_API_KEY` | API 密钥；本地 Ollama 通常不校验，可使用示例值 `ollama` |
-| `ZHUO_MODEL` | 初始主模型回退值；一般在网页设置中选择模型即可 |
-| `ZHUO_SUMMARY_MODEL` | 初始记忆提取模型；留空时不启用，数据库中保存的设置优先 |
-| `ZHUO_MAIN_NUM_GPU` | 主模型 GPU 层数初始值，默认 `15`；网页设置可覆盖 |
-| `ZHUO_OLLAMA_NATIVE` | 是否使用 Ollama 原生接口，默认 `1`；设为 `0` 使用 OpenAI 兼容接口 |
-| `ZHUO_SUMMARY_ROUNDS` | 触发一次记忆提取所需的未处理消息数量，默认 `8` |
-| `ZHUO_DATA_DIR` | 数据根目录，默认项目根目录的 `data`；下面分 `global/` 与 `chats/` |
-| `ZHUO_DB` | 旧版单库路径，默认 `zhuo.db`；只作为迁移来源 |
-| `ZHUO_CARDS_DIR` | 角色卡目录，默认 `data/global/characters`；旧 `examples/` 里还有卡时自动沿用 |
-| `ZHUO_WORLD` | 初始世界设定 JSON 路径，默认 `examples/world.json` |
-| `ZHUO_PORT` | Rust 后端监听端口，默认 `1120` |
-| `ZHUO_NO_USAGE` | 任意非空值会关闭流式响应中的 usage 统计请求 |
-| `OLLAMA_CONTEXT_LENGTH` | Ollama 服务启动时使用的上下文长度；示例默认 `4096` |
-| `OLLAMA_FLASH_ATTENTION` | Ollama 服务启动时是否启用 Flash Attention |
-| `OLLAMA_KV_CACHE_TYPE` | Ollama 服务启动时的 KV 缓存类型 |
+| 变量 | 是否生效 | 说明 |
+| --- | --- | --- |
+| `ZHUO_API_BASE` | ✅ 兜底 | 推理服务地址；面板没填时用它（本地 Ollama 用 `http://127.0.0.1:11434`） |
+| `ZHUO_API_KEY` | ✅ 兜底 | API 密钥；面板没填时用它。面板里存过真 key 就以面板为准，不会被 env 覆盖 |
+| `ZHUO_MODEL` | ✅ 兜底 | 主模型；env 与面板都为空时视为「未配置模型」，前端显示引导态 |
+| `ZHUO_SUMMARY_MODEL` | ✅ 兜底 | 提取模型；面板与 env 都为空 = 关闭自动提取 |
+| `ZHUO_MAIN_NUM_GPU` | ✅ 兜底 | 主模型 GPU 层数；面板没设时用它，都没有则交给 Ollama 决定 |
+| `ZHUO_OLLAMA_NATIVE` | ✅ | 是否使用 Ollama 原生接口（`/api/chat`），默认 `1`；设为 `0` 改走 OpenAI 兼容接口，此时 `num_gpu` 不生效 |
+| `ZHUO_SUMMARY_ROUNDS` | ✅ | 触发一次记忆提取所需的未处理消息数量，默认 `20` |
+| `ZHUO_DATA_DIR` | ✅ | 数据根目录，默认项目根目录的 `data`；下面分 `global/` 与 `chats/` |
+| `ZHUO_DB` | ✅ | 旧版单库路径，默认 `zhuo.db`；只作为迁移来源 |
+| `ZHUO_CARDS_DIR` | ✅ | 角色卡目录，默认 `data/global/characters`；旧 `examples/` 里还有卡时自动沿用 |
+| `ZHUO_WORLD` | ✅ | 初始世界设定 JSON 路径，默认 `examples/world.json` |
+| `ZHUO_PORT` | ✅ | Rust 后端监听端口，默认 `1120`；前端托管也用这个端口 |
+| `ZHUO_DIST` | ✅ | 前端产物目录；不设时依次找 `./dist`、exe 同级的 `dist/`，都找不到就只提供 API |
+| `ZHUO_NO_USAGE` | ✅ | 只要设置了这个变量（任意值，含空）就关闭流式响应中的 usage 统计请求 |
+| `OLLAMA_CONTEXT_LENGTH` | ✅ | Ollama 服务启动时使用的上下文长度；示例默认 `4096` |
+| `OLLAMA_FLASH_ATTENTION` | ✅ | Ollama 服务启动时是否启用 Flash Attention |
+| `OLLAMA_KV_CACHE_TYPE` | ✅ | Ollama 服务启动时的 KV 缓存类型 |
 
 Ollama 专用变量只会在启动脚本负责启动 Ollama 时传入。若 Ollama 已由其他程序启动，需要重启 Ollama 服务后这些变量才会生效。
 
@@ -344,9 +363,17 @@ cargo fmt --all -- --check
 cargo test --workspace
 ```
 
-本地只运行前端时可使用 `npm run dev`；单独运行后端可使用 `npm run backend`。开发服务器默认在 `3020` 端口，后端默认在 `1120` 端口，前端会把 `/api` 请求代理给后端。Vite 会忽略 SQLite 数据库及 WAL/SHM 文件，避免数据库写入触发页面热更新。
+本地只运行前端时可使用 `npm run dev`；单独运行后端可使用 `cargo run -p zhuo-server`（会自动托管 `dist/`）或 `npm run backend`。开发服务器默认在 `3020` 端口，后端默认在 `1120` 端口，前端会把 `/api` 请求代理给后端。Vite 会忽略 SQLite 数据库及 WAL/SHM 文件，避免数据库写入触发页面热更新。
+
+前端产物由 `crates/zhuo-server/src/static_files.rs` 托管：带 hash 的 `/assets/*` 打长缓存，`index.html` 走 `no-cache`，没有扩展名的路径回退到 `index.html` 交给前端路由，`/api` 下的未知路径仍是 404。这段是手写的，没有引入 `tower-http`。
+
+全局库（`st.memory`）那把锁只允许从 `services/context/view.rs::with_memory()` 进：闭包里只放一次读写，出来就释放。它不能跨 `hub.*` 调用（`hub` 内部会再取同一把锁，`std::sync::Mutex` 不可重入），也不能跨 prompt 组装（会让两路对话在 CPU 上串行）。重入在 debug 构建下会直接 panic 并在消息里说明原因。
 
 前端 HTTP 请求集中在 `src/api/client.ts`，React 组件只消费 API 方法和结果。后端 HTTP handler 留在 `routes` 模块；领域工作流逐步抽入 `services`，service 不依赖 Axum 的请求/响应类型，并返回可独立测试的结果。只在实际抽取领域逻辑时新增 service，避免纯转发包装层。
+
+前后端契约由 `crates/zhuo-server/src/contract_tests.rs` 守着：`cargo test` 会比对「后端路由表 ↔ client.ts 里出现的路径」和「请求 DTO 字段 ↔ TS 类型字段」，两边对不上直接红。响应类型目前是即席 `json!`，所以还没到「全量生成 TS」那一步，只锁住了最容易漂移的两处。
+
+架构层面已确认的问题（`chat` handler 过长、全局锁作用域、配置双源、传输层分叉）与分批整改计划、验收标准写在 [`docs/architecture-remediation.md`](docs/architecture-remediation.md)，改之前先看那份。
 
 ## 项目结构
 
@@ -354,12 +381,16 @@ cargo test --workspace
 src/                         React 前端
 src/api/                     前端 HTTP API 客户端
 design/                      单文件说明页（记忆架构、体验流程、UI 概念）
-docs/                        开发笔记、Dataview 查询示例
+docs/                        开发笔记、Dataview 查询示例、架构整改方案
 scripts/                     本地开发启动脚本
 crates/zhuo-server/          Axum HTTP 服务和 API 路由
-crates/zhuo-server/src/routes/ 按领域组织的 HTTP handlers（connection/cards/chat/history/state/compatibility/vault）
-crates/zhuo-server/src/services/ 领域 service（含记忆提取）
+crates/zhuo-server/src/routes/ 按领域组织的 HTTP handlers（connection/cards/chat/chats/history/state/memory/vault/compatibility）
+crates/zhuo-server/src/services/ 领域 service（记忆提取、提要重建、世界书）
+crates/zhuo-server/src/services/context/ 一轮对话的读/拼/写三段（view/assembly/generate/persist）
+crates/zhuo-server/src/services/summarize/ 后台提取：runner 编排、prompts 提示词、card 事实卡片解析、recap 前情提要
+crates/zhuo-server/src/providers/ 厂商请求映射（Anthropic / Google）：只拼 URL/头/体，不碰 HTTP
 crates/zhuo-server/src/system_prompt.rs 系统提示词生成
+crates/zhuo-server/src/static_files.rs 前端产物托管（dist/ 直出、SPA 回退、Content-Type）
 crates/zhuo-server/src/lore_injector.rs 世界书注入、检索块与状态渲染
 crates/zhuo-server/src/history_formatter.rs RAG 消息组装与长度预算控制
 crates/zhuo-llm/              模型服务请求与流式响应
@@ -371,7 +402,11 @@ crates/zhuo-memory/src/types.rs MemoryHit / PromptHit / LoreEntry / ChatRecord
 crates/zhuo-memory/src/jieba.rs jieba 中文分词、去噪、FTS5 MATCH 语法
 crates/zhuo-memory/src/lore_engine.rs SillyTavern 兼容世界书触发逻辑
 crates/zhuo-memory/src/repositories/ 按表拆分的仓储层（message/chat/memory/lore/state/settings）
-crates/zhuo-memory/src/store.rs 纯连接池 + 事务协调器，委派给 repositories
+crates/zhuo-memory/src/store/ 连接与事务协调（mod/chats/lore/memories/messages/settings_state/transactions），委派给 repositories
+crates/zhuo-memory/src/hub.rs 全局库 + 每会话库的连接池，落盘与 vault 同步的编排入口
+crates/zhuo-memory/src/chat_store.rs 单会话库的读写（消息、会话元数据、衍生记忆）
+crates/zhuo-memory/src/layout.rs 目录布局：global/ 与 chats/<会话>/ 的落盘规则
+crates/zhuo-memory/src/migrate.rs 旧单库 zhuo.db 的切分迁移
 crates/zhuo-card/             角色卡解析与导入导出
 examples/                    示例角色卡和世界设定
 ```
@@ -446,7 +481,6 @@ interface HookReturn<TData, TActions> {
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| `Header` | `src/components/Header.tsx` | 顶部导航、活跃角色显示、菜单按钮 |
 | `ChatView` | `src/components/ChatView.tsx` | 消息列表、空状态、滚动到底部 |
 | `ChatComposer` | `src/components/ChatComposer.tsx` | 输入框、发送/中止、提示词字数提示 |
 | `Sidebar` | `src/components/Sidebar.tsx` | 左侧边栏容器，组合子组件 |
@@ -469,16 +503,24 @@ interface HookReturn<TData, TActions> {
 | `routes` | `crates/zhuo-server/src/routes.rs` | 路由声明、SSE 流类型、Ollama/OpenAI 模型列表获取 |
 | `routes/connection` | `crates/zhuo-server/src/routes/connection.rs` | 连接 GET/SET、Ollama tags、模型列表代理 |
 | `routes/cards` | `crates/zhuo-server/src/routes/cards.rs` | 角色卡 CRUD、世界书/预设/Regex 导入导出 |
-| `routes/chat` | `crates/zhuo-server/src/routes/chat.rs` | SSE 流式对话、会话创建/重命名/删除 |
+| `routes/chat` | `crates/zhuo-server/src/routes/chat.rs` | SSE 对话入口：只做参数校验与接线，实活在 `services/context` |
+| `routes/chats` | `crates/zhuo-server/src/routes/chats.rs` | 会话列表、创建、重命名、删除，以及显存预热 |
 | `routes/history` | `crates/zhuo-server/src/routes/history.rs` | 历史记录读取、重置、清空 |
 | `routes/state` | `crates/zhuo-server/src/routes/state.rs` | 角色状态 GET/PUT |
 | `routes/compatibility` | `crates/zhuo-server/src/routes/compatibility.rs` | 世界书与 Regex 兼容性查询 |
-| `services` | `crates/zhuo-server/src/services/` | 记忆提取、世界书业务逻辑 |
+| `routes/memory` | `crates/zhuo-server/src/routes/memory.rs` | 记忆的增删查、`/api/summarize` 手动整理 |
+| `routes/vault` | `crates/zhuo-server/src/routes/vault.rs` | Markdown 库查询、导出、回灌、实体笔记提升、孤儿书清理 |
+| `services` | `crates/zhuo-server/src/services/` | 记忆提取、世界书、记忆查询的业务编排 |
+| `services/context` | `crates/zhuo-server/src/services/context/` | 一轮对话的三段：`view` 读上下文、`assembly` 拼 prompt（纯函数）、`generate` 流式生成、`persist` 落库与后台搬运 |
+| `services/lore` | `crates/zhuo-server/src/services/lore.rs` | 世界书条目合并、vault 设定转条目、输出正则清洗 |
+| `services/summarize` | `crates/zhuo-server/src/services/summarize/` | 提取流水线：`runner` 编排、`prompts` 提示词、`card` 事实卡片、`recap` 前情提要 |
+| `providers` | `crates/zhuo-server/src/providers/` | 厂商请求映射（Anthropic / Google）：只拼 URL、头、请求体，传输与流解析统一在 `zhuo-llm` |
+| `hub` | `crates/zhuo-memory/src/hub.rs` | 全局库 + 每会话库的连接池、落盘与 vault 同步的编排入口 |
 | `prompt` | `crates/zhuo-server/src/prompt.rs` | 提示词组装、检索、状态、历史（模块重出口） |
 | `system_prompt` | `crates/zhuo-server/src/system_prompt.rs` | 系统提示词生成、写作规则 |
 | `lore_injector` | `crates/zhuo-server/src/lore_injector.rs` | 世界书注入、检索块、角色状态渲染 |
 | `history_formatter` | `crates/zhuo-server/src/history_formatter.rs` | RAG 消息组装、长度预算控制 |
-| `state` | `crates/zhuo-server/src/state.rs` | `ServerState`、GPU 层默认值、原生通道默认值 |
+| `state` | `crates/zhuo-server/src/state.rs` | `ServerState`、按卡防并发的提取通道、聊天优先调度（在跑计数 + 安静时间）、角色卡解析 |
 | `zhuo-memory` | `crates/zhuo-memory/` | SQLite + FTS5 + jieba，纯本地零显存记忆系统 |
 
 ---
