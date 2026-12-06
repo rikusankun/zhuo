@@ -29,7 +29,7 @@ impl StoreHub {
         layout.ensure_dirs()?;
         let outcome = migrate::migrate_if_needed(&layout, legacy_db)?;
         if let Some(report) = outcome.report() {
-            eprintln!("[migrate] {report}");
+            tracing::warn!("[migrate] {report}");
         }
         let global = MemoryStore::open(layout.global_db())
             .with_context(|| format!("open global db: {}", layout.global_db().display()))?;
@@ -142,7 +142,7 @@ impl StoreHub {
         }
         if let Some(title) = title {
             if let Err(e) = self.vault().trash_book(&title) {
-                eprintln!("[vault] 会话已删，但 Markdown 书没移进回收站：{e:#}");
+                tracing::warn!("[vault] 会话已删，但 Markdown 书没移进回收站：{e:#}");
             }
         }
         Ok(n)
@@ -193,7 +193,7 @@ impl StoreHub {
 
         // 原文层同步：失败只记日志，绝不阻断对话落库
         if let Err(e) = self.sync_vault_turn(chat_id, card, regenerate) {
-            eprintln!("[vault] {chat_id}: 同步 Markdown 失败(已跳过): {e:#}");
+            tracing::warn!("[vault] {chat_id}: 同步 Markdown 失败(已跳过): {e:#}");
         }
         Ok(())
     }
@@ -249,7 +249,7 @@ impl StoreHub {
         let path = vault.write_chat(&label, chat_id, &title, &rows)?;
         // 提要跟着书一起走，全量导出不会把它漏掉
         if let Err(e) = self.sync_vault_recap(chat_id) {
-            eprintln!("[vault] 提要落盘失败(已跳过): {e:#}");
+            tracing::warn!("[vault] 提要落盘失败(已跳过): {e:#}");
         }
         Ok((path, rows.len()))
     }
@@ -455,7 +455,7 @@ impl StoreHub {
         self.global().touch_chat(chat_id)?;
         // 开场白同样落进 Markdown 库
         if let Err(e) = self.sync_vault_turn(chat_id, card, false) {
-            eprintln!("[vault] {chat_id}: 同步开场白失败(已跳过): {e:#}");
+            tracing::warn!("[vault] {chat_id}: 同步开场白失败(已跳过): {e:#}");
         }
         Ok(())
     }

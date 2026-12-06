@@ -40,7 +40,7 @@ pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Resul
     st.hub.with_chat(chat_id, |c| c.set_summary(&recap))?;
     // 提要同时写进 Markdown 的 摘要/，Obsidian 里也能直接看到「前面发生了什么」
     if let Err(e) = st.hub.sync_vault_recap(chat_id) {
-        eprintln!("[vault] 提要落盘失败(已跳过): {e:#}");
+        tracing::warn!("[vault] 提要落盘失败(已跳过): {e:#}");
     }
     // 记下这次压缩到第几条，自动刷新时据此判断要不要再跑
     let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
@@ -90,7 +90,7 @@ pub async fn run_extraction(
         const MAX_TRANSCRIPT_CHARS: usize = 4600;
         if transcript.chars().count() > MAX_TRANSCRIPT_CHARS {
             transcript = transcript.chars().take(MAX_TRANSCRIPT_CHARS).collect();
-            eprintln!("[summarize] {card}: 单轮对话超过 {MAX_TRANSCRIPT_CHARS} 字，已截尾");
+            tracing::warn!("[summarize] {card}: 单轮对话超过 {MAX_TRANSCRIPT_CHARS} 字，已截尾");
         }
         // 书名就是 vault 里的目录名，用来读这本书已有的实体清单
         let book = hub
@@ -160,7 +160,7 @@ pub async fn run_extraction(
         }
         None => {
             let head: String = raw.chars().take(80).collect();
-            eprintln!("[summarize] {card}: 卡片不可解析，回退纯文本: {head:?}");
+            tracing::warn!("[summarize] {card}: 卡片不可解析，回退纯文本: {head:?}");
             let legacy = format!(
                 "对话记录：\n{}\n\n请把以上对话提炼成 1~2 句第三人称事实陈述，直接输出：",
                 quote_lines(&transcript)
@@ -171,14 +171,14 @@ pub async fn run_extraction(
                 Some(s) => (s, true, Vec::new()),
                 None => {
                     let head: String = raw2.chars().take(80).collect();
-                    eprintln!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
+                    tracing::warn!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
                     return Ok(None);
                 }
             }
         }
     };
     if fallback {
-        eprintln!("[summarize] {card}: 本次走纯文本回退");
+        tracing::warn!("[summarize] {card}: 本次走纯文本回退");
     }
 
     // 5) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
@@ -195,7 +195,9 @@ pub async fn run_extraction(
         inserted
     };
     if !inserted {
-        eprintln!("[summarize] {card}: extraction batch already committed at message {upto_id}");
+        tracing::warn!(
+            "[summarize] {card}: extraction batch already committed at message {upto_id}"
+        );
     }
 
     // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
@@ -217,13 +219,13 @@ fn report_card_quality(card_id: &str, card: &Card) {
     let pending = card.facts.iter().filter(|f| f.c == "中").count();
     let count = |reason: &str| card.rejected.iter().filter(|x| x.reason == reason).count();
     if card.rejected.is_empty() {
-        eprintln!(
+        tracing::info!(
             "[summarize] {card_id}: 卡片 {} 条（待确认 {pending}），无丢弃",
             card.facts.len()
         );
         return;
     }
-    eprintln!(
+    tracing::warn!(
         "[summarize] {card_id}: 卡片 {} 条（待确认 {pending}），拦下 {} 条（类型 {} / 关系词 {} / 空字段 {} / 编造 {} / 身体动作 {}）",
         card.facts.len(),
         card.rejected.len(),
@@ -235,7 +237,7 @@ fn report_card_quality(card_id: &str, card: &Card) {
     );
     // 只打前三条，够看清模型当前在哪儿犯错；要全量就走反例回流
     for r in card.rejected.iter().take(3) {
-        eprintln!("[summarize] {card_id}: 丢弃({}) {}", r.reason, r.line);
+        tracing::warn!("[summarize] {card_id}: 丢弃({}) {}", r.reason, r.line);
     }
 }
 
@@ -286,7 +288,7 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
             vault.append_entity_pending(&book, category, note, line)
         };
         if let Err(e) = written {
-            eprintln!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
+            tracing::warn!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
             continue;
         }
         // 客体已经是书里真实存在的节点，就把这层关系写成带关系词的双链。
@@ -298,7 +300,7 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
         if !target.is_empty() && target != subject && known.contains(target) {
             let rel = format!("{} [[{}]]", fact.r.trim().trim_end_matches('。'), target);
             if let Err(e) = vault.append_entity_fact(&book, category, note, &rel) {
-                eprintln!("[vault] 关系行落盘失败(已跳过): {e:#}");
+                tracing::warn!("[vault] 关系行落盘失败(已跳过): {e:#}");
             }
         }
     }

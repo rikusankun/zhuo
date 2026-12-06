@@ -355,7 +355,7 @@ impl Vault {
         let key = format!("{category_dir}/{stem}");
         let mut state = self.read_state(book);
         if state.deleted.iter().any(|k| k == &key) {
-            eprintln!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
+            tracing::debug!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
             return Ok(false);
         }
         let path = dir.join(format!("{stem}.md"));
@@ -428,7 +428,7 @@ impl Vault {
         let key = format!("{category_dir}/{stem}");
         let mut state = self.read_state(book);
         if state.deleted.iter().any(|k| k == &key) {
-            eprintln!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
+            tracing::debug!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
             return Ok(false);
         }
         let path = dir.join(format!("{stem}.md"));

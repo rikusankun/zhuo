@@ -55,7 +55,7 @@ pub fn migrate_if_needed(layout: &Layout, legacy_db: &Path) -> Result<MigrateOut
         // 全局库已存在却无标记：可能是上一次迁移中断，或用户手动改过。
         // 不覆盖任何现有库，只写标记并提示。
         write_marker(layout, legacy_db)?;
-        eprintln!(
+        tracing::info!(
             "[migrate] 已存在 {}，跳过旧库迁移（如需重迁请先备份并删除该文件）",
             layout.global_db().display()
         );

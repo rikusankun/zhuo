@@ -66,8 +66,13 @@ fn paths_in_client() -> BTreeSet<String> {
                 i += 1;
                 continue;
             }
-            if ch == '\'' || ch == '"' || ch == '`' || ch.is_whitespace() || ch == ')' || ch == ',' {
-                end = rest.char_indices().nth(i).map(|(b, _)| b).unwrap_or(rest.len());
+            if ch == '\'' || ch == '"' || ch == '`' || ch.is_whitespace() || ch == ')' || ch == ','
+            {
+                end = rest
+                    .char_indices()
+                    .nth(i)
+                    .map(|(b, _)| b)
+                    .unwrap_or(rest.len());
                 break;
             }
             i += 1;
@@ -106,7 +111,11 @@ fn shape(path: &str) -> String {
 
 /// 后端有、前端暂时不调（运维/调试用），每条都要写明理由。
 const SERVER_ONLY: &[(&str, &str)] = &[
-    ("/api/ollama/tags", "Ollama 模型清单，前端改走 /api/connection/models"),
+    ("/api/health", "探活，给部署脚本和启动自检用，界面不调"),
+    (
+        "/api/ollama/tags",
+        "Ollama 模型清单，前端改走 /api/connection/models",
+    ),
     ("/api/reset", "清库调试入口，界面不暴露"),
     ("/api/vault/reclassify", "笔记重分类维护入口"),
     ("/api/vault/retag", "笔记重打标维护入口"),
@@ -233,7 +242,11 @@ const RUST_ONLY_FIELDS: &[(&str, &str)] = &[(
 #[test]
 fn request_dto_fields_match_frontend_types() {
     let pairs = [
-        ("crates/zhuo-server/src/routes.rs", "ChatRequest", "ChatInput"),
+        (
+            "crates/zhuo-server/src/routes.rs",
+            "ChatRequest",
+            "ChatInput",
+        ),
         ("crates/zhuo-server/src/routes.rs", "ChatImage", "ChatImage"),
         (
             "crates/zhuo-server/src/config.rs",

@@ -17,8 +17,14 @@ pub fn commit_turn(
     expected_last_id: i64,
     regenerate: bool,
 ) -> anyhow::Result<()> {
-    st.hub
-        .commit_chat_turn(chat_id, card_key, input, processed, expected_last_id, regenerate)
+    st.hub.commit_chat_turn(
+        chat_id,
+        card_key,
+        input,
+        processed,
+        expected_last_id,
+        regenerate,
+    )
 }
 
 /// 落库成功后踢一轮后台搬运。
@@ -35,21 +41,21 @@ pub fn spawn_after_turn(st: ServerState, card_key: String, chat_id: String) {
         let result = memory_service::summarize_card(&st, &card, &chat, false).await;
         match result {
             Ok(memory_service::SummaryOutcome::Completed(summary)) => {
-                eprintln!("[summarize] {card}: 自动提取 -> {summary}");
+                tracing::info!("[summarize] {card}: 自动提取 -> {summary}");
                 if needs_recap(&st, &chat) {
                     match summarize::rebuild_recap(&st, &card, &chat).await {
-                        Ok(recap) => eprintln!(
+                        Ok(recap) => tracing::info!(
                             "[recap] {card}: 更新 -> {}",
                             recap.chars().take(40).collect::<String>()
                         ),
-                        Err(e) => eprintln!("[recap] {card}: 更新失败(已跳过): {e:#}"),
+                        Err(e) => tracing::warn!("[recap] {card}: 更新失败(已跳过): {e:#}"),
                     }
                 }
             }
             Ok(memory_service::SummaryOutcome::Disabled)
             | Ok(memory_service::SummaryOutcome::Busy)
             | Ok(memory_service::SummaryOutcome::Skipped) => {}
-            Err(e) => eprintln!("[summarize] {card}: 提取失败(已跳过): {e:#}"),
+            Err(e) => tracing::warn!("[summarize] {card}: 提取失败(已跳过): {e:#}"),
         }
     });
 }

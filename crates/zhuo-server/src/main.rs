@@ -19,6 +19,7 @@
 
 mod config;
 mod history_formatter;
+mod logging;
 mod lore_injector;
 mod prompt;
 mod providers;
@@ -72,11 +73,7 @@ impl CorsAllow {
 /// - 带 Origin 且不是白名单：直接 403，连预检也不放行（拒绝其他任何源）；
 /// - 带白名单 Origin：只回该具体源 + Vary: Origin，不再用通配符；
 /// - 不带 Origin：同源 GET / 健康检查 / 本地脚本，按同源请求放行且不追加 CORS 头。
-async fn cors(
-    State(allow): State<CorsAllow>,
-    req: Request<Body>,
-    next: Next,
-) -> Response {
+async fn cors(State(allow): State<CorsAllow>, req: Request<Body>, next: Next) -> Response {
     let origin = req
         .headers()
         .get(header::ORIGIN)
@@ -119,61 +116,61 @@ async fn main() -> anyhow::Result<()> {
     let connection = crate::config::connection_settings(&st);
     let dist = static_files::locate();
 
-    println!("酌 / zhuo-server");
+    logging::init();
+    routes::mark_started();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "酌 / zhuo-server 启动");
     let configured = !connection.base_url.trim().is_empty() && !connection.model.trim().is_empty();
     if configured {
-        println!("  推理端点   : {}", connection.base_url);
-        println!("  模型       : {}", connection.model);
+        tracing::info!(endpoint = %connection.base_url, model = %connection.model, "推理服务");
     } else {
-        println!("  推理端点   : 尚未配置推理服务，请在设置面板中连接");
-        println!("  模型       : 尚未配置推理服务，请在设置面板中连接");
+        tracing::warn!("推理服务尚未配置，请在设置面板中连接");
     }
-    println!("  角色卡目录 : {:?}", st.cards_dir);
-    println!(
-        "  配置来源   : {}（面板 > 环境变量 > 内置默认）",
-        crate::config::config_source(&st)
+    tracing::info!(dir = %st.cards_dir.display(), "角色卡目录");
+    tracing::info!(
+        source = %crate::config::config_source(&st),
+        "配置来源（面板 > 环境变量 > 内置默认）"
     );
-    println!(
-        "  数据目录   : {}（global 全局库 + chats/<会话>/chat.db）",
-        st.layout.root().display()
+    tracing::info!(
+        dir = %st.layout.root().display(),
+        "数据目录（global 全局库 + chats/<会话>/chat.db）"
     );
-    println!(
-        "  全局库     : {}（设置 / 会话索引 / 长期记忆 / 世界书）",
-        st.layout.global_db().display()
+    tracing::info!(
+        db = %st.layout.global_db().display(),
+        "全局库（设置 / 会话索引 / 长期记忆 / 世界书）"
     );
     if !connection.summary_model.trim().is_empty() {
-        println!(
-            "  提取模型   : {}（每 {} 条未处理消息自动总结一轮）",
-            connection.summary_model, st.summary_rounds
+        tracing::info!(
+            model = %connection.summary_model,
+            rounds = st.summary_rounds,
+            "提取模型（按未处理消息轮数自动总结）"
         );
     } else {
-        println!("  提取模型   : 未启用（可在设置面板选择记忆提取模型）");
+        tracing::warn!("提取模型未启用（可在设置面板选择记忆提取模型）");
     }
-    println!(
-        "  GPU 分流     : 主模型 num_gpu={} / 提取模型 num_gpu={}",
-        connection
+    tracing::info!(
+        main = connection
             .num_gpu
             .map_or_else(|| "自动".to_string(), |n| n.to_string()),
-        connection
+        summary = connection
             .summary_num_gpu
-            .map_or_else(|| "未设置（按 0 处理）".to_string(), |n| n.to_string())
+            .map_or_else(|| "未设置（按 0 处理）".to_string(), |n| n.to_string()),
+        "GPU 分流 num_gpu"
     );
     if configured {
-        println!(
-            "  推理通道     : {}",
-            if st.ollama_native {
+        tracing::info!(
+            channel = if st.ollama_native {
                 "Ollama 原生 /api/chat（options.num_gpu 生效）"
             } else {
                 "OpenAI 兼容 /v1/chat/completions"
-            }
+            },
+            "推理通道"
         );
-    } else {
-        println!("  推理通道     : 未配置，请先在设置面板中填写服务地址与模型");
     }
 
     // 没找到 dist 时 fallback 仍会回 "/" 的健康检查 JSON，行为与旧版一致。
     let spa_root = dist.clone();
     let app = Router::new()
+        .route("/api/health", get(routes::health))
         .route("/api/cards", get(routes::cards).post(routes::create_card))
         .route("/api/cards/import", post(routes::import_card))
         .route("/api/cards/:id", axum::routing::delete(routes::delete_card))
@@ -247,17 +244,16 @@ async fn main() -> anyhow::Result<()> {
             CorsAllow::for_port(port),
             cors,
         ))
+        // 放最外层：能拿到 CORS 之后的最终状态码，也能给 403 的跨域拒绝打上 id
+        .layer(middleware::from_fn(logging::trace_request))
         .with_state(st.clone());
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     match &dist {
-        Some(dir) => println!(
-            "  前端       : {}（已内置托管，无需 Node）",
-            dir.display()
-        ),
-        None => println!("  前端       : 未找到 dist/，仅提供 API（开发请用 npm run dev）"),
+        Some(dir) => tracing::info!(dir = %dir.display(), "前端已内置托管（无需 Node）"),
+        None => tracing::warn!("未找到 dist/，仅提供 API（开发请用 npm run dev）"),
     }
-    println!("  监听       : http://127.0.0.1:{port}");
+    tracing::info!(url = %format!("http://127.0.0.1:{port}"), "监听");
 
     // 启动时顺手清一次：上次删除会话时被 Obsidian 占住、没移走的书
     {
@@ -266,16 +262,18 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let n = routes::vault::prune_orphan_books(&bg);
             if n > 0 {
-                println!("[vault] 启动清理：{n} 本已删会话的旧目录移进 _回收站");
+                tracing::info!(books = n, "启动清理：已删会话的旧目录移进 _回收站");
             }
             // 再把 Markdown 里改过、加过的地方补回索引（只增不删）
             match bg.hub.import_from_vault() {
-                Ok(report) if report.changed() => println!(
-                    "[vault] 启动回灌：新增 {} 条，更新 {} 条（{} 个文件）",
-                    report.inserted, report.updated, report.files
+                Ok(report) if report.changed() => tracing::info!(
+                    inserted = report.inserted,
+                    updated = report.updated,
+                    files = report.files,
+                    "启动回灌完成"
                 ),
                 Ok(_) => {}
-                Err(e) => eprintln!("[vault] 启动回灌失败(已跳过): {e:#}"),
+                Err(e) => tracing::warn!(error = %format!("{e:#}"), "启动回灌失败(已跳过)"),
             }
         });
     }
@@ -291,15 +289,33 @@ mod tests {
     #[test]
     fn allows_local_vite_and_self_origin_only() {
         let allow = CorsAllow::for_port(1120);
-        assert!(allow.header("http://localhost:3020").is_some(), "Vite 开发源应放行");
-        assert!(allow.header("http://127.0.0.1:3020").is_some(), "Vite 开发源应放行");
+        assert!(
+            allow.header("http://localhost:3020").is_some(),
+            "Vite 开发源应放行"
+        );
+        assert!(
+            allow.header("http://127.0.0.1:3020").is_some(),
+            "Vite 开发源应放行"
+        );
         assert!(
             allow.header("http://127.0.0.1:1120").is_some(),
             "后端自己托管前端时，同源 POST 会带 Origin，必须放行"
         );
-        assert!(allow.header("http://localhost:1120").is_some(), "同上，localhost 写法");
-        assert!(allow.header("http://192.168.1.2:3020").is_none(), "局域网来源应拒绝");
-        assert!(allow.header("https://localhost:3020").is_none(), "非 http 应拒绝");
-        assert!(allow.header("http://127.0.0.1:9999").is_none(), "其他端口应拒绝");
+        assert!(
+            allow.header("http://localhost:1120").is_some(),
+            "同上，localhost 写法"
+        );
+        assert!(
+            allow.header("http://192.168.1.2:3020").is_none(),
+            "局域网来源应拒绝"
+        );
+        assert!(
+            allow.header("https://localhost:3020").is_none(),
+            "非 http 应拒绝"
+        );
+        assert!(
+            allow.header("http://127.0.0.1:9999").is_none(),
+            "其他端口应拒绝"
+        );
     }
 }

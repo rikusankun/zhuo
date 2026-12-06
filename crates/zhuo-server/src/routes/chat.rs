@@ -32,22 +32,19 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         Ok(assembled) => assembled,
         Err(message) => return sse_error(message),
     };
-    eprintln!(
-        "[timing] settings={}ms view={}ms assembly={}ms total={}ms",
-        t_conn.as_millis(),
-        t_view.as_millis(),
-        (t0.elapsed() - t_view).as_millis(),
-        t0.elapsed().as_millis()
-    );
-    eprintln!(
-        "[prompt] card={} chars={} estimated_tokens={} retrieved={} recap={} history={} examples={}",
-        view.char_name(),
-        assembled.chars,
-        assembled.estimated_tokens,
-        view.hits.len(),
-        view.recap_chars(),
-        assembled.history_count,
-        assembled.examples
+    tracing::info!(
+        settings_ms = t_conn.as_millis() as u64,
+        view_ms = t_view.as_millis() as u64,
+        assembly_ms = (t0.elapsed() - t_view).as_millis() as u64,
+        total_ms = t0.elapsed().as_millis() as u64,
+        card = view.char_name(),
+        chars = assembled.chars,
+        estimated_tokens = assembled.estimated_tokens,
+        retrieved = view.hits.len(),
+        recap_chars = view.recap_chars(),
+        history = assembled.history_count,
+        examples = assembled.examples,
+        "首字前的本机开销"
     );
 
     let (tx, rx) = unbounded_channel::<String>();

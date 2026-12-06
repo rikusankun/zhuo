@@ -27,6 +27,7 @@ pub use vault::{
 };
 
 use axum::response::sse::{Event, Sse};
+use axum::Json;
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -351,4 +352,23 @@ pub fn generation_error_message(error: &anyhow::Error) -> String {
     } else {
         format!("{error:#}")
     }
+}
+
+/// 进程启动时刻。health 用它算 uptime；main 启动时调用 `mark_started` 定零点，
+/// 没调用时退化为首次请求时刻（只影响 uptime 数值，不影响探活）。
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub fn mark_started() {
+    STARTED.get_or_init(std::time::Instant::now);
+}
+
+/// 探活：部署脚本 / 前端启动自检都打这个，不碰数据库、不碰模型，纯本地返回。
+pub async fn health() -> Json<Value> {
+    let started = STARTED.get_or_init(std::time::Instant::now);
+    Json(json!({
+        "ok": true,
+        "name": "zhuo-server",
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_ms": started.elapsed().as_millis() as u64,
+    }))
 }

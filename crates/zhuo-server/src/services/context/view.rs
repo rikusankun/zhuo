@@ -44,10 +44,7 @@ pub struct ChatView {
 impl ChatView {
     /// 前情提要字数，只用于日志
     pub fn recap_chars(&self) -> usize {
-        self.recap
-            .as_ref()
-            .map(|s| s.chars().count())
-            .unwrap_or(0)
+        self.recap.as_ref().map(|s| s.chars().count()).unwrap_or(0)
     }
 
     /// 角色名（决定 stop 串与 {{char}} 替换）
@@ -120,7 +117,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         match st.hub.vault().read_book(&book_title) {
             Ok(entries) => entries,
             Err(e) => {
-                eprintln!("[vault] 设定回读失败(已跳过): {e:#}");
+                tracing::warn!("[vault] 设定回读失败(已跳过): {e:#}");
                 Vec::new()
             }
         }
@@ -140,7 +137,9 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         lore::entity_block(&st.hub.vault(), &book_title, &req.message, 2, 800)
     };
 
-    let overrides = with_memory(st, |mem| mem.get_setting(&format!("card_overrides:{}", card.id)));
+    let overrides = with_memory(st, |mem| {
+        mem.get_setting(&format!("card_overrides:{}", card.id))
+    });
 
     // 角色补充设定：覆盖卡里为空/想改的字段，不动原始角色卡文件
     if let Ok(Some(raw)) = overrides {

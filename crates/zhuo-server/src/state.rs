@@ -82,7 +82,7 @@ fn resolve_cards_dir(layout: &Layout) -> PathBuf {
     }
     let legacy = PathBuf::from("examples");
     if dir_has_cards(&legacy) {
-        eprintln!(
+        tracing::info!(
             "[cards] {} 暂未放卡，继续读取 examples/（把角色卡移入该目录即可切到新布局）",
             preferred.display()
         );
@@ -317,7 +317,9 @@ impl ServerState {
             include_usage: true,
             layout: Arc::new(Layout::new("data")),
             hub: Arc::new(StoreHub::in_memory().expect("in-memory hub")),
-            memory: Arc::new(Mutex::new(MemoryStore::open_in_memory().expect("in-memory store"))),
+            memory: Arc::new(Mutex::new(
+                MemoryStore::open_in_memory().expect("in-memory store"),
+            )),
             summary_rounds: 20,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

@@ -338,6 +338,7 @@ Copy-Item .env.example .env
 | `ZHUO_PORT` | ✅ | Rust 后端监听端口，默认 `1120`；前端托管也用这个端口 |
 | `ZHUO_DIST` | ✅ | 前端产物目录；不设时依次找 `./dist`、exe 同级的 `dist/`，都找不到就只提供 API |
 | `ZHUO_NO_USAGE` | ✅ | 只要设置了这个变量（任意值，含空）就关闭流式响应中的 usage 统计请求 |
+| `ZHUO_LOG` | ✅ | 日志级别，语法同 `RUST_LOG`（如 `debug`、`zhuo_server=debug,zhuo_memory=warn`），默认 `info` |
 | `OLLAMA_CONTEXT_LENGTH` | ✅ | Ollama 服务启动时使用的上下文长度；示例默认 `4096` |
 | `OLLAMA_FLASH_ATTENTION` | ✅ | Ollama 服务启动时是否启用 Flash Attention |
 | `OLLAMA_KV_CACHE_TYPE` | ✅ | Ollama 服务启动时的 KV 缓存类型 |

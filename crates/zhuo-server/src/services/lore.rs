@@ -248,7 +248,7 @@ pub fn entity_block(
     if used == 0 {
         return None;
     }
-    eprintln!("[retrieval] 实体档案注入 {book}: {}", picked.join("、"));
+    tracing::debug!("[retrieval] 实体档案注入 {book}: {}", picked.join("、"));
     Some(out)
 }
 

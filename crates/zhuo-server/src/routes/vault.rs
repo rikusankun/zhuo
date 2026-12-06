@@ -205,7 +205,7 @@ pub fn prune_orphan_books(st: &ServerState) -> usize {
             match vault.trash_book(&name) {
                 Ok(true) => n += 1,
                 Ok(false) => {}
-                Err(e) => eprintln!("[vault] 旧书 {name} 没能移进 _回收站：{e:#}"),
+                Err(e) => tracing::warn!("[vault] 旧书 {name} 没能移进 _回收站：{e:#}"),
             }
         }
     }
@@ -405,7 +405,7 @@ pub async fn export_vault(
         let snapshot = match st.hub.vault().snapshot(10) {
             Ok(path) => path.map(|p| p.to_string_lossy().to_string()),
             Err(e) => {
-                eprintln!("[vault] 导出前快照失败(继续导出): {e:#}");
+                tracing::warn!("[vault] 导出前快照失败(继续导出): {e:#}");
                 None
             }
         };
