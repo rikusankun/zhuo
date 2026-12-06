@@ -22,3 +22,7 @@ data/
 
 # 临时恢复目录
 .recovered/
+
+# 本地自动备份与自动化工作目录（不进版本库）
+.backups/
+.shutong/
