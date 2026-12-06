@@ -82,20 +82,7 @@ impl Layout {
         Ok(())
     }
 
-    /// 已存在于磁盘的会话库 id（目录名 ↔ 原 id 的映射由 chat_id 写回 chat_meta）。
-    pub fn list_chat_ids(&self) -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(self.chats_dir()) else {
-            return Vec::new();
-        };
-        let mut ids: Vec<String> = entries
-            .flatten()
-            .filter(|e| e.path().join(CHAT_DB).is_file())
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .collect();
-        ids.sort();
-        ids
     }
-}
 
 /// 会话 id → 目录名：只留 [A-Za-z0-9_-]，被改写的追加短哈希防冲突。
 pub fn chat_dir_name(chat_id: &str) -> String {

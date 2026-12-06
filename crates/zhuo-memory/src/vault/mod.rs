@@ -25,7 +25,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::chat_store::MessageRow;
-use crate::layout::Layout;
 
 /// 数据根目录下的默认库名。
 pub const VAULT_DIR: &str = "vault";
@@ -117,11 +116,6 @@ pub struct EntityNote {
 impl Vault {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
-    }
-
-    /// 默认位置：<数据根>/vault
-    pub fn under(layout: &Layout) -> Self {
-        Self::new(layout.root().join(VAULT_DIR))
     }
 
     pub fn root(&self) -> &Path {

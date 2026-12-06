@@ -148,14 +148,6 @@ impl ChatStore {
         Ok(())
     }
 
-    pub fn touch(&self) -> Result<()> {
-        self.conn.execute(
-            "UPDATE chat_meta SET updated_at = datetime('now','localtime') WHERE id = 1",
-            [],
-        )?;
-        Ok(())
-    }
-
     // ---------- messages ----------
 
     pub fn add_message(&self, card: &str, role: &str, content: &str) -> Result<i64> {
@@ -224,11 +216,6 @@ impl ChatStore {
             "UPDATE messages SET content = ?2 WHERE id = ?1 AND is_deleted = 0",
             params![id, content],
         )?)
-    }
-
-    /// 当前最大消息 id（用于校验前端看到的最后一条）。
-    pub fn max_id(&self) -> Result<i64> {
-        self.last_message_id()
     }
 
     /// 一轮对话落库。regenerate 时替换最后一轮回复。

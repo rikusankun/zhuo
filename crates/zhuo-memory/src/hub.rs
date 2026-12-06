@@ -503,11 +503,6 @@ impl ImportReport {
     pub fn changed(&self) -> bool {
         self.inserted > 0 || self.updated > 0
     }
-
-    /// 笔记账本有没有变化（删掉 / 恢复）。
-    pub fn notes_changed(&self) -> bool {
-        !self.deleted.is_empty() || !self.restored.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,18 +510,6 @@ pub struct UnprocessedRow {
     pub chat_id: String,
     pub message_id: i64,
     pub msg: Msg,
-}
-
-/// 会话库内的消息（供上层做快照对比）。
-pub fn chat_snapshot(rows: &[UnprocessedRow]) -> Vec<(String, Vec<(i64, Msg)>)> {
-    let mut grouped: HashMap<String, Vec<(i64, Msg)>> = HashMap::new();
-    for row in rows {
-        grouped
-            .entry(row.chat_id.clone())
-            .or_default()
-            .push((row.message_id, row.msg.clone()));
-    }
-    grouped.into_iter().collect()
 }
 
 #[cfg(test)]
