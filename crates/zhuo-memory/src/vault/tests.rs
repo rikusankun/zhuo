@@ -327,6 +327,48 @@ fn entity_facts_append_once_per_file() {
     let _ = fs::remove_dir_all(&p);
 }
 
+/// 模型把同一条事实换个类型再报一遍时，不应再落一行。
+/// 实测里 `苏菲 效力于 主角` 被依次标成 关系 / 身份 / 立场，整行去重全拦不住。
+#[test]
+fn entity_fact_dedupes_across_type_labels() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_entity_type_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[关系] 苏菲 效力于 主角 #角色")
+        .unwrap());
+    // 同一句话换个类型：跳过
+    assert!(!vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[身份] 苏菲 效力于 主角 #角色")
+        .unwrap());
+    assert!(!vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[立场] 苏菲 效力于 主角 #角色")
+        .unwrap());
+    // 正文不同就该写
+    assert!(vault
+        .append_entity_fact(
+            "测试书",
+            "角色",
+            "苏菲",
+            "[身份] 苏菲 效力于 星辉之环 #角色"
+        )
+        .unwrap());
+    // 双链行和事实行不算重复
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "效力于 [[主角]]")
+        .unwrap());
+
+    let path = vault.book_dir("测试书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("苏菲 效力于 主角").count(), 1, "{text}");
+    assert!(text.contains("效力于 [[主角]]"));
+
+    let _ = fs::remove_dir_all(&p);
+}
+
 #[test]
 fn reclassify_moves_file_and_keeps_links() {
     let mut p = std::env::temp_dir();

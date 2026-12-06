@@ -315,7 +315,7 @@ impl Vault {
         let bullet = format!("- {line}");
         if path.is_file() {
             let text = fs::read_to_string(&path)?;
-            if text.contains(&bullet) {
+            if text.contains(&bullet) || contains_same_fact(&text, line) {
                 return Ok(false);
             }
             let mut next = text.trim_end().to_string();
@@ -1000,6 +1000,35 @@ impl Vault {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
+}
+
+/// 事实行的正文：剥掉 `- [类型] ` 前缀与行尾 ` #类目` 标签。
+///
+/// 搬运模型经常把同一条事实换个类型再报一遍（`苏菲 效力于 主角` 依次被标成
+/// 关系 / 身份 / 立场），而整行去重比的是带上类型标签的完整字符串，那种重复
+/// 拦不住，库里就堆满同一句话。去重只认正文本体。
+fn fact_body(line: &str) -> &str {
+    let s = line.trim();
+    let s = s.strip_prefix("- ").unwrap_or(s).trim();
+    let s = match s.strip_prefix('[') {
+        Some(rest) => rest.split_once("] ").map_or(s, |(_, body)| body.trim()),
+        None => s,
+    };
+    match s.rfind(" #") {
+        Some(i) => s[..i].trim(),
+        None => s,
+    }
+}
+
+/// 笔记里是否已有正文相同的事实行（类型标签不计）。
+fn contains_same_fact(text: &str, line: &str) -> bool {
+    let want = fact_body(line);
+    if want.is_empty() {
+        return false;
+    }
+    text.lines()
+        .filter(|l| l.trim_start().starts_with("- "))
+        .any(|l| fact_body(l) == want)
 }
 
 mod format;
