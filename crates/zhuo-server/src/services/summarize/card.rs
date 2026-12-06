@@ -77,7 +77,9 @@ fn normalize_type(raw: &str) -> Option<&'static str> {
 /// 置信度现在由 `q` 是否真在原文里决定，不再由模型自己声明。
 const MAX_SUBJECT: usize = 12;
 const MAX_OBJECT: usize = 20;
-const MAX_RECAP_CHARS: usize = 40;
+/// 提要上限。提要会进上下文，太长会挤掉真正的对话；
+/// 但 40 字太紧 —— 实测正好切在「随后主角施展魔法安抚」这种半句上。
+const MAX_RECAP_CHARS: usize = 80;
 /// 原文证据比对时只看 q 的前 8 个字。
 const MAX_QUOTE_HEAD: usize = 8;
 
@@ -161,6 +163,28 @@ fn clamp_chars(s: &str, n: usize) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// 按句读截断，避免把提要切成半句。
+///
+/// `clamp_chars` 是按字数硬切的。以前提要用它截 40 字，实测正好落在
+/// 「随后主角施展魔法准备」这种地方 —— 用户看到的提要像断线，还以为是模型的问题。
+/// 这里往回收缩到最近的句读，收尾的逗号、顿号换成句号。
+fn clamp_sentence(s: &str, n: usize) -> String {
+    let t = s.trim();
+    if t.chars().count() <= n {
+        return t.to_string();
+    }
+    let head: String = t.chars().take(n).collect();
+    let head = head.trim_end();
+    for (idx, ch) in head.char_indices().rev() {
+        match ch {
+            '。' | '！' | '？' | '…' => return head[..=idx].to_string(),
+            '；' | '，' | '、' => return format!("{}。", &head[..idx]),
+            _ => {}
+        }
+    }
+    head.to_string()
 }
 
 /// 名字校验（SOP 5.3）：主体与客体必须在该窗口原文里出现过，否则判为编造。
@@ -344,7 +368,7 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
             }
         }
     }
-    let recap = clamp_chars(
+    let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
     );
@@ -504,6 +528,23 @@ mod tests {
         let card = parse_card(&raw, &format!("苏菲是{long_o}。")).unwrap();
         assert!(card.facts[0].o.chars().count() <= MAX_OBJECT);
         assert!(card.recap.chars().count() <= MAX_RECAP_CHARS);
+    }
+
+    #[test]
+    fn recap_is_cut_on_a_sentence_boundary() {
+        // 以前按字数硬切，提要会停在「随后主角施展魔法安抚」这种半句上
+        let s = "苏菲与主角在地下室发生性关系，初次破处后主角带她离开并照顾，随后主角施展魔法安抚，然后两人一起睡下。";
+        let cut = clamp_sentence(s, 30);
+        assert!(cut.ends_with('。'), "必须以句号收尾：{cut}");
+        assert!(cut.starts_with("苏菲与主角在地下室"), "开头不能被砍：{cut}");
+        assert!(!cut.contains("随后主角施展"), "不能把半句留在末尾：{cut}");
+    }
+
+    #[test]
+    fn recap_shorter_than_limit_is_kept_whole() {
+        // 没超上限就一个字都不许动，句读留着原样
+        let s = "苏菲跟着主角走进了冬堡的酒馆，坐下点了两杯热酒。";
+        assert_eq!(clamp_sentence(s, MAX_RECAP_CHARS), s);
     }
 
     #[test]

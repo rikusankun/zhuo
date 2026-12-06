@@ -246,9 +246,10 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
     let vault = st.hub.vault();
     let known = vault.note_titles(&book);
     for fact in facts {
-        if fact.c != "高" {
-            continue; // 待确认的先不落盘，避免把猜测写成设定
-        }
+        // 中置信 = 模型报了事实、但没抄到对得上的原文证据。以前这里直接 `continue`：
+        // 实测每轮 3 条里有 2 条是中置信，等于三分之二的产出白跑，下一轮还得
+        // 把同一段重新抽一遍。现在落进 `## 待确认` 区块，可见、可筛，也不算进设定。
+        let confirmed = fact.c != "中";
         let category = fact.cat.as_str();
         let subject = fact.s.trim();
         if subject.is_empty() {
@@ -269,12 +270,21 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
             fact.o.trim(),
             category
         );
-        if let Err(e) = vault.append_entity_fact(&book, category, note, line.trim_end_matches('。'))
-        {
+        let line = line.trim_end_matches('。');
+        let written = if confirmed {
+            vault.append_entity_fact(&book, category, note, line)
+        } else {
+            vault.append_entity_pending(&book, category, note, line)
+        };
+        if let Err(e) = written {
             eprintln!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
             continue;
         }
-        // 客体已经是书里真实存在的节点，就把这层关系写成带关系词的双链
+        // 客体已经是书里真实存在的节点，就把这层关系写成带关系词的双链。
+        // 待确认的不加双链：双链在 Obsidian 里看起来就是「已被采信的关系」。
+        if !confirmed {
+            continue;
+        }
         let target = fact.o.trim().trim_end_matches('。');
         if !target.is_empty() && target != subject && known.contains(target) {
             let rel = format!("{} [[{}]]", fact.r.trim().trim_end_matches('。'), target);

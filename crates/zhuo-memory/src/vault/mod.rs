@@ -315,6 +315,18 @@ impl Vault {
         let bullet = format!("- {line}");
         if path.is_file() {
             let text = fs::read_to_string(&path)?;
+            // 顺序很重要：先试「从待确认升级」。确认行和待确认行字面可能完全一样
+            // （同一条事实、同一个类型标签），若先做整行查重会直接 return，
+            // 那行就永远卡在待确认区里升不上来。
+            //
+            // 之前以「待确认」落过同一句，这一轮模型抄到了原文证据：把它从
+            // 待确认区提到记忆区。少了这一步，待确认的行永远不会升级，
+            // 后面每轮都会被去重拦下，读者只能自己手动搬。
+            if let Some(next) = promote_from_pending(&text, &bullet, line) {
+                write_atomic(&path, next.as_bytes())?;
+                self.remember_note(book, &mut state, key)?;
+                return Ok(true);
+            }
             if text.contains(&bullet) || contains_same_fact(&text, line) {
                 return Ok(false);
             }
@@ -337,6 +349,63 @@ impl Vault {
             bullet
         );
         write_atomic(&path, body.as_bytes())?;
+        self.remember_note(book, &mut state, key)?;
+        Ok(true)
+    }
+
+    /// 待确认的事实落进同一条笔记的 `## 待确认` 区块。
+    ///
+    /// 模型报了一条事实、却没抄到对得上的原文（q 空或对不上），置信度记「中」。
+    /// 以前 `write_entity_notes` 对这类直接 `continue`：实测每轮 3 条里有 2 条是
+    /// 中置信，等于三分之二的产出白跑，下一轮还要把同一段重新抽一遍。
+    /// 独立区块让它可见、可筛，又不污染「记忆」里的确定事实。
+    pub fn append_entity_pending(
+        &self,
+        book: &str,
+        category: &str,
+        name: &str,
+        line: &str,
+    ) -> Result<bool> {
+        let line = line.trim();
+        let name = name.trim();
+        if name.is_empty() || line.is_empty() {
+            return Ok(false);
+        }
+        let category_dir = safe_name(category, 20);
+        let dir = self.book_dir(book).join(&category_dir);
+        fs::create_dir_all(&dir)?;
+        let name = self
+            .resolve_note_name(&dir, name)
+            .unwrap_or_else(|| name.to_string());
+        let stem = safe_name(&name, 60);
+        let key = format!("{category_dir}/{stem}");
+        let mut state = self.read_state(book);
+        if state.deleted.iter().any(|k| k == &key) {
+            eprintln!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
+            return Ok(false);
+        }
+        let path = dir.join(format!("{stem}.md"));
+        let text = if path.is_file() {
+            fs::read_to_string(&path)?
+        } else {
+            format!(
+                "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\n---\n\n# {}\n\n## 记忆\n",
+                escape(book),
+                escape(category),
+                escape(category),
+                escape(&name),
+                escape(&name),
+                name
+            )
+        };
+        // 待确认和已确认共用一套去重键：同一条事实被确认之后，旧的待确认行不会
+        // 再把确认版挤掉，反之亦然 —— 库里永远只有一句话。
+        if contains_same_fact(&text, line) {
+            return Ok(false);
+        }
+        let bullet = format!("- {line}");
+        let next = insert_under_section(&text, PENDING_SECTION, &bullet);
+        write_atomic(&path, next.as_bytes())?;
         self.remember_note(book, &mut state, key)?;
         Ok(true)
     }
@@ -1002,8 +1071,88 @@ impl Vault {
     }
 }
 
-/// 事实行的正文：剥掉 `- [类型] ` 前缀与行尾 ` #类目` 标签。
+/// 待确认事实的二级标题：单独一块，不和「记忆」里的确定事实混在一起。
+const PENDING_SECTION: &str = "## 待确认";
+
+/// 把一行补到指定 `##` 区块末尾；文件里没这个区块就在尾部新建一个。
 ///
+/// `## 记忆` 是主体，`## 待确认` 排在它后面 —— 所以必须按行扫描定位，
+/// 不能简单追加到文件末尾（那样待确认行会跑到标题外面去）。
+fn insert_under_section(text: &str, heading: &str, bullet: &str) -> String {
+    let mut out = String::with_capacity(text.len() + bullet.len() + 32);
+    let mut in_section = false;
+    let mut placed = false;
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            if in_section && !placed {
+                out.push_str(bullet);
+                out.push('\n');
+                placed = true;
+            }
+            in_section = line.trim_end() == heading;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if in_section && !placed {
+        out.push_str(bullet);
+        out.push('\n');
+        placed = true;
+    }
+    if !placed {
+        out.push('\n');
+        out.push_str(heading);
+        out.push_str("\n\n");
+        out.push_str(bullet);
+        out.push('\n');
+    }
+    out
+}
+
+/// 把待确认区里的同一句提到「记忆」区；没找到返回 None。
+///
+/// 判据只看正文（`fact_body`），因为模型两次给的 `[类型]` 标签往往不一样 ——
+/// 待确认时是「身份」，确认时可能改成「关系」，字面比对永远对不上。
+fn promote_from_pending(text: &str, bullet: &str, line: &str) -> Option<String> {
+    let (head, pending) = text.split_once(PENDING_SECTION)?;
+    let want = fact_body(line);
+    if want.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut hit = false;
+    for l in pending.lines() {
+        if fact_body(l) == want {
+            hit = true;
+            continue;
+        }
+        if !l.trim().is_empty() {
+            kept.push(l);
+        }
+    }
+    if !hit {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + bullet.len());
+    out.push_str(head.trim_end());
+    out.push('\n');
+    out.push('\n');
+    out.push_str(bullet);
+    out.push('\n');
+    // 待确认区被搬空就整块删掉，别留一个空标题
+    if !kept.is_empty() {
+        out.push('\n');
+        out.push_str(PENDING_SECTION);
+        out.push_str("\n\n");
+        for l in kept {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+/// 事实行的正文：剥掉 `- [类型] ` 前缀与行尾 ` #类目` 标签。
 /// 搬运模型经常把同一条事实换个类型再报一遍（`苏菲 效力于 主角` 依次被标成
 /// 关系 / 身份 / 立场），而整行去重比的是带上类型标签的完整字符串，那种重复
 /// 拦不住，库里就堆满同一句话。去重只认正文本体。

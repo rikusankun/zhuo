@@ -369,6 +369,93 @@ fn entity_fact_dedupes_across_type_labels() {
     let _ = fs::remove_dir_all(&p);
 }
 
+/// 待确认事实要落在独立区块里，不能混进「记忆」，也不能跨区重复。
+#[test]
+fn pending_fact_goes_into_its_own_section() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_pending_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[关系] 苏菲 效力于 主角 #角色")
+        .unwrap());
+    assert!(vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[身份] 苏菲 担任 恋人 #角色")
+        .unwrap());
+    // 再报一次同样的待确认事实：不写第二行
+    assert!(!vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[立场] 苏菲 担任 恋人 #角色")
+        .unwrap());
+    // 已确认句不能再进待确认区
+    assert!(!vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[身份] 苏菲 效力于 主角 #角色")
+        .unwrap());
+
+    let path = vault.book_dir("测试书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    let (memory, pending) = text.split_once("## 待确认").expect("应当新建待确认区块");
+    assert!(
+        !memory.contains("苏菲 担任 恋人"),
+        "待确认的不许进记忆区：{memory}"
+    );
+    assert!(
+        pending.contains("- [身份] 苏菲 担任 恋人 #角色"),
+        "{pending}"
+    );
+    assert_eq!(text.matches("苏菲 担任 恋人").count(), 1, "{text}");
+    // 记忆区仍是原来的高置信事实
+    assert!(memory.contains("- [关系] 苏菲 效力于 主角 #角色"));
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 待确认的行在后来拿到原文证据时要升级进记忆区，不能永远卡在待确认。
+#[test]
+fn pending_fact_promotes_into_memory_once_confirmed() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_promote_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    assert!(vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[身份] 苏菲 担任 恋人 #角色")
+        .unwrap());
+    assert!(vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[喜好] 苏菲 喜爱 甜食 #角色")
+        .unwrap());
+
+    // 同一句话这次抄到了原文，类型改成关系也要认出来
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[关系] 苏菲 担任 恋人 #角色")
+        .unwrap());
+
+    let path = vault.book_dir("测试书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("苏菲 担任 恋人").count(), 1, "{text}");
+    let (memory, pending) = text.split_once("## 待确认").expect("甜食那条还待确认");
+    assert!(
+        memory.contains("- [关系] 苏菲 担任 恋人 #角色"),
+        "确认后应进记忆区：{memory}"
+    );
+    assert!(!pending.contains("苏菲 担任 恋人"), "{pending}");
+    assert!(pending.contains("苏菲 喜爱 甜食"), "{pending}");
+
+    // 待确认区被搬空时整个标题要消失
+    assert!(vault
+        .append_entity_fact("测试书", "角色", "苏菲", "[喜好] 苏菲 喜爱 甜食 #角色")
+        .unwrap());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("## 待确认"),
+        "待确认区空了不该留空标题：{text}"
+    );
+
+    let _ = fs::remove_dir_all(&p);
+}
+
 #[test]
 fn reclassify_moves_file_and_keeps_links() {
     let mut p = std::env::temp_dir();
