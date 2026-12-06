@@ -3,10 +3,12 @@
 //! 原文用 Markdown 落盘，SQLite 只做可重建的索引缓存。
 
 use axum::extract::State;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::routes::{bad_request, conflict, internal, not_found, ok_json};
 use crate::state::ServerState;
 
 #[derive(Deserialize)]
@@ -213,15 +215,15 @@ pub fn prune_orphan_books(st: &ServerState) -> usize {
 }
 
 /// GET /api/vault —— 当前库位置与规模
-pub async fn get_vault(State(st): State<ServerState>) -> Json<serde_json::Value> {
-    Json(vault_info(&st))
+pub async fn get_vault(State(st): State<ServerState>) -> Response {
+    ok_json(vault_info(&st))
 }
 
 /// PUT /api/vault { path } —— 切换库位置（空 = 默认）
 pub async fn set_vault(
     State(st): State<ServerState>,
     Json(req): Json<SetVaultRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let path = req.path.trim().to_string();
     let stored = if path.is_empty() {
         String::new()
@@ -231,19 +233,19 @@ pub async fn set_vault(
     {
         let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = mem.set_setting("vault_path", &stored) {
-            return Json(json!({"error": format!("{e:#}")}));
+            return internal(format!("{e:#}"));
         }
     }
     match st.hub.vault().ensure() {
-        Ok(_) => Json(json!({"ok": true, "vault": vault_info(&st)})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(_) => ok_json(json!({"ok": true, "vault": vault_info(&st)})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
 /// POST /api/vault/import —— 把 Markdown 里改过、加过的正文合并回索引
-pub async fn import_vault(State(st): State<ServerState>) -> Json<serde_json::Value> {
+pub async fn import_vault(State(st): State<ServerState>) -> Response {
     match st.hub.import_from_vault() {
-        Ok(report) => Json(json!({
+        Ok(report) => ok_json(json!({
             "ok": true,
             "files": report.files,
             "inserted": report.inserted,
@@ -255,7 +257,7 @@ pub async fn import_vault(State(st): State<ServerState>) -> Json<serde_json::Val
             "restored_notes": report.restored,
             "vault": vault_info(&st),
         })),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -264,10 +266,10 @@ pub async fn import_vault(State(st): State<ServerState>) -> Json<serde_json::Val
 pub async fn reclassify_vault(
     State(st): State<ServerState>,
     Json(req): Json<ReclassifyRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let book = req.book.trim().to_string();
     if book.is_empty() {
-        return Json(json!({"error": "book 不能为空"}));
+        return bad_request("book 不能为空");
     }
     let vault = st.hub.vault();
     let mut moved = Vec::new();
@@ -300,7 +302,7 @@ pub async fn reclassify_vault(
             Err(e) => kept.push(json!({"title": title, "reason": format!("{e:#}")})),
         }
     }
-    Json(json!({
+    ok_json(json!({
         "ok": true,
         "moved": moved,
         "skipped": kept,
@@ -312,14 +314,14 @@ pub async fn reclassify_vault(
 pub async fn retag_vault(
     State(st): State<ServerState>,
     Json(req): Json<ReclassifyRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let book = req.book.trim().to_string();
     if book.is_empty() {
-        return Json(json!({"error": "book 不能为空"}));
+        return bad_request("book 不能为空");
     }
     match st.hub.vault().ensure_tags(&book) {
-        Ok(fixed) => Json(json!({"ok": true, "fixed": fixed})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(fixed) => ok_json(json!({"ok": true, "fixed": fixed})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -327,15 +329,15 @@ pub async fn retag_vault(
 pub async fn probe_entities(
     State(st): State<ServerState>,
     Json(req): Json<ProbeRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let book = req.book.trim().to_string();
     let query = req.query.trim().to_string();
     if book.is_empty() || query.is_empty() {
-        return Json(json!({"error": "book 与 query 都不能为空"}));
+        return bad_request("book 与 query 都不能为空");
     }
     match crate::services::lore::entity_block(&st.hub.vault(), &book, &query, 2, 800) {
-        Some(block) => Json(json!({"ok": true, "block": block})),
-        None => Json(json!({"ok": true, "block": null, "hint": "没有命中的实体笔记"})),
+        Some(block) => ok_json(json!({"ok": true, "block": block})),
+        None => ok_json(json!({"ok": true, "block": null, "hint": "没有命中的实体笔记"})),
     }
 }
 
@@ -346,19 +348,20 @@ pub async fn probe_entities(
 pub async fn list_notes(
     State(st): State<ServerState>,
     axum::extract::Query(q): axum::extract::Query<NotesQuery>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let book = book_of(&st, q.chat.trim());
     if book.trim().is_empty() {
-        return Json(json!({ "ok": false, "error": "找不到这条会话", "notes": [] }));
+        return not_found("找不到这条会话").into_response();
     }
     let notes = st.hub.vault().list_entity_notes(&book);
     let pending: usize = notes.iter().map(|n| n.pending.len()).sum();
-    Json(json!({
+    ok_json(json!({
         "ok": true,
         "book": book,
         "notes": notes,
         "pending": pending,
     }))
+    .into_response()
 }
 
 /// POST /api/vault/promote —— 确认一条待确认事实
@@ -368,23 +371,23 @@ pub async fn list_notes(
 pub async fn promote_note(
     State(st): State<ServerState>,
     Json(req): Json<PromoteRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let book = book_of(&st, req.chat.trim());
     if book.trim().is_empty() {
-        return Json(json!({ "ok": false, "error": "找不到这条会话" }));
+        return not_found("找不到这条会话").into_response();
     }
     let line = req.line.trim();
     if line.is_empty() {
-        return Json(json!({ "ok": false, "error": "事实内容为空" }));
+        return bad_request("事实内容为空").into_response();
     }
     match st
         .hub
         .vault()
         .append_entity_fact(&book, req.category.trim(), req.name.trim(), line)
     {
-        Ok(true) => Json(json!({ "ok": true })),
-        Ok(false) => Json(json!({ "ok": false, "error": "这条已经确认过了" })),
-        Err(e) => Json(json!({ "error": format!("{e:#}") })),
+        Ok(true) => ok_json(json!({ "ok": true })).into_response(),
+        Ok(false) => conflict("这条已经确认过了").into_response(),
+        Err(e) => internal(format!("{e:#}")).into_response(),
     }
 }
 
@@ -392,7 +395,7 @@ pub async fn promote_note(
 pub async fn export_vault(
     State(st): State<ServerState>,
     Json(req): Json<ExportVaultRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let chat = req.chat.trim().to_string();
     if chat.is_empty() {
         // 导出前补记卡名，目录才会是「苏菲」而不是哈希 id
@@ -412,7 +415,7 @@ pub async fn export_vault(
         // 已删掉的会话，书也一起收进回收站
         let trashed = prune_orphan_books(&st);
         return match st.hub.export_all_md() {
-            Ok((chats, messages)) => Json(json!({
+            Ok((chats, messages)) => ok_json(json!({
                 "ok": true,
                 "chats": chats,
                 "messages": messages,
@@ -421,17 +424,17 @@ pub async fn export_vault(
                 "trashed": trashed,
                 "vault": vault_info(&st),
             })),
-            Err(e) => Json(json!({"error": format!("{e:#}")})),
+            Err(e) => internal(format!("{e:#}")),
         };
     }
     match st.hub.export_chat_md(&chat) {
-        Ok((path, messages)) => Json(json!({
+        Ok((path, messages)) => ok_json(json!({
             "ok": true,
             "chat": chat,
             "file": path.to_string_lossy(),
             "messages": messages,
             "vault": vault_info(&st),
         })),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }

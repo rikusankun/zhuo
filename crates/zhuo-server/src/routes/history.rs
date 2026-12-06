@@ -5,7 +5,9 @@ use serde_json::json;
 use std::collections::HashMap;
 
 use crate::routes::ResetRequest;
+use crate::routes::{bad_request, internal, not_found, ok_json};
 use crate::state::ServerState;
+use axum::response::Response;
 
 #[derive(Deserialize)]
 pub struct MessageEditRequest {
@@ -14,10 +16,7 @@ pub struct MessageEditRequest {
 }
 
 /// POST /api/reset —— 清空对话历史（可选连记忆一起清）
-pub async fn reset(
-    State(st): State<ServerState>,
-    Json(req): Json<ResetRequest>,
-) -> Json<serde_json::Value> {
+pub async fn reset(State(st): State<ServerState>, Json(req): Json<ResetRequest>) -> Response {
     let key = st.card_key(&req.card);
     let r = st.hub.clear_card_messages(&key);
     let m = if req.memories {
@@ -27,8 +26,10 @@ pub async fn reset(
         Ok(0)
     };
     match (r, m) {
-        (Ok(a), Ok(b)) => Json(json!({"ok": true, "messages_cleared": a, "memories_cleared": b})),
-        (Err(e), _) | (_, Err(e)) => Json(json!({"error": format!("{e:#}")})),
+        (Ok(a), Ok(b)) => {
+            ok_json(json!({"ok": true, "messages_cleared": a, "memories_cleared": b}))
+        }
+        (Err(e), _) | (_, Err(e)) => internal(format!("{e:#}")),
     }
 }
 
@@ -36,7 +37,7 @@ pub async fn reset(
 pub async fn clear_history(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let result = match q.get("chat").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(chat) => st.hub.clear_chat_messages(chat),
         None => {
@@ -45,8 +46,8 @@ pub async fn clear_history(
         }
     };
     match result {
-        Ok(n) => Json(json!({"ok": true, "messages_cleared": n})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(n) => ok_json(json!({"ok": true, "messages_cleared": n})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -54,7 +55,7 @@ pub async fn clear_history(
 pub async fn history(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let result = match q.get("chat").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(chat) => st.hub.chat_messages(chat, 200),
         None => {
@@ -70,7 +71,7 @@ pub async fn history(
         }
     };
     match result {
-        Ok(rows) => Json(json!(rows
+        Ok(rows) => ok_json(json!(rows
             .iter()
             .map(|m| json!({
                 "id": m.id,
@@ -79,7 +80,7 @@ pub async fn history(
                 "created_at": m.created_at,
             }))
             .collect::<Vec<_>>())),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -88,14 +89,14 @@ pub async fn update_message(
     State(st): State<ServerState>,
     Path(id): Path<i64>,
     Json(req): Json<MessageEditRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     if req.content.trim().is_empty() {
-        return Json(json!({"error": "内容不能为空"}));
+        return bad_request("内容不能为空");
     }
     match st.hub.update_chat_message(&req.chat, id, &req.content) {
-        Ok(0) => Json(json!({"error": "没有找到这条消息"})),
-        Ok(_) => Json(json!({"ok": true})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(0) => not_found("没有找到这条消息"),
+        Ok(_) => ok_json(json!({"ok": true})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -109,14 +110,14 @@ pub struct RecapRebuildRequest {
 pub async fn rebuild_recap(
     State(st): State<ServerState>,
     Json(req): Json<RecapRebuildRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     if req.chat.trim().is_empty() {
-        return Json(json!({"error": "缺少 chat 参数"}));
+        return bad_request("缺少 chat 参数");
     }
     let key = st.card_key(&req.card);
     match crate::services::summarize::rebuild_recap(&st, &key, req.chat.trim()).await {
-        Ok(summary) => Json(json!({"ok": true, "summary": summary})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(summary) => ok_json(json!({"ok": true, "summary": summary})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -124,17 +125,17 @@ pub async fn rebuild_recap(
 pub async fn get_recap(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let Some(chat) = q
         .get("chat")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     else {
-        return Json(json!({"error": "缺少 chat 参数"}));
+        return bad_request("缺少 chat 参数");
     };
     match st.hub.with_chat(&chat, |c| c.meta()) {
-        Ok(meta) => Json(json!({"summary": meta.map(|m| m.summary).unwrap_or_default()})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(meta) => ok_json(json!({"summary": meta.map(|m| m.summary).unwrap_or_default()})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -149,14 +150,14 @@ pub struct RecapEditRequest {
 pub async fn put_recap(
     State(st): State<ServerState>,
     Json(req): Json<RecapEditRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     if req.chat.trim().is_empty() {
-        return Json(json!({"error": "缺少 chat 参数"}));
+        return bad_request("缺少 chat 参数");
     }
     let text: String = req.text.trim().chars().take(600).collect();
     match st.hub.with_chat(&req.chat, |c| c.set_summary(&text)) {
-        Ok(_) => Json(json!({"ok": true, "summary": text})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(_) => ok_json(json!({"ok": true, "summary": text})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -165,17 +166,17 @@ pub async fn delete_message(
     State(st): State<ServerState>,
     Path(id): Path<i64>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let Some(chat) = q
         .get("chat")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     else {
-        return Json(json!({"error": "缺少 chat 参数"}));
+        return bad_request("缺少 chat 参数");
     };
     match st.hub.delete_chat_message(&chat, id) {
-        Ok(0) => Json(json!({"error": "没有找到这条消息"})),
-        Ok(_) => Json(json!({"ok": true})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(0) => not_found("没有找到这条消息"),
+        Ok(_) => ok_json(json!({"ok": true})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }

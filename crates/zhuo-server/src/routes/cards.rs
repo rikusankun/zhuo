@@ -1,17 +1,21 @@
 use axum::extract::{Path, Query, State};
+use axum::response::Response;
 use axum::Json;
 use base64::Engine;
 use serde_json::json;
 
 use crate::config::{connection_settings, RegexScript};
-use crate::routes::{CreateCardRequest, ExportQuery, ImportCardRequest};
+use crate::routes::{
+    bad_request, conflict, internal, not_found, ok_json, CreateCardRequest, ExportQuery,
+    ImportCardRequest,
+};
 use crate::services::lore::card_lore_entries;
 use crate::state::ServerState;
 
-pub async fn cards(State(st): State<ServerState>) -> Json<serde_json::Value> {
+pub async fn cards(State(st): State<ServerState>) -> Response {
     use crate::prompt::system_prompt;
     let list = st.list_cards();
-    Json(json!(list
+    ok_json(json!(list
         .iter()
         .map(|c| {
             json!({
@@ -29,10 +33,10 @@ pub async fn cards(State(st): State<ServerState>) -> Json<serde_json::Value> {
 pub async fn create_card(
     State(st): State<ServerState>,
     Json(req): Json<CreateCardRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let name = req.name.trim();
     if name.is_empty() {
-        return Json(json!({"error":"角色名称不能为空"}));
+        return bad_request("角色名称不能为空");
     }
 
     let raw = json!({
@@ -43,18 +47,18 @@ pub async fn create_card(
     });
     let card = match zhuo_card::Card::from_json(raw) {
         Ok(card) => card,
-        Err(e) => return Json(json!({"error":format!("角色信息无效：{e:#}")})),
+        Err(e) => return internal(format!("角色信息无效：{e:#}")),
     };
     if st.find_card(&card.id).is_ok() {
-        return Json(json!({"error":"相同内容的角色已存在，或角色 ID 冲突"}));
+        return conflict("相同内容的角色已存在，或角色 ID 冲突");
     }
     let path = st.cards_dir.join(format!("{}.json", card.id));
     let bytes = match serde_json::to_vec_pretty(&card.raw) {
         Ok(bytes) => bytes,
-        Err(e) => return Json(json!({"error":format!("序列化角色卡失败：{e}")})),
+        Err(e) => return internal(format!("序列化角色卡失败：{e}")),
     };
     if let Err(e) = std::fs::create_dir_all(&*st.cards_dir) {
-        return Json(json!({"error":format!("保存角色卡失败：{e}")}));
+        return internal(format!("创建角色卡目录失败：{e}"));
     }
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
@@ -63,19 +67,18 @@ pub async fn create_card(
     {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Json(json!({"error":"相同内容的角色已存在"}))
+            return conflict("相同内容的角色已存在")
         }
-        Err(e) => return Json(json!({"error":format!("保存角色卡失败：{e}")})),
+        Err(e) => return internal(format!("保存角色卡失败：{e}")),
     };
     let write_result = std::io::Write::write_all(&mut file, &bytes);
     drop(file);
     if let Err(e) = write_result {
+        let mut message = format!("保存角色卡失败：{e}");
         if let Err(remove_error) = std::fs::remove_file(&path) {
-            return Json(json!({
-                "error":format!("保存角色卡失败：{e}；清理不完整文件也失败：{remove_error}")
-            }));
+            message = format!("{message}；清理不完整文件也失败：{remove_error}");
         }
-        return Json(json!({"error":format!("保存角色卡失败：{e}")}));
+        return internal(message);
     }
 
     let result = (|| -> anyhow::Result<()> {
@@ -89,15 +92,14 @@ pub async fn create_card(
         Ok(())
     })();
     if let Err(e) = result {
+        let mut message = format!("索引角色设定失败：{e:#}");
         if let Err(remove_error) = std::fs::remove_file(&path) {
-            return Json(json!({
-                "error":format!("索引角色设定失败：{e:#}；清理角色卡文件也失败：{remove_error}")
-            }));
+            message = format!("{message}；清理角色卡文件也失败：{remove_error}");
         }
-        return Json(json!({"error":format!("索引角色设定失败：{e:#}")}));
+        return internal(message);
     }
 
-    Json(json!({
+    ok_json(json!({
         "ok": true,
         "card": {
             "id": card.id,
@@ -108,21 +110,18 @@ pub async fn create_card(
     }))
 }
 
-pub async fn delete_card(
-    State(st): State<ServerState>,
-    Path(id): Path<String>,
-) -> Json<serde_json::Value> {
+pub async fn delete_card(State(st): State<ServerState>, Path(id): Path<String>) -> Response {
     let card = match st.find_card(&id) {
         Ok(card) if card.id == id => card,
-        Ok(_) => return Json(json!({"error":"删除角色必须使用角色 ID"})),
-        Err(e) => return Json(json!({"error":format!("{e:#}")})),
+        Ok(_) => return bad_request("删除角色必须使用角色 ID"),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let paths = st.card_source_paths(&card.id);
     if paths.is_empty() {
-        return Json(json!({"error":"找不到角色卡源文件"}));
+        return not_found("找不到角色卡源文件");
     }
     let Some(_guard) = st.extraction_guard(&card.id) else {
-        return Json(json!({"error":"角色正在整理记忆，请稍后再删除"}));
+        return conflict("角色正在整理记忆，请稍后再删除");
     };
     let legacy_name = (st
         .list_cards()
@@ -172,31 +171,31 @@ pub async fn delete_card(
     })();
 
     match result {
-        Ok(()) => Json(json!({"ok":true})),
-        Err(e) => Json(json!({"error":format!("{e:#}")})),
+        Ok(()) => ok_json(json!({"ok":true})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
 pub async fn import_card(
     State(st): State<ServerState>,
     Json(req): Json<ImportCardRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error": format!("角色卡不是有效的 Base64：{e}")})),
+        Err(e) => return internal(format!("角色卡不是有效的 Base64：{e}")),
     };
     let raw = match zhuo_card::parse_card_bytes(&bytes) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error": format!("无法解析角色卡：{e:#}")})),
+        Err(e) => return internal(format!("无法解析角色卡：{e}")),
     };
     let card = match zhuo_card::Card::from_json(raw) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error": format!("角色卡字段无效：{e:#}")})),
+        Err(e) => return internal(format!("角色卡字段无效：{e:#}")),
     };
     let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
     if let Ok(existing) = st.find_card(&card.id) {
         if existing.raw != card.raw {
-            return Json(json!({"error":"角色 ID 冲突，未覆盖已有角色"}));
+            return conflict("角色 ID 冲突，未覆盖已有角色");
         }
     }
     let ext = if is_png { "png" } else { "json" };
@@ -228,7 +227,7 @@ pub async fn import_card(
     let created = match write_result {
         Ok(created) => created,
         Err(e) => {
-            return Json(json!({"error": format!("保存角色卡失败：{e}")}));
+            return internal(format!("{e:#}"));
         }
     };
     let index_result = (|| -> anyhow::Result<()> {
@@ -241,66 +240,71 @@ pub async fn import_card(
         mem.replace_lore_entries(&card.id, &entries)
     })();
     if let Err(e) = index_result {
+        let mut message = format!("索引角色设定失败：{e:#}");
         if created {
             if let Err(cleanup) = std::fs::remove_file(&path) {
-                return Json(
-                    json!({"error": format!("索引角色设定失败：{e:#}；清理文件失败：{cleanup}")}),
-                );
+                message = format!("{message}；清理文件失败：{cleanup}");
             }
         }
-        return Json(json!({"error": format!("索引角色设定失败：{e:#}")}));
+        return internal(message);
     }
-    Json(
-        json!({"ok": true, "card": {"id": card.id, "name": card.name, "description": card.description, "first_mes": card.first_mes}, "filename": req.filename}),
-    )
+    ok_json(json!({
+        "ok": true,
+        "card": {"id": card.id, "name": card.name, "description": card.description, "first_mes": card.first_mes},
+        "filename": req.filename
+    }))
 }
 
 pub async fn export_card(
     State(st): State<ServerState>,
     Path(id): Path<String>,
     Query(q): Query<ExportQuery>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let card = match st.find_card(&id) {
         Ok(c) => c,
-        Err(e) => return Json(json!({"error":format!("{e:#}")})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let v2 = card.to_v2_json();
     if q.format.eq_ignore_ascii_case("png") {
         let Some(path) = st.card_source_path(&card.id) else {
-            return Json(json!({"error":"找不到角色卡源文件"}));
+            return not_found("找不到角色卡源文件");
         };
         let source = match std::fs::read(path) {
             Ok(v) => v,
-            Err(e) => return Json(json!({"error":e.to_string()})),
+            Err(e) => return internal(format!("{e:#}")),
         };
         if !source.starts_with(b"\x89PNG") {
-            return Json(json!({"error":"该角色没有 PNG 源图，请导出 V2 JSON"}));
+            return not_found("该角色没有 PNG 源图，请导出 V2 JSON");
         }
         match zhuo_card::write_v2_png(&source, &v2) {
-            Ok(bytes) => Json(
-                json!({"filename":format!("{}.png",card.name),"mime":"image/png","data":base64::engine::general_purpose::STANDARD.encode(bytes)}),
-            ),
-            Err(e) => Json(json!({"error":format!("{e:#}")})),
+            Ok(bytes) => ok_json(json!({
+                "filename": format!("{}.png", card.name),
+                "mime": "image/png",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes)
+            })),
+            Err(e) => internal(format!("{e:#}")),
         }
     } else {
         let bytes = serde_json::to_vec_pretty(&v2).unwrap_or_default();
-        Json(
-            json!({"filename":format!("{}.json",card.name),"mime":"application/json","data":base64::engine::general_purpose::STANDARD.encode(bytes)}),
-        )
+        ok_json(json!({
+            "filename": format!("{}.json", card.name),
+            "mime": "application/json",
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes)
+        }))
     }
 }
 
 pub async fn import_worldbook(
     State(st): State<ServerState>,
     Json(req): Json<ImportCardRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error":e.to_string()})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let book = match zhuo_card::parse_world_book_bytes(&bytes) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error":format!("{e:#}")})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let raw = serde_json::to_string(&book).unwrap_or_default();
     let count = book.entries.len();
@@ -311,29 +315,29 @@ pub async fn import_worldbook(
             for card in st.list_cards() {
                 let entries = card_lore_entries(&card, &st.world, Some(&book), &[], &[], None);
                 if let Err(e) = mem.replace_lore_entries(&card.id, &entries) {
-                    return Json(json!({"error": format!("保存世界书索引失败：{e:#}")}));
+                    return internal(format!("保存世界书索引失败：{e:#}"));
                 }
             }
             drop(mem);
             // 一个对话 = 一本书：只铺进每张卡最近的那条会话，不复制到所有会话
             let shelf_files = crate::routes::vault::spread_worldbook_to_books(&st, &shelf);
-            Json(json!({"ok":true,"name":book.name,"entries":count,"shelf_files":shelf_files}))
+            ok_json(json!({"ok":true,"name":book.name,"entries":count,"shelf_files":shelf_files}))
         }
-        Err(e) => Json(json!({"error":format!("{e:#}")})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
 pub async fn import_preset(
     State(st): State<ServerState>,
     Json(req): Json<ImportCardRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error":e.to_string()})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let v: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error":format!("预设 JSON 无效：{e}")})),
+        Err(e) => return internal(format!("预设 JSON 无效：{e}")),
     };
     let mut cfg = connection_settings(&st);
     if let Some(n) = v.get("temperature").and_then(serde_json::Value::as_f64) {
@@ -377,25 +381,25 @@ pub async fn import_preset(
         cfg.model = m.into()
     }
     let result = super::connection::set_connection(State(st.clone()), Json(cfg)).await;
-    if result.0.get("error").is_some() {
+    if !result.status().is_success() {
         return result;
     }
-    let Json(mut response) = super::connection::get_connection(State(st)).await;
+    let mut response = super::connection::connection_view(&st);
     response["ok"] = json!(true);
-    Json(response)
+    ok_json(response)
 }
 
 pub async fn import_regex(
     State(st): State<ServerState>,
     Json(req): Json<ImportCardRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error":e.to_string()})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let value: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error":format!("Regex JSON 无效：{e}")})),
+        Err(e) => return internal(format!("Regex JSON 无效：{e}")),
     };
     let scripts: Vec<RegexScript> = if value.is_array() {
         serde_json::from_value(value).unwrap_or_default()
@@ -405,15 +409,15 @@ pub async fn import_regex(
             .unwrap_or_default()
     };
     if scripts.is_empty() {
-        return Json(json!({"error":"未找到有效的 ST Regex 脚本"}));
+        return not_found("未找到有效的 ST Regex 脚本");
     }
     let Ok(payload) = serde_json::to_string(&scripts) else {
-        return Json(json!({"error":"正则脚本序列化失败"}));
+        return bad_request("正则脚本序列化失败");
     };
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match mem.set_setting("regex_scripts", &payload) {
-        Ok(()) => Json(json!({"ok":true,"scripts":scripts})),
-        Err(e) => Json(json!({"error":format!("{e:#}")})),
+        Ok(()) => ok_json(json!({"ok":true,"scripts":scripts})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -422,13 +426,10 @@ fn overrides_key(id: &str) -> String {
 }
 
 /// GET /api/cards/:id/overrides —— 角色补充设定（不动角色卡文件本身）。
-pub async fn get_overrides(
-    State(st): State<ServerState>,
-    Path(id): Path<String>,
-) -> Json<serde_json::Value> {
+pub async fn get_overrides(State(st): State<ServerState>, Path(id): Path<String>) -> Response {
     let card = match st.find_card(&id) {
         Ok(card) => card,
-        Err(e) => return Json(json!({"error": format!("{e:#}")})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     let parsed = mem
@@ -437,7 +438,7 @@ pub async fn get_overrides(
         .flatten()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .unwrap_or_else(|| json!({}));
-    Json(parsed)
+    ok_json(parsed)
 }
 
 /// PUT /api/cards/:id/overrides
@@ -445,10 +446,10 @@ pub async fn put_overrides(
     State(st): State<ServerState>,
     Path(id): Path<String>,
     Json(v): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let card = match st.find_card(&id) {
         Ok(card) => card,
-        Err(e) => return Json(json!({"error": format!("{e:#}")})),
+        Err(e) => return internal(format!("{e:#}")),
     };
     let text = |key: &str| {
         v.get(key)
@@ -465,7 +466,7 @@ pub async fn put_overrides(
     });
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match mem.set_setting(&overrides_key(&card.id), &clean.to_string()) {
-        Ok(()) => Json(json!({"ok": true})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(()) => ok_json(json!({"ok": true})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }

@@ -1,4 +1,6 @@
+use crate::routes::{bad_request, internal, ok_json};
 use axum::extract::State;
+use axum::response::Response;
 use axum::Json;
 use serde_json::json;
 
@@ -6,47 +8,53 @@ use crate::config::{api_key_source, connection_settings, ConnectionSettings};
 use crate::routes::ConnectionModelsRequest;
 use crate::state::ServerState;
 
-pub async fn ollama_tags(State(st): State<ServerState>) -> Json<serde_json::Value> {
+pub async fn ollama_tags(State(st): State<ServerState>) -> Response {
     match super::fetch_ollama_models(&connection_settings(&st).base_url).await {
-        Ok(models) => Json(json!({"models": models})),
-        Err(e) => Json(json!({"error": e})),
+        Ok(models) => ok_json(json!({"models": models})),
+        Err(e) => internal(e),
     }
 }
 
 pub async fn connection_models(
     State(st): State<ServerState>,
     Json(mut payload): Json<ConnectionModelsRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     // 前端留空或只回传掩码时，用库里已保存的 key，避免「已存了 key 还测不通」
     if payload.api_key.trim().is_empty() || payload.api_key == "••••••••" {
         payload.api_key = connection_settings(&st).api_key;
     }
     match super::fetch_models(&payload.provider, &payload.base_url, &payload.api_key).await {
-        Ok(models) => Json(json!({"models": models})),
-        Err(e) => Json(json!({"models": [], "error": e})),
+        Ok(models) => ok_json(json!({"models": models})),
+        Err(e) => ok_json(json!({"models": [], "error": e})),
     }
 }
 
-pub async fn get_connection(State(st): State<ServerState>) -> Json<serde_json::Value> {
-    let mut cfg = connection_settings(&st);
+/// 连接配置的对外视图（密钥打码）。`get_connection` 与卡片导入（导入后回读配置）
+/// 共用同一份，避免两处各拼一遍字段。
+pub fn connection_view(st: &ServerState) -> serde_json::Value {
+    let mut cfg = connection_settings(st);
     let configured = !cfg.base_url.trim().is_empty() && !cfg.model.trim().is_empty();
     if configured && !cfg.api_key.trim().is_empty() {
         cfg.api_key = "••••••••".into();
     }
     let connection_value = if configured { json!(cfg) } else { json!(null) };
-    Json(json!({
+    json!({
         "connection": connection_value,
         "api_key_configured": configured,
-        "api_key_source": api_key_source(&st),
-    }))
+        "api_key_source": api_key_source(st),
+    })
+}
+
+pub async fn get_connection(State(st): State<ServerState>) -> Response {
+    ok_json(connection_view(&st))
 }
 
 pub async fn set_connection(
     State(st): State<ServerState>,
     Json(mut cfg): Json<ConnectionSettings>,
-) -> Json<serde_json::Value> {
+) -> Response {
     if cfg.base_url.trim().is_empty() || cfg.model.trim().is_empty() {
-        return Json(json!({"error":"Base URL 和模型不能为空"}));
+        return bad_request("Base URL 和模型不能为空");
     }
     const ALLOWED_PROVIDERS: &[&str] = &[
         "ollama",
@@ -64,7 +72,7 @@ pub async fn set_connection(
         "custom",
     ];
     if !ALLOWED_PROVIDERS.contains(&cfg.provider.as_str()) {
-        return Json(json!({"error":"不支持的服务类型"}));
+        return bad_request("不支持的服务类型");
     }
     cfg.base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
     let valid_url = reqwest::Url::parse(&cfg.base_url).is_ok_and(|url| {
@@ -76,9 +84,7 @@ pub async fn set_connection(
             && url.fragment().is_none()
     });
     if !valid_url {
-        return Json(
-            json!({"error":"Base URL 必须是有效的 HTTP/HTTPS 地址，不能包含凭据、查询或片段"}),
-        );
+        return bad_request("Base URL 必须是有效的 HTTP/HTTPS 地址，不能包含凭据、查询或片段");
     }
     cfg.model = cfg.model.trim().to_string();
     cfg.summary_model = cfg.summary_model.trim().to_string();
@@ -91,7 +97,7 @@ pub async fn set_connection(
         let ok = reqwest::Url::parse(&cfg.summary_base_url)
             .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
         if !ok {
-            return Json(json!({"error":"后台模型地址必须是有效的 HTTP/HTTPS 地址"}));
+            return bad_request("后台模型地址必须是有效的 HTTP/HTTPS 地址");
         }
     }
     if let Some(g) = cfg.summary_num_gpu {
@@ -112,7 +118,7 @@ pub async fn set_connection(
     let raw = serde_json::to_string(&cfg).unwrap_or_default();
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match mem.set_setting("connection", &raw) {
-        Ok(()) => Json(json!({"ok":true})),
-        Err(e) => Json(json!({"error":format!("{e:#}")})),
+        Ok(()) => ok_json(json!({"ok":true})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }

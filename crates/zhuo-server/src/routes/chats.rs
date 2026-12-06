@@ -6,32 +6,35 @@ use axum::Json;
 use std::collections::HashMap;
 
 use crate::config::{connection_settings, uses_native_ollama};
+use crate::routes::{bad_request, internal, not_found, ok_json};
 use crate::routes::{CreateChatRequest, RenameChatRequest, DEFAULT_USER_NAME};
 use crate::state::ServerState;
+use axum::response::Response;
 use serde_json::json;
 use zhuo_llm::StreamConfig;
 
 pub async fn list_chats(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<serde_json::Value> {
+) -> Response {
     let card = q.get("card").map(|s| st.card_key(s));
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match mem.list_chats(card.as_deref()) {
-        Ok(v) => Json(json!(v)),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(v) => ok_json(json!(v)),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
 pub async fn create_chat(
     State(st): State<ServerState>,
     Json(req): Json<CreateChatRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let card = match st.find_card(&req.card) {
         Ok(v) => v,
-        Err(e) => return Json(json!({"error": format!("{e:#}")})),
+        // 前端传了不存在的角色：这是「目标不存在」，不是服务器内部故障
+        Err(_) => return not_found(format!("找不到角色卡：{}", req.card)),
     };
     let id = format!(
         "chat-{}-{}",
@@ -60,9 +63,9 @@ pub async fn create_chat(
                 }
                 let _ = st.hub.add_chat_message(&id, &card.id, "assistant", &first);
             }
-            Json(json!(chat))
+            ok_json(json!(chat))
         }
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -70,32 +73,30 @@ pub async fn rename_chat(
     State(st): State<ServerState>,
     Path(id): Path<String>,
     Json(req): Json<RenameChatRequest>,
-) -> Json<serde_json::Value> {
+) -> Response {
     if req.title.trim().is_empty() {
-        return Json(json!({"error":"标题不能为空"}));
+        return bad_request("标题不能为空");
     }
     match st.hub.rename_chat(&id, req.title.trim()) {
-        Ok(n) => Json(json!({"ok": n > 0})),
-        Err(e) => Json(json!({"error":format!("{e:#}")})),
+        Ok(n) => ok_json(json!({"ok": n > 0})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
-pub async fn delete_chat(
-    State(st): State<ServerState>,
-    Path(id): Path<String>,
-) -> Json<serde_json::Value> {
+pub async fn delete_chat(State(st): State<ServerState>, Path(id): Path<String>) -> Response {
     match st.hub.delete_chat(&id) {
-        Ok(n) => Json(json!({"ok": n > 0})),
-        Err(e) => Json(json!({"error":format!("{e:#}")})),
+        Ok(n) => ok_json(json!({"ok": n > 0})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
 /// 预热：打开会话时把主模型先读进显存，免得第一条消息干等二十秒。
 /// 只发一个两字请求，结果丢弃；失败无所谓（比如服务没开）。
-pub async fn warmup(State(st): State<ServerState>) -> Json<serde_json::Value> {
+pub async fn warmup(State(st): State<ServerState>) -> Response {
     let connection = connection_settings(&st);
     if connection.provider != "ollama" {
-        return Json(json!({ "ok": false, "skipped": "only ollama needs warmup" }));
+        // 不是失败：别的厂商没有「加载模型」这一步，前端视作「无需预热」即可
+        return ok_json(json!({ "ok": true, "skipped": "只有 Ollama 需要预热" }));
     }
     let native = uses_native_ollama(&connection, st.ollama_native);
     let base = crate::config::api_base_url(&connection, native);
@@ -124,5 +125,5 @@ pub async fn warmup(State(st): State<ServerState>) -> Json<serde_json::Value> {
         };
         let _ = zhuo_llm::stream_chat_ex(&cfg, &[zhuo_llm::Msg::user("hi")], |_| true).await;
     });
-    Json(json!({ "ok": true, "model": reported }))
+    ok_json(json!({ "ok": true, "model": reported }))
 }

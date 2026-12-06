@@ -26,7 +26,9 @@ pub use vault::{
     reclassify_vault, retag_vault, set_vault,
 };
 
+use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::stream::Stream;
 use serde::Deserialize;
@@ -315,6 +317,43 @@ async fn fetch_google_models(base_url: &str, api_key: &str) -> Result<Vec<String
         .filter_map(|m| m.get("name").and_then(Value::as_str))
         .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
         .collect())
+}
+
+/// 失败响应统一出口：body 恒为 `{"error": "..."}`，**状态码必须是真的**。
+///
+/// 之前 92 处失败一律回 200，代价有三：前端只能靠 body 猜成败、请求日志里
+/// 的 5xx 分支永远不触发、将来接指标也统计不出失败率。
+///
+/// 返回 `Response` 而不是 `(StatusCode, Json<Value>)`，这样 handler 里
+/// 「成功 `ok_json(..)` / 失败 `bad_request(..)`」可以直接混在同一个 match
+/// 的各个分支里，不用每处再补 `.into_response()`。
+pub fn fail(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+/// 成功响应：语义上等价于原来的 `Json(json!(..))`，只补了显式的 200。
+pub fn ok_json(value: Value) -> Response {
+    (StatusCode::OK, Json(value)).into_response()
+}
+
+/// 参数不合法 / 前置条件缺失（缺字段、内容为空、没配置模型）。
+pub fn bad_request(message: impl Into<String>) -> Response {
+    fail(StatusCode::BAD_REQUEST, message)
+}
+
+/// 目标不存在（会话 / 记忆 / 角色卡找不到）。
+pub fn not_found(message: impl Into<String>) -> Response {
+    fail(StatusCode::NOT_FOUND, message)
+}
+
+/// 状态冲突（正在提取中、已经确认过、已存在）。
+pub fn conflict(message: impl Into<String>) -> Response {
+    fail(StatusCode::CONFLICT, message)
+}
+
+/// 本机内部错误（IO / 解析 / 数据库），日志里已经有完整上下文，body 只给一行。
+pub fn internal(message: impl Into<String>) -> Response {
+    fail(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
 
 pub fn sse_error(msg: String) -> Sse<SseStream> {

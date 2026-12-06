@@ -1,10 +1,12 @@
 use axum::extract::{Query, State};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use zhuo_memory::MemoryHit;
 
+use crate::routes::{bad_request, conflict, internal, not_found, ok_json};
 use crate::services::memory_service::{self, MemoryQuery, SummaryOutcome};
 use crate::state::ServerState;
 
@@ -44,12 +46,12 @@ fn memory_payload(hits: &[MemoryHit]) -> Value {
 pub async fn add_memory(
     State(st): State<ServerState>,
     Json(req): Json<AddMemoryRequest>,
-) -> Json<Value> {
+) -> Response {
     let key = st.card_key(&req.card);
     let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match memory_service::add_memory(&store, &key, &req.summary, &req.keywords, req.source_round) {
-        Ok((id, total)) => Json(json!({"ok": true, "id": id, "total": total})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok((id, total)) => ok_json(json!({"ok": true, "id": id, "total": total})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -57,7 +59,7 @@ pub async fn add_memory(
 pub async fn search_memories(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<Value> {
+) -> Response {
     let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
     let query = q.get("q").cloned().unwrap_or_default();
     let limit = q
@@ -80,7 +82,7 @@ pub async fn search_memories(
             uncertain,
             unprocessed,
             memories,
-        }) => Json(json!({
+        }) => ok_json(json!({
             "total": total,
             "uncertain": uncertain,
             "unprocessed": unprocessed,
@@ -94,8 +96,8 @@ pub async fn search_memories(
                 "confidence": hit.confidence(),
             })).collect::<Vec<_>>(),
         })),
-        Ok(MemoryQuery::Search(hits)) => Json(memory_payload(&hits)),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok(MemoryQuery::Search(hits)) => ok_json(memory_payload(&hits)),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -104,14 +106,14 @@ pub async fn delete_memory(
     State(st): State<ServerState>,
     axum::extract::Path(id): axum::extract::Path<i64>,
     Query(q): Query<HashMap<String, String>>,
-) -> Json<Value> {
+) -> Response {
     let card = q.get("card").cloned().unwrap_or_default();
     let key = st.card_key(&card);
     let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match memory_service::delete_memory(&store, &key, id) {
-        Ok((0, total)) => Json(json!({"error": "没有找到这条记忆", "total": total})),
-        Ok((_, total)) => Json(json!({"ok": true, "total": total})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        Ok((0, _)) => not_found("没有找到这条记忆"),
+        Ok((_, total)) => ok_json(json!({"ok": true, "total": total})),
+        Err(e) => internal(format!("{e:#}")),
     }
 }
 
@@ -119,29 +121,35 @@ pub async fn delete_memory(
 pub async fn summarize(
     State(st): State<ServerState>,
     Json(req): Json<SummarizeRequest>,
-) -> Json<Value> {
+) -> Response {
     let key = st.card_key(&req.card);
     let chat = if req.chat.trim().is_empty() {
         match st.hub.list_chats(Some(&key)) {
             Ok(chats) => match chats.first() {
                 Some(chat) => chat.id.clone(),
-                None => return Json(json!({"ok": false, "skipped": "该角色还没有会话"})),
+                None => return conflict("该角色还没有会话").into_response(),
             },
-            Err(e) => return Json(json!({"error": format!("{e:#}")})),
+            Err(e) => return internal(format!("{e:#}")).into_response(),
         }
     } else {
         req.chat.clone()
     };
     match memory_service::summarize_card(&st, &key, &chat, req.force).await {
-        Ok(SummaryOutcome::Disabled) => Json(json!({"error": "未选择记忆提取模型，自动提取关闭"})),
-        Ok(SummaryOutcome::Busy) => {
-            Json(json!({"ok": false, "skipped": "该卡正在提取中，请稍后再试"}))
+        // 没配提取模型是配置缺失，不是内部错误
+        Ok(SummaryOutcome::Disabled) => {
+            bad_request("未选择记忆提取模型，自动提取关闭").into_response()
         }
-        Ok(SummaryOutcome::Skipped) => Json(json!({
-            "ok": false,
-            "skipped": "没有可整理的新对话，或模型输出不可解析（原因见 backend.log）"
-        })),
-        Ok(SummaryOutcome::Completed(summary)) => Json(json!({"ok": true, "summary": summary})),
-        Err(e) => Json(json!({"error": format!("{e:#}")})),
+        // 同一张卡正在提取：再点一次不该当成失败，但也确实没做事
+        Ok(SummaryOutcome::Busy) => conflict("该卡正在提取中，请稍后再试").into_response(),
+        // 没有新对话不算错，前端据此提示「这次没有可整理的内容」
+        Ok(SummaryOutcome::Skipped) => ok_json(json!({
+            "ok": true,
+            "skipped": "没有可整理的新对话，或模型输出不可解析"
+        }))
+        .into_response(),
+        Ok(SummaryOutcome::Completed(summary)) => {
+            ok_json(json!({"ok": true, "summary": summary})).into_response()
+        }
+        Err(e) => internal(format!("{e:#}")).into_response(),
     }
 }

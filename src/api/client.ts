@@ -101,7 +101,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<ApiResu
       typeof payload.error === 'string'
         ? payload.error
         : `HTTP ${response.status}`;
-    throw new Error(message);
+    // 统一按「返回值里带 error」交给调用方，而不是 throw：调用方一律用 isApiError 判分支，
+    // 这样后端把失败从 200 改成 4xx/5xx 时，前端不需要跟着改控制流。
+    return { error: message } as ApiResult<T>;
   }
   return payload as ApiResult<T>;
 }
