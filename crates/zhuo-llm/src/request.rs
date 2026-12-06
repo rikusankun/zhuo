@@ -133,5 +133,9 @@ pub(crate) fn ollama_native_body(cfg: &StreamConfig<'_>, messages: &[Msg], num_g
     if let Some(keep) = cfg.keep_alive {
         body["keep_alive"] = json!(keep);
     }
+    // 思考模型必须显式关掉思维链：否则 num_predict 被思考吃光，正文为空串。
+    if let Some(think) = cfg.think {
+        body["think"] = json!(think);
+    }
     body
 }

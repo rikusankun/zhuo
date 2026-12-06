@@ -83,6 +83,7 @@ async fn reasoning_eating_the_budget_reports_a_clear_error() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -113,6 +114,7 @@ async fn empty_content_without_reasoning_is_not_an_error() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -328,6 +330,7 @@ async fn upstream_http_error_includes_response_body() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(99),
+        think: None,
         ollama_native: true,
         keep_alive: None,
         stop: None,
@@ -378,6 +381,7 @@ async fn stream_chat_ex_collects_usage_and_dumps_bytes() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -439,6 +443,7 @@ async fn abort_mid_stream_keeps_partial_content() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -506,6 +511,7 @@ async fn native_channel_sends_num_gpu_and_parses_ndjson() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(0),
+        think: None,
         ollama_native: true,
         keep_alive: None,
         stop: None,
@@ -525,6 +531,84 @@ async fn native_channel_sends_num_gpu_and_parses_ndjson() {
     assert_eq!(req["options"]["num_gpu"], 0, "提取模型强制纯 CPU");
     assert_eq!(req["options"]["num_predict"], 64);
     assert_eq!(req["stream"], true);
+}
+
+/// 关思考必须落在请求体**顶层** `think`，不是 `options.think`。
+/// GLM-4.7-Flash / qwen3 是思考模型，思维链会把 num_predict 吃光，
+/// `message.content` 返回空串 —— 上层只能看到「卡片不可解析」，日志里没有错误。
+#[tokio::test]
+async fn native_channel_sends_top_level_think_false() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"好\"},\"done\":false}\n",
+        "{\"done\":true}\n",
+    )
+    .as_bytes()
+    .to_vec();
+    let (base, captured) = capture_mock_server(body).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: Some(64),
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: Some(12),
+        think: Some(false),
+        ollama_native: true,
+        keep_alive: None,
+        stop: None,
+    };
+    stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    assert_eq!(req["think"], false, "顶层 think:false 才能关掉思维链");
+    assert!(
+        req["options"].get("think").is_none(),
+        "think 不能跑到 options 里，Ollama 不认"
+    );
+}
+
+/// 不显式指定时不能凭空塞 think 字段：云端 OpenAI 兼容端点对未知参数可能报错。
+#[tokio::test]
+async fn native_channel_omits_think_when_unset() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"好\"},\"done\":false}\n",
+        "{\"done\":true}\n",
+    )
+    .as_bytes()
+    .to_vec();
+    let (base, captured) = capture_mock_server(body).await;
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        think: None,
+        ollama_native: true,
+        keep_alive: None,
+        stop: None,
+    };
+    stream_chat_ex(&cfg, &[Msg::user("hi")], |_| true)
+        .await
+        .unwrap();
+    let req = request_json(&captured);
+    assert!(req.get("think").is_none(), "没设就不要写字段");
 }
 
 /// 原生通道按字节缓冲：中文被逐字节分包也不会切出半个 UTF-8 字符
@@ -552,6 +636,7 @@ async fn native_channel_survives_byte_by_byte_utf8_split() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(99),
+        think: None,
         ollama_native: true,
         keep_alive: None,
         stop: None,
@@ -581,6 +666,7 @@ async fn compat_channel_also_carries_options_num_gpu() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: Some(99),
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -624,6 +710,7 @@ async fn first_token_deadline_returns_a_distinct_timeout_error() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -686,6 +773,7 @@ async fn first_token_deadline_does_not_limit_later_generation() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -720,6 +808,7 @@ async fn compat_channel_sends_stop_strings() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: Some(&stop_strings),
@@ -750,6 +839,7 @@ async fn stop_none_omits_field() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: None,
@@ -784,6 +874,7 @@ async fn stop_empty_omits_field() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: Some(empty),
@@ -825,6 +916,7 @@ async fn compat_channel_truncates_stop_to_four() {
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu: None,
+        think: None,
         ollama_native: false,
         keep_alive: None,
         stop: Some(&stop_strings),

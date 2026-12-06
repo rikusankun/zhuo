@@ -368,6 +368,9 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
                 ollama_native: native,
                 keep_alive: Some("30m"),
                 stop: Some(&stop_strings),
+                // 本地思考模型（GLM-4.7-Flash / qwen3）不关思考会返回空正文。
+                // 云端走 SSE，这个字段根本不会进请求体，设了无害。
+                think: (connection_clone.provider == "ollama").then_some(false),
             };
             // 首字超时按通道区分：本地大模型冷加载要读十几 GB 权重（实测 19GB 模型
             // 首次进显存远超 30 秒），云端只是网络往返，卡住就是真挂了。
@@ -691,6 +694,7 @@ pub async fn warmup(State(st): State<ServerState>) -> Json<serde_json::Value> {
             ollama_native: native,
             keep_alive: Some("30m"),
             stop: None,
+            think: (connection.provider == "ollama").then_some(false),
         };
         let _ = zhuo_llm::stream_chat_ex(&cfg, &[zhuo_llm::Msg::user("hi")], |_| true).await;
     });

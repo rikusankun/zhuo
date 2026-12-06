@@ -222,6 +222,7 @@ pub async fn stream_chat(
         ollama_native: false,
         keep_alive: None,
         stop: None,
+        think: None,
     };
     stream_chat_ex(&cfg, messages, on_token).await.map(|_| ())
 }

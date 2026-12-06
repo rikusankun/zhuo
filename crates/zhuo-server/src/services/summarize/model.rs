@@ -56,6 +56,10 @@ pub(crate) async fn call_model(
         ollama_native: native,
         keep_alive: None,
         stop: None,
+        // 提取必须关思考：GLM-4.7-Flash / qwen3 是思考模型，开着会把 num_predict
+        // 全烧在思维链上，正文返回空串 —— 表现就是「卡片不可解析」，还查不出原因。
+        // 云端走 SSE 时这个字段不会进请求体，设了无害。
+        think: Some(false),
     };
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(240),

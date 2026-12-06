@@ -85,6 +85,12 @@ pub struct StreamConfig<'a> {
     /// OpenAI 兼容层最多 4 个，内部自动截断；Ollama 原生无此限制。
     pub keep_alive: Option<&'a str>,
     pub stop: Option<&'a [String]>,
+    /// Ollama 原生 `think` 参数。`Some(false)` 会写进请求体顶层 `think: false`，
+    /// 关掉思考模型的思维链。
+    ///
+    /// GLM-4.7-Flash、qwen3 这类思考模型若不关，会把 num_predict 全烧在思考上，
+    /// `message.content` 返回空串 —— 表现就是「卡片不可解析」，且日志里什么都没有。
+    pub think: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
