@@ -1,14 +1,21 @@
 //! zhuo-server：axum 后端，对接 React 前端与本地 Ollama。
 //!
-//! 环境变量（全部可选）：
-//!   ZHUO_API_BASE   推理端点（默认 zhuo_llm::DEFAULT_BASE = http://localhost:11434/v1）
-//!   ZHUO_API_KEY    API key（默认 "ollama"，Ollama 不校验）
-//!   ZHUO_MODEL      模型名
+//! 连接配置只有一个来源：`config::connection_settings()`，优先级
+//! **网页设置面板 > 环境变量 > 内置默认**（某字段面板没填过才吃环境变量）。
+//! 面板里的值存在全局库的 `connection` 设置项。
+//! 连接相关环境变量（可选，全部可由面板覆盖）：
+//!   ZHUO_API_BASE   OpenAI 兼容地址（如 http://127.0.0.1:11434/v1）
+//!   ZHUO_API_KEY    接口 key（Ollama 随便填）
+//!   ZHUO_MODEL      主聊天模型名（不设则留空，前端显示「未配置模型」）
+//!   ZHUO_SUMMARY_MODEL 记忆提取模型名（不设则自动提取关闭）
+//!   ZHUO_MAIN_NUM_GPU  主模型 GPU 层数
+//! 其余环境变量只影响运行参数（全部可选）：
 //!   ZHUO_CARDS_DIR  角色卡目录（默认 examples/）
 //!   ZHUO_WORLD      世界设定 JSON（默认 examples/world.json）
 //!   ZHUO_DB         SQLite 记忆库路径（默认 zhuo.db，蓝图低配轨）
 //!   ZHUO_PORT       监听端口（默认 1120）
 //!   ZHUO_NO_USAGE=1 不请求 stream_options.include_usage
+//!   ZHUO_DIST       前端产物目录（默认找 ./dist 或 exe 同级 dist；找到就直接托管）
 
 mod config;
 mod history_formatter;
@@ -18,39 +25,64 @@ mod providers;
 mod routes;
 pub mod services;
 mod state;
+mod static_files;
 mod system_prompt;
+
+#[cfg(test)]
+mod contract_tests;
 
 #[cfg(test)]
 mod prompt_tests;
 
 use axum::body::Body;
-use axum::extract::Request;
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Router};
 
-/// 纯 Web 形态下允许的本机 Vite 前端来源。
-const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:3020", "http://127.0.0.1:3020"];
+/// 允许跨域的来源：前端可能跑在 Vite（3020），也可能由本服务自己托管（同端口）。
+#[derive(Clone)]
+struct CorsAllow {
+    origins: Vec<String>,
+}
 
-fn allowed_origin_header(origin: &str) -> Option<HeaderValue> {
-    ALLOWED_ORIGINS
-        .contains(&origin)
-        .then(|| HeaderValue::from_str(origin).expect("known origins are valid header values"))
+impl CorsAllow {
+    fn for_port(port: u16) -> Self {
+        Self {
+            origins: vec![
+                "http://localhost:3020".to_string(),
+                "http://127.0.0.1:3020".to_string(),
+                format!("http://localhost:{port}"),
+                format!("http://127.0.0.1:{port}"),
+            ],
+        }
+    }
+
+    fn header(&self, origin: &str) -> Option<HeaderValue> {
+        self.origins
+            .iter()
+            .any(|allowed| allowed == origin)
+            .then(|| HeaderValue::from_str(origin).expect("known origins are valid header values"))
+    }
 }
 
 /// 手写 CORS（不引 tower-http，尊重「能自己写 50 行就不引依赖」红线）。
 /// - 带 Origin 且不是白名单：直接 403，连预检也不放行（拒绝其他任何源）；
 /// - 带白名单 Origin：只回该具体源 + Vary: Origin，不再用通配符；
 /// - 不带 Origin：同源 GET / 健康检查 / 本地脚本，按同源请求放行且不追加 CORS 头。
-async fn cors(req: Request<Body>, next: Next) -> Response {
+async fn cors(
+    State(allow): State<CorsAllow>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
     let origin = req
         .headers()
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let allowed_origin = origin.as_deref().and_then(allowed_origin_header);
+    let allowed_origin = origin.as_deref().and_then(|o| allow.header(o));
 
     if origin.is_some() && allowed_origin.is_none() {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
@@ -85,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1120);
     let connection = crate::config::connection_settings(&st);
+    let dist = static_files::locate();
 
     println!("酌 / zhuo-server");
     let configured = !connection.base_url.trim().is_empty() && !connection.model.trim().is_empty();
@@ -96,6 +129,10 @@ async fn main() -> anyhow::Result<()> {
         println!("  模型       : 尚未配置推理服务，请在设置面板中连接");
     }
     println!("  角色卡目录 : {:?}", st.cards_dir);
+    println!(
+        "  配置来源   : {}（面板 > 环境变量 > 内置默认）",
+        crate::config::config_source(&st)
+    );
     println!(
         "  数据目录   : {}（global 全局库 + chats/<会话>/chat.db）",
         st.layout.root().display()
@@ -111,10 +148,6 @@ async fn main() -> anyhow::Result<()> {
         );
     } else {
         println!("  提取模型   : 未启用（可在设置面板选择记忆提取模型）");
-    }
-    if configured && std::env::var("ZHUO_MODEL").is_err() && connection.model == "qwen2.5-coder:3b"
-    {
-        println!("  [提示] 未设置 ZHUO_MODEL，默认 qwen2.5-coder:3b；本机缓存的完整名可用 ollama list 查看");
     }
     println!(
         "  GPU 分流     : 主模型 num_gpu={} / 提取模型 num_gpu={}",
@@ -138,8 +171,9 @@ async fn main() -> anyhow::Result<()> {
         println!("  推理通道     : 未配置，请先在设置面板中填写服务地址与模型");
     }
 
+    // 没找到 dist 时 fallback 仍会回 "/" 的健康检查 JSON，行为与旧版一致。
+    let spa_root = dist.clone();
     let app = Router::new()
-        .route("/", get(routes::index))
         .route("/api/cards", get(routes::cards).post(routes::create_card))
         .route("/api/cards/import", post(routes::import_card))
         .route("/api/cards/:id", axum::routing::delete(routes::delete_card))
@@ -158,7 +192,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/compatibility/preset", post(routes::import_preset))
         .route("/api/compatibility/regex", post(routes::import_regex))
         .route("/api/chat", post(routes::chat::chat))
-        .route("/api/warmup", post(routes::chat::warmup))
+        .route("/api/warmup", post(routes::warmup))
         .route(
             "/api/chats",
             get(routes::list_chats).post(routes::create_chat),
@@ -204,10 +238,25 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/notes", get(routes::list_notes))
         .route("/api/vault/promote", post(routes::promote_note))
         .route("/api/vault/import", post(routes::import_vault))
-        .layer(middleware::from_fn(cors))
+        // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
+        .fallback(move |uri: Uri| {
+            let root = spa_root.clone();
+            async move { static_files::serve(root.as_deref(), uri.path()).await }
+        })
+        .layer(middleware::from_fn_with_state(
+            CorsAllow::for_port(port),
+            cors,
+        ))
         .with_state(st.clone());
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    match &dist {
+        Some(dir) => println!(
+            "  前端       : {}（已内置托管，无需 Node）",
+            dir.display()
+        ),
+        None => println!("  前端       : 未找到 dist/，仅提供 API（开发请用 npm run dev）"),
+    }
     println!("  监听       : http://127.0.0.1:{port}");
 
     // 启动时顺手清一次：上次删除会话时被 Obsidian 占住、没移走的书
@@ -240,10 +289,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allows_only_local_vite_origins() {
-        assert!(allowed_origin_header("http://localhost:3020").is_some());
-        assert!(allowed_origin_header("http://127.0.0.1:3020").is_some());
-        assert!(allowed_origin_header("http://192.168.1.2:3020").is_none());
-        assert!(allowed_origin_header("https://localhost:3020").is_none());
+    fn allows_local_vite_and_self_origin_only() {
+        let allow = CorsAllow::for_port(1120);
+        assert!(allow.header("http://localhost:3020").is_some(), "Vite 开发源应放行");
+        assert!(allow.header("http://127.0.0.1:3020").is_some(), "Vite 开发源应放行");
+        assert!(
+            allow.header("http://127.0.0.1:1120").is_some(),
+            "后端自己托管前端时，同源 POST 会带 Origin，必须放行"
+        );
+        assert!(allow.header("http://localhost:1120").is_some(), "同上，localhost 写法");
+        assert!(allow.header("http://192.168.1.2:3020").is_none(), "局域网来源应拒绝");
+        assert!(allow.header("https://localhost:3020").is_none(), "非 http 应拒绝");
+        assert!(allow.header("http://127.0.0.1:9999").is_none(), "其他端口应拒绝");
     }
 }

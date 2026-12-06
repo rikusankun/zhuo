@@ -1,0 +1,268 @@
+//! 前后端契约检查（整改方案 P5）。
+//!
+//! 为什么不是 `ts-rs` 全量生成：后端响应大多是即席 `serde_json::json!`，没有 DTO，
+//! 真要做到「前端不手写字段」得先把二十多个响应结构体补出来、改遍全部 handler，
+//! 那是独立一轮的活。这里先锁住最容易漂移的两件事，让 `cargo test` 替我们发现：
+//!
+//! 1. **路由表 ↔ `src/api/client.ts`**：前端调了一个后端没有的路径（或反过来新增了
+//!    路径却没接前端）立即失败。
+//! 2. **请求 DTO 字段 ↔ TS 类型字段**：`ChatRequest` / `ChatImage` / `ConnectionSettings`
+//!    的字段名与前端类型逐一对齐，防止后端改名、前端还在发旧字段。
+//!
+//! 只读源码、不起服务、不依赖网络。
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+fn repo_file(relative: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("读不到 {}（{}）：{e}", relative, path.display()))
+}
+
+/// `main.rs` 里 `.route("...")` 的路径集合。
+fn routes_in_main() -> BTreeSet<String> {
+    let src = repo_file("crates/zhuo-server/src/main.rs");
+    let mut out = BTreeSet::new();
+    let mut rest = src.as_str();
+    while let Some(idx) = rest.find(".route(") {
+        rest = &rest[idx + ".route(".len()..];
+        if let Some(start) = rest.find('"') {
+            let after = &rest[start + 1..];
+            if let Some(end) = after.find('"') {
+                out.insert(after[..end].to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `client.ts` 里出现过的 `/api/...` 路径（query 去掉，`${...}` 归一成 `:x`）。
+fn paths_in_client() -> BTreeSet<String> {
+    let src = repo_file("src/api/client.ts");
+    let mut out = BTreeSet::new();
+    let mut rest = src.as_str();
+    while let Some(idx) = rest.find("/api/") {
+        rest = &rest[idx..];
+        let mut end = rest.len();
+        let mut depth = 0i32;
+        let chars: Vec<char> = rest.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[i];
+            if ch == '$' && chars.get(i + 1) == Some(&'{') {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            if depth > 0 {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+            if ch == '\'' || ch == '"' || ch == '`' || ch.is_whitespace() || ch == ')' || ch == ',' {
+                end = rest.char_indices().nth(i).map(|(b, _)| b).unwrap_or(rest.len());
+                break;
+            }
+            i += 1;
+        }
+        let mut path = rest[..end].to_string();
+        if let Some(q) = path.find('?') {
+            path.truncate(q);
+        }
+        // `/api/cards/${encodeURIComponent(id)}` / `/api/compatibility/${kind}`
+        while let (Some(open), Some(close)) = (path.find("${"), path.find('}')) {
+            path.replace_range(open..=close, ":x");
+        }
+        out.insert(path);
+        rest = &rest[end.max(1)..];
+    }
+    out
+}
+
+/// 把路径里的参数名统一成 `:`，这样 `:id` 与 `:x` 视为同一形状。
+fn shape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut in_param = false;
+    for ch in path.chars() {
+        if ch == ':' {
+            in_param = true;
+            out.push(':');
+        } else if in_param && (ch == '/' || ch == '?') {
+            in_param = false;
+            out.push(ch);
+        } else if !in_param {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 后端有、前端暂时不调（运维/调试用），每条都要写明理由。
+const SERVER_ONLY: &[(&str, &str)] = &[
+    ("/api/ollama/tags", "Ollama 模型清单，前端改走 /api/connection/models"),
+    ("/api/reset", "清库调试入口，界面不暴露"),
+    ("/api/vault/reclassify", "笔记重分类维护入口"),
+    ("/api/vault/retag", "笔记重打标维护入口"),
+    ("/api/vault/entity-probe", "实体探测调试入口"),
+];
+
+/// 前端用动态段拼出来的路径，展开成实际路由后比对。
+const CLIENT_EXPANSIONS: &[(&str, &[&str])] = &[(
+    "/api/compatibility/:x",
+    &[
+        "/api/compatibility/worldbook",
+        "/api/compatibility/preset",
+        "/api/compatibility/regex",
+    ],
+)];
+
+#[test]
+fn every_client_path_exists_on_the_server() {
+    let server: BTreeSet<String> = routes_in_main().iter().map(|p| shape(p)).collect();
+    let mut client: BTreeSet<String> = paths_in_client().iter().map(|p| shape(p)).collect();
+    for (pattern, expanded) in CLIENT_EXPANSIONS {
+        if client.remove(&shape(pattern)) {
+            client.extend(expanded.iter().map(|p| shape(p)));
+        }
+    }
+    let missing: Vec<&String> = client.difference(&server).collect();
+    assert!(
+        missing.is_empty(),
+        "前端调用了后端没有的路径（会造成 404）：{missing:?}\n后端现有：{server:?}"
+    );
+}
+
+#[test]
+fn every_server_path_is_used_or_declared_server_only() {
+    let server: BTreeSet<String> = routes_in_main().iter().map(|p| shape(p)).collect();
+    let mut client: BTreeSet<String> = paths_in_client().iter().map(|p| shape(p)).collect();
+    for (pattern, expanded) in CLIENT_EXPANSIONS {
+        if client.remove(&shape(pattern)) {
+            client.extend(expanded.iter().map(|p| shape(p)));
+        }
+    }
+    let server_only: BTreeSet<String> = SERVER_ONLY.iter().map(|(p, _)| shape(p)).collect();
+    let unused: Vec<&String> = server
+        .difference(&client)
+        .filter(|p| !server_only.contains(*p))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "后端有路由但前端没接，也没进 SERVER_ONLY 白名单：{unused:?}"
+    );
+}
+
+#[test]
+fn server_only_list_does_not_rot() {
+    let server: BTreeSet<String> = routes_in_main().iter().map(|p| shape(p)).collect();
+    let stale: Vec<&str> = SERVER_ONLY
+        .iter()
+        .map(|(p, _)| *p)
+        .filter(|p| !server.contains(&shape(p)))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "SERVER_ONLY 里这些路径后端已经没有了，白名单要跟着删：{stale:?}"
+    );
+}
+
+/// 取出 Rust 侧 `pub struct NAME { pub field: ... }` 的字段名。
+fn rust_fields(file: &str, name: &str) -> BTreeSet<String> {
+    let src = repo_file(file);
+    let header = format!("pub struct {name} {{");
+    let start = src
+        .find(&header)
+        .unwrap_or_else(|| panic!("{file} 里找不到 {header}"));
+    let body = &src[start + header.len()..];
+    let end = body.find("\n}").expect("struct 没有收尾大括号");
+    body[..end]
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line.strip_prefix("pub ")?;
+            let (field, _) = rest.split_once(':')?;
+            Some(field.trim().to_string())
+        })
+        .collect()
+}
+
+/// 取出 TS 侧 `export type NAME = { field: T }` 的字段名。
+fn ts_fields(name: &str) -> BTreeSet<String> {
+    let src = repo_file("src/api/client.ts");
+    let header = format!("export type {name} = {{");
+    let start = src
+        .find(&header)
+        .unwrap_or_else(|| panic!("client.ts 里找不到 {header}"));
+    let body = &src[start + header.len()..];
+    let end = body.find("\n};").expect("TS 类型没有收尾");
+    body[..end]
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.starts_with("//") || line.starts_with("/*") || line.starts_with('*') {
+                return None;
+            }
+            let (field, _) = line.split_once(':')?;
+            let field = field.trim().trim_end_matches('?');
+            if field.is_empty() || field.contains(' ') || field.contains('(') {
+                return None;
+            }
+            Some(field.to_string())
+        })
+        .collect()
+}
+
+/// 前端类型里允许多出来的展示用字段（后端不返回，前端自己算）。目前没有，留口子给后续。
+const TS_ONLY_FIELDS: &[(&str, &str)] = &[];
+
+/// 后端还认、但前端已经不发的旧字段（保留兼容，不算漂移）。
+const RUST_ONLY_FIELDS: &[(&str, &str)] = &[(
+    "ChatRequest",
+    "world_info",
+    // 旧版前端把 World Info 条目放在这里；现在统一走 lore_entries，
+    // 后端留着它是为了老版本页面还能用，新前端不填。
+)];
+
+#[test]
+fn request_dto_fields_match_frontend_types() {
+    let pairs = [
+        ("crates/zhuo-server/src/routes.rs", "ChatRequest", "ChatInput"),
+        ("crates/zhuo-server/src/routes.rs", "ChatImage", "ChatImage"),
+        (
+            "crates/zhuo-server/src/config.rs",
+            "ConnectionSettings",
+            "Connection",
+        ),
+    ];
+    for (file, rust_name, ts_name) in pairs {
+        let rust = rust_fields(file, rust_name);
+        let ts = ts_fields(ts_name);
+        let mut missing_in_ts: Vec<&String> = rust.difference(&ts).collect();
+        missing_in_ts.retain(|f| {
+            !RUST_ONLY_FIELDS
+                .iter()
+                .any(|(ty, field)| *ty == rust_name && *field == f.as_str())
+        });
+        assert!(
+            missing_in_ts.is_empty(),
+            "{rust_name} 的字段 {missing_in_ts:?} 在前端 {ts_name} 里没有，前端会漏发"
+        );
+        let mut ts_only: Vec<&String> = ts.difference(&rust).collect();
+        ts_only.retain(|f| {
+            !TS_ONLY_FIELDS
+                .iter()
+                .any(|(ty, field)| *ty == ts_name && *field == f.as_str())
+        });
+        assert!(
+            ts_only.is_empty(),
+            "前端 {ts_name} 里的 {ts_only:?} 后端 {rust_name} 并不接收，属于无效字段"
+        );
+    }
+}

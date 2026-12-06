@@ -82,8 +82,46 @@ pub fn uses_native_ollama(connection: &ConnectionSettings, enabled: bool) -> boo
     enabled && connection.provider == "ollama"
 }
 
+/// 闲置后不立刻卸载模型。18GB 权重重读要 20~27 秒，比生成一轮还慢，
+/// 所以聊天、提取、预热三处必须用同一个值——**keep_alive 不同也会触发重载**。
+pub const OLLAMA_KEEP_ALIVE: &str = "30m";
+
+impl ConnectionSettings {
+    /// 发给 Ollama 的 `options.num_gpu`：本地 Ollama 才发，云端发不了也无意义。
+    pub fn ollama_num_gpu(&self) -> Option<i64> {
+        (self.provider == "ollama").then_some(self.num_gpu).flatten()
+    }
+
+    /// 发给 Ollama 的 `options.num_ctx`：与本机上下文预算同源。
+    ///
+    /// 不显式下发时 Ollama 用 4096，预算按 8192 算的部分会被上游静默截断；
+    /// 更要紧的是 num_ctx 一变就重载模型，所以聊天和后台提取必须传同一个值。
+    pub fn ollama_num_ctx(&self) -> Option<u32> {
+        (self.provider == "ollama").then(|| self.context_tokens.unwrap_or(4096))
+    }
+}
+
+/// 已被前端屏蔽的 key 占位符，读回来时不能当成用户填的真 key
+const MASKED_KEY: &str = "••••••••";
+
+/// 连接配置的唯一来源。优先级：**设置面板 > 环境变量 > 内置默认**。
+///
+/// 规则只有一条：某字段面板里存过非空值就以面板为准，没存过才回退到环境变量。
+/// 三处曾经互相打架的地方现在由这里收口——`main.rs` 的启动日志、
+/// 每个请求用的 `ConnectionSettings`、以及前端「配置来源」标记，都读这一个函数。
 pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
-    // 空白默认：settings 表里 connection 不存在就是不存在，不回退读环境变量
+    let mut cfg = env_defaults_from(|key| std::env::var(key).ok());
+    if let Some(saved) = saved_connection(st) {
+        apply_saved(&mut cfg, saved);
+    }
+    if cfg.provider == "ollama" {
+        cfg.base_url = ollama_root(&cfg.base_url);
+    }
+    cfg
+}
+
+/// 环境变量层 + 内置默认。抽成闭包入参，单测可以直接喂输入，不必改进程环境。
+fn env_defaults_from(get: impl Fn(&str) -> Option<String>) -> ConnectionSettings {
     let mut cfg = ConnectionSettings {
         provider: String::new(),
         base_url: String::new(),
@@ -101,49 +139,90 @@ pub fn connection_settings(st: &ServerState) -> ConnectionSettings {
         repetition_penalty: 0.0,
         context_tokens: None,
     };
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    let raw_saved = mem.get_setting("connection").ok().flatten();
-    let saved = raw_saved.and_then(|s| serde_json::from_str::<ConnectionSettings>(&s).ok());
-    if let Some(saved) = saved {
-        cfg.provider = saved.provider;
-        if !saved.base_url.trim().is_empty() {
-            cfg.base_url = saved.base_url;
-        }
-        if !saved.model.trim().is_empty() {
-            cfg.model = saved.model;
-        }
-        cfg.summary_model = saved.summary_model;
-        cfg.summary_base_url = saved.summary_base_url;
-        cfg.summary_num_gpu = saved.summary_num_gpu;
-        cfg.num_gpu = saved.num_gpu;
-        if !saved.api_key.trim().is_empty() && saved.api_key != "••••••••" {
-            // 界面上填的 key 优先级高于环境变量：环境变量只是首次启动的默认值，
-            // 否则用户改了设置却仍被 .env 里的旧 key 覆盖，接口会一直 401。
-            cfg.api_key = saved.api_key;
-        }
-        cfg.temperature = saved.temperature;
-        cfg.max_tokens = saved.max_tokens;
-        cfg.top_p = saved.top_p;
-        cfg.frequency_penalty = saved.frequency_penalty;
-        cfg.presence_penalty = saved.presence_penalty;
-        cfg.repetition_penalty = saved.repetition_penalty;
-        cfg.context_tokens = saved.context_tokens;
+    let text = |key: &str| {
+        get(key)
+            .map(|raw| raw.trim().to_string())
+            .filter(|raw| !raw.is_empty())
+    };
+    if let Some(v) = text("ZHUO_API_BASE") {
+        cfg.base_url = v;
     }
-    if !cfg.provider.is_empty() && cfg.provider == "ollama" {
-        cfg.base_url = ollama_root(&cfg.base_url);
+    if let Some(v) = text("ZHUO_API_KEY") {
+        cfg.api_key = v;
+    }
+    // 模型名没设就保持空：前端据此显示「未配置模型」的引导态
+    if let Some(v) = text("ZHUO_MODEL") {
+        cfg.model = v;
+    }
+    if let Some(v) = text("ZHUO_SUMMARY_MODEL") {
+        cfg.summary_model = v;
+    }
+    if let Some(n) = get("ZHUO_MAIN_NUM_GPU").and_then(|raw| raw.trim().parse::<i64>().ok()) {
+        cfg.num_gpu = Some(n);
     }
     cfg
 }
 
+/// 面板里存过的那份设置。取完就释放锁，不跨到任何 `hub.*` 调用。
+fn saved_connection(st: &ServerState) -> Option<ConnectionSettings> {
+    let raw = {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        mem.get_setting("connection").ok().flatten()
+    };
+    raw.and_then(|s| serde_json::from_str::<ConnectionSettings>(&s).ok())
+}
+
+/// 面板覆盖环境变量。同样遵循「非空才覆盖」，所以面板里没动过的字段继续吃环境变量。
+fn apply_saved(cfg: &mut ConnectionSettings, saved: ConnectionSettings) {
+    if !saved.provider.trim().is_empty() {
+        cfg.provider = saved.provider;
+    }
+    if !saved.base_url.trim().is_empty() {
+        cfg.base_url = saved.base_url;
+    }
+    if !saved.model.trim().is_empty() {
+        cfg.model = saved.model;
+    }
+    if !saved.summary_model.trim().is_empty() {
+        cfg.summary_model = saved.summary_model;
+    }
+    if !saved.summary_base_url.trim().is_empty() {
+        cfg.summary_base_url = saved.summary_base_url;
+    }
+    if saved.summary_num_gpu.is_some() {
+        cfg.summary_num_gpu = saved.summary_num_gpu;
+    }
+    if saved.num_gpu.is_some() {
+        cfg.num_gpu = saved.num_gpu;
+    }
+    if !saved.api_key.trim().is_empty() && saved.api_key != MASKED_KEY {
+        // 界面上填的 key 优先级高于环境变量：环境变量只是首次启动的默认值，
+        // 否则用户改了设置却仍被 .env 里的旧 key 覆盖，接口会一直 401。
+        cfg.api_key = saved.api_key;
+    }
+    cfg.temperature = saved.temperature;
+    cfg.max_tokens = saved.max_tokens;
+    cfg.top_p = saved.top_p;
+    cfg.frequency_penalty = saved.frequency_penalty;
+    cfg.presence_penalty = saved.presence_penalty;
+    cfg.repetition_penalty = saved.repetition_penalty;
+    cfg.context_tokens = saved.context_tokens;
+}
+
+/// 当前生效配置主要来自哪一层，只用于启动日志和设置面板的提示文案。
+pub fn config_source(st: &ServerState) -> &'static str {
+    if saved_connection(st).is_some() {
+        "面板"
+    } else if std::env::var("ZHUO_MODEL").is_ok() || std::env::var("ZHUO_API_BASE").is_ok() {
+        "环境变量"
+    } else {
+        "内置默认"
+    }
+}
+
 pub fn api_key_source(st: &ServerState) -> &'static str {
-    // 顺序与 connection_settings 一致：界面里存过的 key 优先，环境变量其次
-    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    let in_db = mem
-        .get_setting("connection")
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<ConnectionSettings>(&s).ok())
-        .map(|c| !c.api_key.trim().is_empty() && c.api_key != "••••••••")
+    let in_db = saved_connection(st)
+        .map(|c| !c.api_key.trim().is_empty() && c.api_key != MASKED_KEY)
         .unwrap_or(false);
     if in_db {
         "settings"
@@ -184,4 +263,116 @@ pub struct RegexScript {
     pub disabled: bool,
     #[serde(default, alias = "promptOnly")]
     pub prompt_only: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ServerState;
+
+    fn env_from(pairs: &'static [(&'static str, &'static str)]) -> ConnectionSettings {
+        env_defaults_from(move |key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn only_environment_is_used_when_panel_is_empty() {
+        let cfg = env_from(&[
+            ("ZHUO_API_BASE", "http://127.0.0.1:11434"),
+            ("ZHUO_API_KEY", "env-key"),
+            ("ZHUO_MODEL", "env-model"),
+            ("ZHUO_MAIN_NUM_GPU", "13"),
+        ]);
+        assert_eq!(cfg.base_url, "http://127.0.0.1:11434", "环境变量地址应生效");
+        assert_eq!(cfg.api_key, "env-key", "环境变量 key 应生效");
+        assert_eq!(cfg.model, "env-model", "环境变量模型应生效");
+        assert_eq!(cfg.num_gpu, Some(13), "环境变量 GPU 层数应生效");
+
+        assert_eq!(
+            env_from(&[]).model,
+            "",
+            "没有任何来源时模型必须留空（前端据此显示未配置引导态）"
+        );
+    }
+
+    #[test]
+    fn only_panel_is_used_when_environment_is_empty() {
+        let st = ServerState::for_test();
+        {
+            let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+            mem.set_setting(
+                "connection",
+                r#"{"provider":"openai","base_url":"https://panel.example/v1","api_key":"panel-key","model":"panel-model","num_gpu":7}"#,
+            )
+            .expect("写入面板设置");
+        }
+        let resolved = connection_settings(&st);
+        assert_eq!(resolved.provider, "openai", "面板里的 provider 应生效");
+        assert_eq!(resolved.base_url, "https://panel.example/v1", "面板地址应生效");
+        assert_eq!(resolved.api_key, "panel-key", "面板 key 应生效");
+        assert_eq!(resolved.model, "panel-model", "面板模型应生效");
+        assert_eq!(resolved.num_gpu, Some(7), "面板 GPU 层数应生效");
+        assert_eq!(api_key_source(&st), "settings", "来源应标记为面板");
+    }
+
+    #[test]
+    fn panel_wins_over_environment_on_conflict() {
+        let mut cfg = env_from(&[
+            ("ZHUO_API_BASE", "http://env.example/v1"),
+            ("ZHUO_API_KEY", "env-key"),
+            ("ZHUO_MODEL", "env-model"),
+            ("ZHUO_MAIN_NUM_GPU", "13"),
+        ]);
+        let saved: ConnectionSettings = serde_json::from_str(
+            r#"{"provider":"custom","base_url":"https://panel.example/v1","api_key":"panel-key","model":"panel-model","num_gpu":9}"#,
+        )
+        .expect("解析面板设置");
+        apply_saved(&mut cfg, saved);
+
+        assert_eq!(cfg.base_url, "https://panel.example/v1", "冲突时面板地址赢");
+        assert_eq!(cfg.api_key, "panel-key", "冲突时面板 key 赢");
+        assert_eq!(cfg.model, "panel-model", "冲突时面板模型赢");
+        assert_eq!(cfg.num_gpu, Some(9), "冲突时面板 GPU 层数赢");
+    }
+
+    #[test]
+    fn panel_leftovers_do_not_blank_environment_defaults() {
+        let mut cfg = env_from(&[
+            ("ZHUO_API_BASE", "http://env.example/v1"),
+            ("ZHUO_MODEL", "env-model"),
+        ]);
+        // 面板只改过温度，没碰地址与模型
+        let saved: ConnectionSettings =
+            serde_json::from_str(r#"{"temperature":0.9}"#).expect("解析面板设置");
+        apply_saved(&mut cfg, saved);
+
+        assert_eq!(cfg.base_url, "http://env.example/v1", "面板没填地址时应保留环境变量");
+        assert_eq!(cfg.model, "env-model", "面板没填模型时应保留环境变量");
+        assert!((cfg.temperature - 0.9).abs() < 1e-6, "面板改过的温度应生效");
+    }
+
+    #[test]
+    fn masked_key_does_not_override_environment() {
+        let mut cfg = env_from(&[("ZHUO_API_KEY", "env-key")]);
+        let saved: ConnectionSettings =
+            serde_json::from_str(r#"{"api_key":"••••••••"}"#).expect("解析面板设置");
+        apply_saved(&mut cfg, saved);
+        assert_eq!(cfg.api_key, "env-key", "掩码不是真 key，不能盖掉环境变量");
+    }
+
+    #[test]
+    fn blank_environment_values_are_ignored() {
+        let cfg = env_from(&[
+            ("ZHUO_API_BASE", "   "),
+            ("ZHUO_MODEL", ""),
+            ("ZHUO_MAIN_NUM_GPU", "not-a-number"),
+        ]);
+        assert_eq!(cfg.base_url, "", "空白环境变量视为未设置");
+        assert_eq!(cfg.model, "", "空模型名视为未设置");
+        assert_eq!(cfg.num_gpu, None, "非数字的 GPU 层数应被忽略");
+    }
 }

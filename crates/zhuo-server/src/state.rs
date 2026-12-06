@@ -9,9 +9,6 @@ use zhuo_memory::{Layout, MemoryStore, StoreHub};
 
 #[derive(Clone)]
 pub struct ServerState {
-    pub base_url: Arc<String>,
-    pub api_key: Arc<String>,
-    pub model: Arc<String>,
     pub cards_dir: Arc<PathBuf>,
     pub world: Arc<String>,
     pub include_usage: bool,
@@ -21,8 +18,6 @@ pub struct ServerState {
     pub hub: Arc<StoreHub>,
     /// 全局库句柄（设置、世界书、长期记忆、角色状态）
     pub memory: Arc<Mutex<MemoryStore>>,
-    /// 后台提取用的 1B 小模型（ZHUO_SUMMARY_MODEL；为空 = 自动提取关闭）
-    pub summary_model: Arc<String>,
     /// 触发提取的未处理消息条数阈值（ZHUO_SUMMARY_ROUNDS，默认 20）
     ///
     /// 20 条消息约等于 10 轮一问一答。调低会让搬运频繁抢占模型（每次 30 秒起），
@@ -35,8 +30,6 @@ pub struct ServerState {
     inflight_chat: Arc<std::sync::atomic::AtomicUsize>,
     /// 最后一条聊天结束的时间（搬运要等玩家安静一会儿才动）
     last_chat_end: Arc<Mutex<Option<std::time::Instant>>>,
-    /// 主模型 GPU 层数（ZHUO_MAIN_NUM_GPU，默认 15；连接设置可动态覆盖）
-    pub main_num_gpu: i64,
     /// 走 Ollama 原生 /api/chat（默认 true），否则走 /v1/chat/completions
     pub ollama_native: bool,
     /// .env 是否显式配置了 ZHUO_API_KEY（决定连接设置的优先级与来源标注）
@@ -114,12 +107,6 @@ fn dir_has_cards(dir: &Path) -> bool {
     })
 }
 
-/// 解析 GPU 层数；未设置 / 非法值一律回落默认值。
-fn parse_num_gpu(raw: Option<String>, default: i64) -> i64 {
-    raw.and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(default)
-}
-
 fn env_flag(key: &str, default: bool) -> bool {
     match std::env::var(key) {
         Ok(v) => !matches!(
@@ -149,16 +136,12 @@ impl ServerState {
         let memory = hub.global_store();
 
         Ok(Self {
-            base_url: Arc::new(env_or("ZHUO_API_BASE", zhuo_llm::DEFAULT_BASE)),
-            api_key: Arc::new(env_or("ZHUO_API_KEY", zhuo_llm::DEFAULT_API_KEY)),
-            model: Arc::new(env_or("ZHUO_MODEL", "qwen2.5-coder:3b")),
             cards_dir: Arc::new(cards_dir),
             world: Arc::new(world),
             include_usage: std::env::var("ZHUO_NO_USAGE").is_err(),
             layout: Arc::new(layout),
             hub,
             memory,
-            summary_model: Arc::new(std::env::var("ZHUO_SUMMARY_MODEL").unwrap_or_default()),
             summary_rounds: std::env::var("ZHUO_SUMMARY_ROUNDS")
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -166,7 +149,6 @@ impl ServerState {
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_chat_end: Arc::new(Mutex::new(None)),
-            main_num_gpu: parse_num_gpu(std::env::var("ZHUO_MAIN_NUM_GPU").ok(), 15),
             ollama_native: env_flag("ZHUO_OLLAMA_NATIVE", true),
             env_api_key: std::env::var("ZHUO_API_KEY")
                 .map(|v| !v.trim().is_empty())
@@ -174,17 +156,13 @@ impl ServerState {
         })
     }
 
-    /// 自动提取是否开启（ZHUO_SUMMARY_MODEL 已设置）
+    /// 自动提取是否开启（`summary_model` 有值，无论来自设置面板还是 ZHUO_SUMMARY_MODEL）。
+    /// 走 `connection_settings` 这唯一来源，不再自己解析一遍 settings 表。
     pub fn summary_enabled(&self) -> bool {
-        let mem = self.memory.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(Some(raw)) = mem.get_setting("connection") {
-            if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(model) = settings.get("summary_model").and_then(|v| v.as_str()) {
-                    return !model.trim().is_empty();
-                }
-            }
-        }
-        !self.summary_model.trim().is_empty()
+        !crate::config::connection_settings(self)
+            .summary_model
+            .trim()
+            .is_empty()
     }
 
     /// 尝试占用某卡的提取通道；已在提取中返回 false（防并发重复触发）
@@ -330,6 +308,27 @@ impl ServerState {
 }
 
 #[cfg(test)]
+impl ServerState {
+    /// 全内存的测试实例：不读环境变量、不碰磁盘，给需要 `ServerState` 的单元测试用。
+    pub fn for_test() -> Self {
+        Self {
+            cards_dir: Arc::new(PathBuf::from("examples")),
+            world: Arc::new(String::new()),
+            include_usage: true,
+            layout: Arc::new(Layout::new("data")),
+            hub: Arc::new(StoreHub::in_memory().expect("in-memory hub")),
+            memory: Arc::new(Mutex::new(MemoryStore::open_in_memory().expect("in-memory store"))),
+            summary_rounds: 20,
+            extracting: Arc::new(Mutex::new(HashSet::new())),
+            inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_chat_end: Arc::new(Mutex::new(None)),
+            ollama_native: true,
+            env_api_key: false,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -350,21 +349,16 @@ mod tests {
             )
             .unwrap();
         let state = ServerState {
-            base_url: Arc::new("http://127.0.0.1:11434/v1".into()),
-            api_key: Arc::new("ollama".into()),
-            model: Arc::new("environment-main".into()),
             cards_dir: Arc::new(PathBuf::from("examples")),
             world: Arc::new(String::new()),
             include_usage: true,
             layout: Arc::new(Layout::new("data")),
             hub: Arc::new(hub),
             memory: Arc::new(Mutex::new(memory)),
-            summary_model: Arc::new("environment-summary".into()),
             summary_rounds: 4,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_chat_end: Arc::new(Mutex::new(None)),
-            main_num_gpu: 15,
             ollama_native: true,
             env_api_key: false,
         };
@@ -377,15 +371,6 @@ mod tests {
     }
 
     #[test]
-    fn gpu_split_defaults_and_overrides() {
-        assert_eq!(parse_num_gpu(None, 15), 15, "主模型默认15层");
-        assert_eq!(parse_num_gpu(None, 0), 0, "提取模型默认强制 CPU");
-        assert_eq!(parse_num_gpu(Some(" 0 ".into()), 99), 0);
-        assert_eq!(parse_num_gpu(Some("24".into()), 99), 24);
-        assert_eq!(parse_num_gpu(Some("bad".into()), 0), 0, "非法值回落默认");
-    }
-
-    #[test]
     fn native_channel_defaults_on() {
         assert!(env_flag("ZHUO_NON_EXISTENT_FLAG_XYZ", true));
         assert!(!env_flag("ZHUO_NON_EXISTENT_FLAG_XYZ", false));
@@ -395,21 +380,16 @@ mod tests {
     fn chat_priority_marks_busy_then_records_quiet_time() {
         let memory = MemoryStore::open_in_memory().unwrap();
         let state = ServerState {
-            base_url: Arc::new(String::new()),
-            api_key: Arc::new(String::new()),
-            model: Arc::new(String::new()),
             cards_dir: Arc::new(PathBuf::from("examples")),
             world: Arc::new(String::new()),
             include_usage: true,
             layout: Arc::new(Layout::new("data")),
             hub: Arc::new(StoreHub::in_memory().unwrap()),
             memory: Arc::new(Mutex::new(memory)),
-            summary_model: Arc::new(String::new()),
             summary_rounds: 4,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_chat_end: Arc::new(Mutex::new(None)),
-            main_num_gpu: 15,
             ollama_native: true,
             env_api_key: false,
         };
