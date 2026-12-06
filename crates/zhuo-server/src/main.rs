@@ -7,7 +7,7 @@
 //!   ZHUO_API_BASE   OpenAI 兼容地址（如 http://127.0.0.1:11434/v1）
 //!   ZHUO_API_KEY    接口 key（Ollama 随便填）
 //!   ZHUO_MODEL      主聊天模型名（不设则留空，前端显示「未配置模型」）
-//!   ZHUO_SUMMARY_MODEL 记忆提取模型名（不设则自动提取关闭）
+//!   ZHUO_SUMMARY_MODEL 记忆提取模型名（不设 = 跟随主模型，不额外加载权重）
 //!   ZHUO_MAIN_NUM_GPU  主模型 GPU 层数
 //! 其余环境变量只影响运行参数（全部可选）：
 //!   ZHUO_CARDS_DIR  角色卡目录（默认 examples/）
@@ -138,22 +138,23 @@ async fn main() -> anyhow::Result<()> {
         db = %st.layout.global_db().display(),
         "全局库（设置 / 会话索引 / 长期记忆 / 世界书）"
     );
-    if !connection.summary_model.trim().is_empty() {
+    if !connection.extraction_model().is_empty() {
         tracing::info!(
-            model = %connection.summary_model,
+            model = connection.extraction_model(),
+            separate = connection.extraction_is_separate(),
             rounds = st.summary_rounds,
-            "提取模型（按未处理消息轮数自动总结）"
+            "提取模型（留空跟随主模型；按未处理消息轮数自动总结）"
         );
     } else {
-        tracing::warn!("提取模型未启用（可在设置面板选择记忆提取模型）");
+        tracing::warn!("提取模型未启用：主模型也没配，先在设置面板选一个模型");
     }
     tracing::info!(
         main = connection
             .num_gpu
             .map_or_else(|| "自动".to_string(), |n| n.to_string()),
         summary = connection
-            .summary_num_gpu
-            .map_or_else(|| "未设置（按 0 处理）".to_string(), |n| n.to_string()),
+            .extraction_num_gpu()
+            .map_or_else(|| "跟随主模型".to_string(), |n| n.to_string()),
         "GPU 分流 num_gpu"
     );
     if configured {

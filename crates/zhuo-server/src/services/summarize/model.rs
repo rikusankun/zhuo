@@ -53,8 +53,12 @@ pub(crate) async fn call_model(
         presence_penalty: None,
         repetition_penalty: None,
         num_gpu,
+        // 与聊天同一个 num_ctx：背景提取跑完紧接着就是下一轮聊天，
+        // 两边不一致 Ollama 会重载 18GB 权重（20~27 秒），表现就是「打字后卡住不动」。
+        num_ctx: connection.ollama_num_ctx(),
         ollama_native: native,
-        keep_alive: None,
+        // 同样必须和聊天一致：keep_alive 变了也会触发重载。
+        keep_alive: Some(crate::config::OLLAMA_KEEP_ALIVE),
         stop: None,
         // 提取必须关思考：GLM-4.7-Flash / qwen3 是思考模型，开着会把 num_predict
         // 全烧在思维链上，正文返回空串 —— 表现就是「卡片不可解析」，还查不出原因。
@@ -70,17 +74,20 @@ pub(crate) async fn call_model(
     Ok(outcome.content)
 }
 
-/// 调摘要小模型（记忆提取用：默认 CPU，不抢主模型显存；配置了独立地址与层数后可按设置上卡）。
+/// 调摘要模型（记忆提取用）。
+///
+/// 模型名留空即跟随主模型：单机只装一份 18GB 权重，另起一个模型名会让 Ollama
+/// 再加载一份，聊天随即卡 20~27 秒。`num_gpu` 同样跟随主模型——同一个模型换了
+/// `num_gpu` 也会整份重载，比生成本身慢一个数量级。
 pub(crate) async fn call_summary_model(
     st: &ServerState,
     msgs: &[Msg],
     max_tokens: u32,
 ) -> Result<String> {
     let connection = crate::config::connection_settings(st);
-    let model = connection.summary_model.clone();
-    let url = connection.summary_base_url.trim();
-    let endpoint = (!url.is_empty()).then_some(url);
-    let num_gpu = Some(connection.summary_num_gpu.unwrap_or(0));
+    let model = connection.extraction_model().to_string();
+    let endpoint = connection.extraction_base_url();
+    let num_gpu = connection.extraction_num_gpu();
     call_model(st, msgs, &model, max_tokens, num_gpu, 0.0, endpoint).await
 }
 
@@ -91,9 +98,7 @@ pub(crate) async fn call_main_model(
     max_tokens: u32,
 ) -> Result<String> {
     let connection = crate::config::connection_settings(st);
-    let num_gpu = (connection.provider == "ollama")
-        .then_some(connection.num_gpu)
-        .flatten();
+    let num_gpu = connection.ollama_num_gpu();
     call_model(st, msgs, &connection.model, max_tokens, num_gpu, 0.3, None).await
 }
 

@@ -203,7 +203,7 @@ export function SettingsPanel({
       {connection.provider === 'openai' ? (
         <>
           <Field label="主聊天模型" value={connection.model} set={v => setConnection({ ...connection, model: v })} />
-          <Field label="后台记忆提取模型（留空关闭）" value={connection.summary_model} set={v => setConnection({ ...connection, summary_model: v })} />
+          <Field label="后台记忆提取模型（留空跟随主模型）" value={connection.summary_model} set={v => setConnection({ ...connection, summary_model: v })} />
         </>
       ) : (
         <>
@@ -217,7 +217,7 @@ export function SettingsPanel({
           <label>
             后台记忆提取模型
             <select value={connection.summary_model} onChange={e => void saveConnection({ ...connection, summary_model: e.target.value }, false)}>
-              <option value="">关闭自动记忆提取</option>
+              <option value="">跟随主聊天模型（不额外加载权重）</option>
               {!visibleModels.some(m => m.id === connection.summary_model) && connection.summary_model && <option value={connection.summary_model}>{connection.summary_model}</option>}
               {visibleModels.map(model => <option key={model.id} value={model.id}>{model.displayName}</option>)}
             </select>
@@ -228,8 +228,8 @@ export function SettingsPanel({
           </label>
           <label>
             后台模型显存层数
-            <b>{connection.summary_num_gpu ? `${connection.summary_num_gpu} 层` : '纯 CPU'}</b>
-            <input type="range" min="0" max="99" step="1" value={connection.summary_num_gpu ?? 0} onChange={e => void saveConnection({ ...connection, summary_num_gpu: Number(e.target.value) }, false)} />
+            <b>{connection.summary_model ? (connection.summary_num_gpu ? `${connection.summary_num_gpu} 层` : '纯 CPU') : '跟随主模型'}</b>
+            <input type="range" min="0" max="99" step="1" value={connection.summary_num_gpu ?? 0} disabled={!connection.summary_model} onChange={e => void saveConnection({ ...connection, summary_num_gpu: Number(e.target.value) }, false)} />
           </label>
         </>
       )}
@@ -239,7 +239,7 @@ export function SettingsPanel({
         <input type="range" min="0" max="99" step="1" value={connection.num_gpu ?? 0} onChange={e => changeNumGpu(Number(e.target.value))} />
         <button type="button" onClick={() => changeNumGpu(null)} disabled={connection.num_gpu === null} className="ghost auto-gpu">自动</button>
       </label>
-      <small className="settings-help">6GB 显卡建议 12 层；12GB 以上可尝试 99 层。后台提取模型默认纯 CPU；主模型走云端时，可把后台模型也放上显卡。</small>
+      <small className="settings-help">6GB 显卡建议 12 层；12GB 以上可尝试 99 层。后台提取模型留空时完全跟随主模型，只有一份权重在显存里；主模型走云端时，才需要单独填本地模型与层数。</small>
       <div className="panel-section-title">生成参数</div>
       <label>
         温度（temperature）

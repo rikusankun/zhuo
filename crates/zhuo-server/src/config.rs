@@ -89,7 +89,9 @@ pub const OLLAMA_KEEP_ALIVE: &str = "30m";
 impl ConnectionSettings {
     /// 发给 Ollama 的 `options.num_gpu`：本地 Ollama 才发，云端发不了也无意义。
     pub fn ollama_num_gpu(&self) -> Option<i64> {
-        (self.provider == "ollama").then_some(self.num_gpu).flatten()
+        (self.provider == "ollama")
+            .then_some(self.num_gpu)
+            .flatten()
     }
 
     /// 发给 Ollama 的 `options.num_ctx`：与本机上下文预算同源。
@@ -98,6 +100,40 @@ impl ConnectionSettings {
     /// 更要紧的是 num_ctx 一变就重载模型，所以聊天和后台提取必须传同一个值。
     pub fn ollama_num_ctx(&self) -> Option<u32> {
         (self.provider == "ollama").then(|| self.context_tokens.unwrap_or(4096))
+    }
+
+    /// 后台提取真正用的模型：`summary_model` 留空即跟随主模型。
+    ///
+    /// 留空不再等于「关闭提取」——关闭只是「主模型也没配」的自然结果。
+    /// 让用户把同一个模型名抄第二遍的代价是：一旦哪天填进别的小模型，
+    /// Ollama 会在 18GB 主力权重之外再加载一份，聊天立刻卡 20~27 秒。
+    pub fn extraction_model(&self) -> &str {
+        let own = self.summary_model.trim();
+        if own.is_empty() {
+            self.model.trim()
+        } else {
+            own
+        }
+    }
+
+    /// 提取单独指的服务地址。跟随主模型时（模型留空）地址也跟随，否则会出现
+    /// 「地址指向本机 Ollama、模型名却是云端模型」的不通组合。
+    pub fn extraction_base_url(&self) -> Option<&str> {
+        let url = self.summary_base_url.trim();
+        (!url.is_empty() && !self.summary_model.trim().is_empty()).then_some(url)
+    }
+
+    /// 提取用的 GPU 层数。跟随主模型时与聊天保持完全一致，才不会触发重载。
+    pub fn extraction_num_gpu(&self) -> Option<i64> {
+        if self.summary_model.trim().is_empty() {
+            return self.ollama_num_gpu();
+        }
+        Some(self.summary_num_gpu.or(self.num_gpu).unwrap_or(0))
+    }
+
+    /// 后台提取是否另起了一份配置（模型名与主模型不同）。
+    pub fn extraction_is_separate(&self) -> bool {
+        !self.summary_model.trim().is_empty()
     }
 }
 
@@ -312,7 +348,10 @@ mod tests {
         }
         let resolved = connection_settings(&st);
         assert_eq!(resolved.provider, "openai", "面板里的 provider 应生效");
-        assert_eq!(resolved.base_url, "https://panel.example/v1", "面板地址应生效");
+        assert_eq!(
+            resolved.base_url, "https://panel.example/v1",
+            "面板地址应生效"
+        );
         assert_eq!(resolved.api_key, "panel-key", "面板 key 应生效");
         assert_eq!(resolved.model, "panel-model", "面板模型应生效");
         assert_eq!(resolved.num_gpu, Some(7), "面板 GPU 层数应生效");
@@ -350,7 +389,10 @@ mod tests {
             serde_json::from_str(r#"{"temperature":0.9}"#).expect("解析面板设置");
         apply_saved(&mut cfg, saved);
 
-        assert_eq!(cfg.base_url, "http://env.example/v1", "面板没填地址时应保留环境变量");
+        assert_eq!(
+            cfg.base_url, "http://env.example/v1",
+            "面板没填地址时应保留环境变量"
+        );
         assert_eq!(cfg.model, "env-model", "面板没填模型时应保留环境变量");
         assert!((cfg.temperature - 0.9).abs() < 1e-6, "面板改过的温度应生效");
     }
@@ -374,5 +416,58 @@ mod tests {
         assert_eq!(cfg.base_url, "", "空白环境变量视为未设置");
         assert_eq!(cfg.model, "", "空模型名视为未设置");
         assert_eq!(cfg.num_gpu, None, "非数字的 GPU 层数应被忽略");
+    }
+
+    fn cfg_with(json: &str) -> ConnectionSettings {
+        serde_json::from_str::<ConnectionSettings>(json).expect("解析配置")
+    }
+
+    #[test]
+    fn extraction_falls_back_to_main_model() {
+        let cfg = cfg_with(
+            r#"{"provider":"ollama","model":"glm-4.7-flash","num_gpu":12,"context_tokens":8192}"#,
+        );
+        assert_eq!(
+            cfg.extraction_model(),
+            "glm-4.7-flash",
+            "留空应回落主模型，而不是关掉提取"
+        );
+        assert_eq!(
+            cfg.extraction_num_gpu(),
+            Some(12),
+            "跟随主模型时 GPU 层数必须与聊天一致，否则每次提取都要重载权重"
+        );
+        assert_eq!(
+            cfg.extraction_base_url(),
+            None,
+            "跟随主模型时不该单独指地址"
+        );
+        assert!(!cfg.extraction_is_separate());
+    }
+
+    #[test]
+    fn extraction_uses_own_model_when_filled() {
+        let cfg = cfg_with(
+            r#"{"provider":"ollama","model":"main","summary_model":"tagger","summary_base_url":"http://127.0.0.1:11434/","summary_num_gpu":0,"num_gpu":12}"#,
+        );
+        assert_eq!(cfg.extraction_model(), "tagger", "填了就用自己的模型");
+        assert_eq!(
+            cfg.extraction_base_url(),
+            Some("http://127.0.0.1:11434/"),
+            "单独填模型时可以另指地址"
+        );
+        assert_eq!(cfg.extraction_num_gpu(), Some(0), "单独模型用自己的层数");
+        assert!(cfg.extraction_is_separate());
+    }
+
+    #[test]
+    fn extraction_is_off_only_without_any_model() {
+        let cfg = cfg_with("{}");
+        assert_eq!(cfg.extraction_model(), "", "主模型也没配时才是空");
+        assert_eq!(
+            cfg.extraction_num_gpu(),
+            None,
+            "非 ollama 供应商不下发 num_gpu"
+        );
     }
 }

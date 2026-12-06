@@ -29,10 +29,10 @@ pub fn commit_turn(
 
 /// 落库成功后踢一轮后台搬运。
 ///
-/// 前置条件：设置面板里选了提取模型（否则整段跳过，连线程都不起）。
+/// 前置条件：至少配了一个模型（后台模型留空即跟随主模型）。一个都没有才整段跳过。
 /// 提取完成且「提要是空的」或「已落后 24 条以上」时，顺带重压前情提要。
 pub fn spawn_after_turn(st: ServerState, card_key: String, chat_id: String) {
-    if connection_settings(&st).summary_model.trim().is_empty() {
+    if connection_settings(&st).extraction_model().is_empty() {
         return;
     }
     tokio::spawn(async move {

@@ -156,12 +156,12 @@ impl ServerState {
         })
     }
 
-    /// 自动提取是否开启（`summary_model` 有值，无论来自设置面板还是 ZHUO_SUMMARY_MODEL）。
+    /// 自动提取是否开启。`summary_model` 留空表示**跟随主模型**，不是关闭；
+    /// 只有主模型也空着（从没配过模型）才视为关闭。
     /// 走 `connection_settings` 这唯一来源，不再自己解析一遍 settings 表。
     pub fn summary_enabled(&self) -> bool {
         !crate::config::connection_settings(self)
-            .summary_model
-            .trim()
+            .extraction_model()
             .is_empty()
     }
 
@@ -370,6 +370,34 @@ mod tests {
         assert_eq!(connection.summary_model, "selected-summary");
         assert_eq!(connection.num_gpu, Some(27));
         assert!(state.summary_enabled());
+    }
+
+    /// 后台提取模型留空时由主模型兜底：不再要求用户把同一个模型名抄第二遍。
+    #[test]
+    fn summary_enabled_falls_back_to_main_model() {
+        let memory = MemoryStore::open_in_memory().unwrap();
+        memory
+            .set_setting("connection", r#"{"model":"glm-4.7-flash","num_gpu":12}"#)
+            .unwrap();
+        let state = ServerState {
+            cards_dir: Arc::new(PathBuf::from("examples")),
+            world: Arc::new(String::new()),
+            include_usage: true,
+            layout: Arc::new(Layout::new("data")),
+            hub: Arc::new(StoreHub::in_memory().unwrap()),
+            memory: Arc::new(Mutex::new(memory)),
+            summary_rounds: 4,
+            extracting: Arc::new(Mutex::new(HashSet::new())),
+            inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_chat_end: Arc::new(Mutex::new(None)),
+            ollama_native: true,
+            env_api_key: false,
+        };
+
+        let connection = crate::config::connection_settings(&state);
+        assert_eq!(connection.summary_model, "", "留空态应保持为空");
+        assert_eq!(connection.extraction_model(), "glm-4.7-flash");
+        assert!(state.summary_enabled(), "留空应跟随主模型，提取保持开启");
     }
 
     #[test]

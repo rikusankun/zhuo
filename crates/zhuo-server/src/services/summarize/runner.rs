@@ -60,7 +60,8 @@ pub async fn run_extraction(
     force: bool,
 ) -> Result<Option<String>> {
     let connection = crate::config::connection_settings(st);
-    if connection.summary_model.trim().is_empty() {
+    // 留空即跟随主模型；只有连主模型都没配才真的没法提取
+    if connection.extraction_model().is_empty() {
         return Ok(None);
     }
 

@@ -135,9 +135,9 @@ pub async fn summarize(
         req.chat.clone()
     };
     match memory_service::summarize_card(&st, &key, &chat, req.force).await {
-        // 没配提取模型是配置缺失，不是内部错误
+        // 一个模型都没配才算配置缺失（留空后台模型会跟随主模型，不再是关闭态）
         Ok(SummaryOutcome::Disabled) => {
-            bad_request("未选择记忆提取模型，自动提取关闭").into_response()
+            bad_request("未配置任何模型，自动提取无法启动").into_response()
         }
         // 同一张卡正在提取：再点一次不该当成失败，但也确实没做事
         Ok(SummaryOutcome::Busy) => conflict("该卡正在提取中，请稍后再试").into_response(),
