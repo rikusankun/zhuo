@@ -1,0 +1,274 @@
+//! 生成：把 prompt 送进模型、把 token 推给前端、把结果落库。
+//!
+//! 这里只有一个 `spawn`，因为整段必须在后台跑：SSE 的先返回流、后填内容，
+//! 玩家随时可能关页面（`client_aborted`），生成到一半就可能被丢弃。
+//! 纯搬运自原来的 `routes/chat.rs`，逻辑未改。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use tokio::sync::mpsc::UnboundedSender;
+use zhuo_llm::{StreamConfig, StreamOutcome};
+use zhuo_memory::PromptHit;
+
+use crate::config::{api_base_url, uses_native_ollama, ConnectionSettings, RegexScript};
+use crate::providers::vendor_request;
+use crate::services::context::{persist, view::ChatView};
+use crate::services::lore;
+
+/// 一轮生成需要的全部输入，避免 spawn 时传十个参数。
+pub struct Turn {
+    pub st: crate::state::ServerState,
+    pub connection: ConnectionSettings,
+    pub view: ChatView,
+    /// 已组装好的 prompt（尚未附图片）
+    pub messages: Vec<zhuo_llm::Msg>,
+    pub prompt_hits: Vec<PromptHit>,
+    pub prompt_chars: usize,
+    pub estimated_tokens: usize,
+    pub history_count: usize,
+    /// 落库时保存的「玩家原话」（display_message 优先）
+    pub input: String,
+    pub regenerate: bool,
+    /// 前端临时指定的模型，None 表示用设置面板里的
+    pub model: Option<String>,
+    /// (url, mime)
+    pub images: Vec<(String, String)>,
+}
+
+/// 起一个后台任务跑完这一轮。`tx` 是 SSE 的发送端，`[DONE]` 由本函数负责发。
+pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicBool>) {
+    let Turn {
+        st,
+        connection,
+        view,
+        mut messages,
+        prompt_hits,
+        prompt_chars,
+        estimated_tokens,
+        history_count,
+        input,
+        regenerate,
+        model,
+        images,
+    } = job;
+
+    // 将图像附加到最后一条用户消息（多模态内容）
+    if !images.is_empty() {
+        if let Some(last) = messages.last_mut() {
+            if last.role == "user" {
+                for (url, mime) in &images {
+                    // 只把真正的图片塞进 prompt，别让别的附件混进来
+                    if !mime.is_empty() && !mime.starts_with("image/") {
+                        continue;
+                    }
+                    last.content.push_str(&format!("\n![Image]({url})"));
+                }
+            }
+        }
+    }
+
+    let _ = tx.send(
+        prompt_payload(&prompt_hits, prompt_chars, estimated_tokens, history_count).to_string(),
+    );
+
+    let native = uses_native_ollama(&connection, st.ollama_native);
+    let base = api_base_url(&connection, native);
+    let model = model.unwrap_or_else(|| connection.model.clone());
+    let char_name = view.char_name().to_string();
+    let user_name = view.user_name.clone();
+    let chat_id = view.chat_id.clone();
+    let card_key = view.card_key().to_string();
+    let expected_last_id = view.expected_last_id;
+
+    let st2 = st.clone();
+    let regex_scripts: Vec<RegexScript> = st
+        .memory
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_setting("regex_scripts")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    // 场上出现玩家请求：后台搬运要等这条聊天彻底跑完才许动（拉条先攻）
+    let chat_guard = st.chat_priority();
+    tokio::spawn(async move {
+        let _chat_guard = chat_guard;
+        let stop_strings: Vec<String> = [
+            format!("\n{user_name}:"),
+            format!("\n{user_name}："),
+            format!("\n{char_name}:"),
+            format!("\n{char_name}："),
+        ]
+        .into_iter()
+        .collect();
+        // 只有线格式与 OpenAI 不同的厂商才走适配器；ollama / openai / custom 等
+        // 一律走 zhuo-llm 这一个传输层（原生 NDJSON 与 SSE 都在里面收口），
+        // 避免两套解析各修各的、修了一边漏一边。
+        let vendor = vendor_request(
+            &connection.provider,
+            &connection,
+            &model,
+            &messages,
+            Some(stop_strings.clone()),
+        );
+
+        let mut partial = String::new();
+        let result = if let Some(vendor) = vendor {
+            // 厂商线格式（Anthropic / Gemini）：请求映射在 providers，传输与解析在 zhuo-llm
+            let abort = client_aborted.clone();
+            let mut on_token = |tok: &str| {
+                if abort.load(Ordering::Relaxed) {
+                    return false;
+                }
+                partial.push_str(tok);
+                tx.send(serde_json::json!({ "token": tok }).to_string())
+                    .is_ok()
+            };
+            let generation =
+                zhuo_llm::stream_wire(vendor.into_wire(), &mut on_token);
+            let generation = tokio::time::timeout(std::time::Duration::from_secs(300), generation);
+            tokio::select! {
+                result = generation => match result {
+                    Ok(result) => Some(result),
+                    Err(_) => Some(Err(anyhow::anyhow!("provider request timed out"))),
+                },
+                _ = tx.closed() => None,
+            }
+        } else {
+            // 统一传输层：ollama 走原生 NDJSON（num_gpu 才生效），其余走 OpenAI SSE
+            let cfg = StreamConfig {
+                base_url: base.as_str(),
+                api_key: connection.api_key.as_str(),
+                model: model.as_str(),
+                include_usage: st2.include_usage,
+                dump_path: None,
+                response_format: None,
+                temperature: Some(connection.temperature),
+                max_tokens: Some(connection.max_tokens),
+                top_p: Some(connection.top_p),
+                frequency_penalty: Some(connection.frequency_penalty),
+                presence_penalty: Some(connection.presence_penalty),
+                repetition_penalty: Some(connection.repetition_penalty),
+                num_gpu: connection.ollama_num_gpu(),
+                // 和后台提取传同一个 num_ctx，否则每次「聊天↔提取」切换都会重载 18GB 模型。
+                num_ctx: connection.ollama_num_ctx(),
+                ollama_native: native,
+                keep_alive: Some(crate::config::OLLAMA_KEEP_ALIVE),
+                stop: Some(&stop_strings),
+                // 本地思考模型（GLM-4.7-Flash / qwen3）不关思考会返回空正文。
+                // 云端走 SSE，这个字段根本不会进请求体，设了无害。
+                think: (connection.provider == "ollama").then_some(false),
+            };
+            // 首字超时按通道区分：本地大模型冷加载要读十几 GB 权重（实测 19GB 模型
+            // 首次进显存远超 30 秒），云端只是网络往返，卡住就是真挂了。
+            let first_token_timeout = if connection.provider == "ollama" {
+                std::time::Duration::from_secs(240)
+            } else {
+                std::time::Duration::from_secs(30)
+            };
+            let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
+                &cfg,
+                &messages,
+                Some(first_token_timeout),
+                |tok| {
+                    if client_aborted.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    partial.push_str(tok);
+                    tx.send(serde_json::json!({ "token": tok }).to_string())
+                        .is_ok()
+                },
+            );
+            tokio::select! {
+                result = generation => Some(result),
+                _ = tx.closed() => None,
+            }
+        };
+        let result = match result {
+            None => Ok(StreamOutcome {
+                content: partial.clone(),
+                aborted: true,
+                ..Default::default()
+            }),
+            Some(Err(e)) if !partial.is_empty() => {
+                let _ = tx.send(
+                    serde_json::json!({ "error": crate::routes::generation_error_message(&e) })
+                        .to_string(),
+                );
+                Ok(StreamOutcome {
+                    content: partial.clone(),
+                    aborted: true,
+                    ..Default::default()
+                })
+            }
+            Some(result) => result,
+        };
+
+        match result {
+            Ok(StreamOutcome { content, usage, .. }) if !content.is_empty() => {
+                let mut processed = lore::apply_output_regex(&content, &regex_scripts);
+                for token in ["{{user}}", "{{User}}", "{{USER}}"] {
+                    processed = processed.replace(token, &user_name);
+                }
+                for token in ["{{char}}", "{{Char}}", "{{CHAR}}"] {
+                    processed = processed.replace(token, &char_name);
+                }
+                if let Err(e) = persist::commit_turn(
+                    &st2,
+                    &chat_id,
+                    &card_key,
+                    &input,
+                    &processed,
+                    expected_last_id,
+                    regenerate,
+                ) {
+                    let _ = tx.send(
+                        serde_json::json!({ "error": format!("保存对话失败：{e:#}") }).to_string(),
+                    );
+                    let _ = tx.send("[DONE]".into());
+                    return;
+                }
+                let _ = tx.send(
+                    serde_json::json!({ "processed": processed, "raw_content": content })
+                        .to_string(),
+                );
+                if let Some(u) = usage {
+                    let _ = tx.send(serde_json::json!({ "usage": u }).to_string());
+                }
+
+                persist::spawn_after_turn(st2.clone(), card_key, chat_id);
+            }
+            Ok(_) => {
+                let _ = tx.send(serde_json::json!({ "error": "空回复" }).to_string());
+            }
+            Err(e) => {
+                let _ = tx.send(
+                    serde_json::json!({ "error": crate::routes::generation_error_message(&e) })
+                        .to_string(),
+                );
+            }
+        }
+        let _ = tx.send("[DONE]".into());
+    });
+}
+
+fn prompt_payload(
+    hits: &[PromptHit],
+    prompt_chars: usize,
+    estimated_tokens: usize,
+    history_messages: usize,
+) -> serde_json::Value {
+    serde_json::json!({
+        "memory_hits": hits.iter().map(|hit| serde_json::json!({
+            "type": hit.kind,
+            "title": hit.title,
+            "summary": hit.content,
+        })).collect::<Vec<_>>(),
+        "prompt_chars": prompt_chars,
+        "estimated_tokens": estimated_tokens,
+        "history_messages": history_messages,
+    })
+}

@@ -5,6 +5,7 @@ pub mod memory;
 
 pub mod cards;
 pub mod chat;
+pub mod chats;
 pub mod compatibility;
 pub mod connection;
 pub mod history;
@@ -15,7 +16,7 @@ pub use cards::{
     cards, create_card, delete_card, export_card, get_overrides, import_card, import_preset,
     import_regex, import_worldbook, put_overrides,
 };
-pub use chat::{create_chat, delete_chat, list_chats, rename_chat};
+pub use chats::{create_chat, delete_chat, list_chats, rename_chat, warmup};
 pub use compatibility::compatibility;
 pub use connection::{connection_models, get_connection, ollama_tags, set_connection};
 pub use history::{clear_history, history, reset};
@@ -26,7 +27,6 @@ pub use vault::{
 };
 
 use axum::response::sse::{Event, Sse};
-use axum::Json;
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -316,24 +316,6 @@ async fn fetch_google_models(base_url: &str, api_key: &str) -> Result<Vec<String
         .collect())
 }
 
-fn prompt_payload(
-    hits: &[zhuo_memory::PromptHit],
-    prompt_chars: usize,
-    estimated_tokens: usize,
-    history_messages: usize,
-) -> serde_json::Value {
-    json!({
-        "memory_hits": hits.iter().map(|hit| json!({
-            "type": hit.kind,
-            "title": hit.title,
-            "summary": hit.content,
-        })).collect::<Vec<_>>(),
-        "prompt_chars": prompt_chars,
-        "estimated_tokens": estimated_tokens,
-        "history_messages": history_messages,
-    })
-}
-
 pub fn sse_error(msg: String) -> Sse<SseStream> {
     let (tx, rx) = unbounded_channel::<String>();
     let _ = tx.send(json!({ "error": msg }).to_string());
@@ -369,9 +351,4 @@ pub fn generation_error_message(error: &anyhow::Error) -> String {
     } else {
         format!("{error:#}")
     }
-}
-
-/// GET / —— 健康检查
-pub async fn index() -> Json<serde_json::Value> {
-    Json(json!({"status": "zhuo-server ok"}))
 }

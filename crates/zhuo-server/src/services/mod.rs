@@ -7,6 +7,7 @@
 //! Add a domain module here when its first workflow is extracted; avoid empty
 //! service wrappers that only forward arguments to existing route code.
 
+pub mod context;
 pub mod lore;
 pub mod memory_service;
 pub mod summarize;
