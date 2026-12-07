@@ -561,6 +561,67 @@ fn pending_fact_promotes_into_memory_once_confirmed() {
     let _ = fs::remove_dir_all(&p);
 }
 
+/// 真机验证（第二阶段）发现的：同一段对话重复整理，模型每轮换个说法，
+/// 「苏菲 是 学生」/「苏菲 是 住在宿舍楼顶的学生」会并排堆进待确认区。
+#[test]
+fn near_same_pending_fact_is_not_written_twice() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_nearfact_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(p.join("vault"));
+    vault.ensure().unwrap();
+
+    assert!(vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[身份] 苏菲 是 学生 #角色")
+        .unwrap());
+    // 换了说法、多了一层定语：同一件事，不写第二行
+    assert!(!vault
+        .append_entity_pending(
+            "测试书",
+            "角色",
+            "苏菲",
+            "[身份] 苏菲 是 住在宿舍楼顶的学生 #角色"
+        )
+        .unwrap());
+    // 真正不同的事实照常落盘
+    assert!(vault
+        .append_entity_pending("测试书", "角色", "苏菲", "[事件] 苏菲 描述 昨晚 #角色")
+        .unwrap());
+    assert!(vault
+        .append_entity_pending(
+            "测试书",
+            "角色",
+            "苏菲",
+            "[身份] 苏菲 担任 串冰糖葫芦的人 #角色"
+        )
+        .unwrap());
+
+    let path = vault.book_dir("测试书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("苏菲 是").count(), 1, "{text}");
+    assert!(text.contains("苏菲 描述 昨晚"), "{text}");
+    assert!(text.contains("苏菲 担任 串冰糖葫芦的人"), "{text}");
+
+    // 待确认的近义句，后来被抄到原文确认：升级进记忆区，而不是留下两条
+    assert!(vault
+        .append_entity_fact(
+            "测试书",
+            "角色",
+            "苏菲",
+            "[身份] 苏菲 是 住在宿舍楼顶的学生 #角色"
+        )
+        .unwrap());
+    let text = fs::read_to_string(&path).unwrap();
+    let (memory, pending) = text.split_once("## 待确认").expect("还有两条待确认放着");
+    assert_eq!(memory.matches("苏菲 是").count(), 1, "{memory}");
+    assert!(
+        !pending.contains("苏菲 是"),
+        "近义升级后待确认区不该留着：{pending}"
+    );
+
+    let _ = fs::remove_dir_all(&p);
+}
+
 /// 前端「记忆」面板要能读到实体笔记里的事实，且已确认/待确认分开。
 #[test]
 fn list_entity_notes_returns_both_sections() {

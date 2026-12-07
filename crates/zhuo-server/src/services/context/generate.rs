@@ -196,7 +196,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
             }),
             Some(Err(e)) if !partial.is_empty() => {
                 let _ = tx.send(
-                    serde_json::json!({ "error": crate::routes::generation_error_message(&e) })
+                    serde_json::json!({ "error": crate::routes::upstream_error_message(&e) })
                         .to_string(),
                 );
                 Ok(StreamOutcome {
@@ -247,7 +247,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
             }
             Err(e) => {
                 let _ = tx.send(
-                    serde_json::json!({ "error": crate::routes::generation_error_message(&e) })
+                    serde_json::json!({ "error": crate::routes::upstream_error_message(&e) })
                         .to_string(),
                 );
             }

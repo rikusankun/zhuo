@@ -155,7 +155,13 @@ pub async fn run_extraction(
     // 类型判不准的根因不在步数，是模型看不到这句话在整个故事里的位置。
     // 但 q 这个「原文证据」机制是实收益，所以保留，收进单步。
     let msgs = extract_prompt(&transcript, &entities);
-    let raw = call_summary_model(st, &msgs, 512).await?;
+    // 手动「立即整理」是用户明确指令：只避开正在生成的回复，不再多等 6 秒安静
+    let wait = if force {
+        crate::services::summarize::model::BusyWait::Idle
+    } else {
+        crate::services::summarize::model::BusyWait::Quiet
+    };
+    let raw = call_summary_model(st, &msgs, 512, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
     let (summary, fallback, facts) = match parse_card_with(&raw, &transcript, &known_cats) {
@@ -177,7 +183,7 @@ pub async fn run_extraction(
                 quote_lines(&transcript)
             );
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
-            let raw2 = call_summary_model(st, &msgs, 512).await?;
+            let raw2 = call_summary_model(st, &msgs, 512, wait).await?;
             match extract_summary(&raw2) {
                 Some(s) => (s, true, Vec::new()),
                 None => {

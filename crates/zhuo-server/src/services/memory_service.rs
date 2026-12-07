@@ -106,7 +106,16 @@ pub async fn summarize_card(
                 }
             }
             // 主会话出错要如实上报；顺带补的其他会话失败了不连坐，记一条日志就够
-            Err(e) if is_primary => return Err(e),
+            Err(e) if is_primary => {
+                // 真机验证（第二阶段）发现：这里原来直接 `return Err(e)`，
+                // 500 的 body 前端未必展示，日志里却只有「请求失败 status=500」，
+                // 事后完全查不出是模型连不上还是解析炸了。游标没推进、下次会重抽
+                // 这件事也要说清楚，否则读者第一反应是「这几条对话是不是丢了」。
+                tracing::warn!(
+                    "[summarize] {key}/{id}: 提取失败（游标未推进，这些消息下次还会重抽）: {e:#}"
+                );
+                return Err(e);
+            }
             Err(e) => tracing::warn!("[summarize] {key}/{id}: 其他会话提取失败(已跳过): {e:#}"),
         }
     }

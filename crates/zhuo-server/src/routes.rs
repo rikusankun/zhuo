@@ -351,8 +351,14 @@ pub fn conflict(message: impl Into<String>) -> Response {
     fail(StatusCode::CONFLICT, message)
 }
 
-/// 本机内部错误（IO / 解析 / 数据库），日志里已经有完整上下文，body 只给一行。
+/// 本机内部错误（IO / 解析 / 数据库），body 只给一行。
+///
+/// 这里统一留一条 warn：调用点大多是 `Err(e) => internal(...)` 直接 return，
+/// 之前出现过「日志里只有 `请求失败 status=500`，原因是模型连不上还是数据库
+/// 被占用完全查不到」的情况（第二阶段真机验证）。重复一条日志，好过丢一条原因。
 pub fn internal(message: impl Into<String>) -> Response {
+    let message = message.into();
+    tracing::warn!("5xx: {message}");
     fail(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
 
@@ -385,12 +391,23 @@ pub fn unfold_rx(
     }))
 }
 
-pub fn generation_error_message(error: &anyhow::Error) -> String {
+/// 模型调用失败时给用户看的一句话。原文（带内网地址、os error 码）只进日志。
+///
+/// 真机验证（第二阶段）发现：模型服务没起时，聊天和整理都把 reqwest 的
+/// `error sending request for url (http://127.0.0.1:11435/api/chat): ... os error 10061`
+/// 原样吐到界面上。看得懂的人知道是 Ollama 没开，看不懂的人只会以为软件坏了。
+pub fn upstream_error_message(error: &anyhow::Error) -> String {
     if error.to_string() == zhuo_llm::FIRST_TOKEN_TIMEOUT_ERROR {
-        "生成超时，请检查上下文或降低显存层数".to_string()
-    } else {
-        format!("{error:#}")
+        return "生成超时，请检查上下文或降低显存层数".to_string();
     }
+    let raw = format!("{error:#}");
+    if raw.contains("tcp connect error") || raw.contains("client error (Connect)") {
+        return "连不上推理服务：确认 Ollama 或代理已启动，且设置面板里的地址可用".to_string();
+    }
+    if raw.contains("timed out") {
+        return "推理服务没有响应，请稍后重试".to_string();
+    }
+    raw
 }
 
 /// 进程启动时刻。health 用它算 uptime；main 启动时调用 `mark_started` 定零点，

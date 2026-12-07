@@ -88,7 +88,13 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         .with_chat(&chat_id, |c| {
             c.ensure_meta(&chat_id, &card.id, &active_chat.title)
         })
-        .map_err(|e| format!("init chat db: {e:#}"))?;
+        // 这个会话的库打不开，绝大多数不是程序坏了，而是文件被占着：Windows 上
+        // 杀毒、网盘同步、备份工具都会短暂按住 .db。原文（带绝对路径和
+        // `Error code 14`）留在日志，界面只给能照着做的一句。
+        .map_err(|e| {
+            tracing::warn!("[view] {chat_id}: 打开会话库失败: {e:#}");
+            "打不开这个会话的数据库：文件可能被杀毒软件或同步盘占用着，关掉占用方再试".to_string()
+        })?;
 
     let expected_last_id = st
         .hub

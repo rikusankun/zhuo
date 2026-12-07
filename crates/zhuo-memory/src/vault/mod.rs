@@ -438,7 +438,10 @@ impl Vault {
                 self.remember_note(book, &mut state, key)?;
                 return Ok(true);
             }
-            if text.contains(&bullet) || contains_same_fact(&text, line) {
+            if text.contains(&bullet)
+                || contains_same_fact(&text, line)
+                || contains_near_fact(&text, line)
+            {
                 return Ok(false);
             }
             let mut next = text.trim_end().to_string();
@@ -511,7 +514,7 @@ impl Vault {
         };
         // 待确认和已确认共用一套去重键：同一条事实被确认之后，旧的待确认行不会
         // 再把确认版挤掉，反之亦然 —— 库里永远只有一句话。
-        if contains_same_fact(&text, line) {
+        if contains_same_fact(&text, line) || contains_near_fact(&text, line) {
             return Ok(false);
         }
         let bullet = format!("- {line}");
@@ -1322,6 +1325,9 @@ fn insert_under_section(text: &str, heading: &str, bullet: &str) -> String {
 ///
 /// 判据只看正文（`fact_body`），因为模型两次给的 `[类型]` 标签往往不一样 ——
 /// 待确认时是「身份」，确认时可能改成「关系」，字面比对永远对不上。
+/// 同一件事换个说法也算命中（`near_same_fact`）：待确认时记的是「苏菲 是 学生」，
+/// 这轮抄到了原文、报的是「苏菲 是 住在宿舍楼顶的学生」，若按字面判，那条待确认
+/// 永远升不上来，最后变成两条近似事实并排躺在笔记里。
 fn promote_from_pending(text: &str, bullet: &str, line: &str) -> Option<String> {
     let (head, pending) = text.split_once(PENDING_SECTION)?;
     let want = fact_body(line);
@@ -1331,7 +1337,9 @@ fn promote_from_pending(text: &str, bullet: &str, line: &str) -> Option<String> 
     let mut kept: Vec<&str> = Vec::new();
     let mut hit = false;
     for l in pending.lines() {
-        if fact_body(l) == want {
+        // 近义命中只认正规事实行：双链行不是「同一句话的另一种说法」
+        if fact_body(l) == want || (is_canonical_fact_line(l) && near_same_fact(fact_body(l), want))
+        {
             hit = true;
             continue;
         }
@@ -1376,6 +1384,78 @@ fn fact_body(line: &str) -> &str {
         Some(i) => s[..i].trim(),
         None => s,
     }
+}
+
+/// 近似事实的判定阈值：短句的字符二元组重合度。
+///
+/// 中文短事实换个说法，字面几乎不同（「苏菲 是 学生」vs「苏菲 是 住在宿舍
+/// 楼顶的学生」），精确比对一定会放进两条。二元组重合度能抓住「主语+谓语
+/// 相同、只多了一层定语」这种典型重复，又不会把「苏菲 担任 主角」和
+/// 「苏菲 是 学生」当成一条（实测重合度 0.25）。
+const NEAR_FACT_OVERLAP: f32 = 0.7;
+
+/// 只留汉字、字母、数字，标点和空格不参与比对。
+fn fact_chars(s: &str) -> Vec<char> {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() && !c.is_whitespace())
+        .collect()
+}
+
+fn fact_bigrams(chars: &[char]) -> std::collections::HashSet<(char, char)> {
+    chars.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// 两句事实是否在说同一件事（字面不同、意思重合）。
+fn near_same_fact(a: &str, b: &str) -> bool {
+    let (ca, cb) = (fact_chars(a), fact_chars(b));
+    // 太短的句子（「苏菲」「昨晚」）重合度噪声太大，交给精确比对
+    if ca.len() < 4 || cb.len() < 4 {
+        return false;
+    }
+    if ca == cb {
+        return true;
+    }
+    // 一句是另一句的子串：短的是长的缩写说法
+    let (sa, sb): (String, String) = (ca.iter().collect(), cb.iter().collect());
+    if sa.contains(&sb) || sb.contains(&sa) {
+        return true;
+    }
+    let (ba, bb) = (fact_bigrams(&ca), fact_bigrams(&cb));
+    if ba.is_empty() || bb.is_empty() {
+        return false;
+    }
+    let inter = ba.intersection(&bb).count() as f32;
+    // 用短句做分母（overlap coefficient）：长句多出来的定语不算「说了别的事」
+    inter / ba.len().min(bb.len()) as f32 >= NEAR_FACT_OVERLAP
+}
+
+/// 是不是正规事实行（`- [类型] 主语 谓语 客体 #类目`）。
+///
+/// 关系双链行（`- 效力于 [[主角]]`）是刻意与事实行并存的两条记录，
+/// 近义去重不能碰它 —— 否则「苏菲 效力于 主角」会把刚写下的双链吞掉。
+fn is_canonical_fact_line(line: &str) -> bool {
+    let t = line.trim().trim_start_matches("- ").trim();
+    t.starts_with('[') && t.contains(" #")
+}
+
+/// 笔记里是否已有意思相同的事实行（字面可以不同）。
+///
+/// 只用来拦住「同一轮 / 重放整理」产生的近义重复；真要两条不同的事实，
+/// 主语或谓语会不一样，重合度上不来。
+fn contains_near_fact(text: &str, line: &str) -> bool {
+    if !is_canonical_fact_line(line) {
+        return false;
+    }
+    let want = fact_body(line);
+    if want.is_empty() {
+        return false;
+    }
+    text.lines()
+        .filter(|l| l.trim_start().starts_with("- ") && is_canonical_fact_line(l))
+        .any(|l| {
+            let have = fact_body(l);
+            have != want && near_same_fact(have, want)
+        })
 }
 
 /// 笔记里是否已有正文相同的事实行（类型标签不计）。

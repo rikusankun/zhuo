@@ -145,6 +145,7 @@ pub async fn summarize(
         Ok(SummaryOutcome::Completed(summary)) => {
             ok_json(json!({"ok": true, "summary": summary})).into_response()
         }
-        Err(e) => internal(format!("{e:#}")).into_response(),
+        // 上游连不上 / 超时都翻成人话；原文在 memory_service 那层已经进日志
+        Err(e) => internal(crate::routes::upstream_error_message(&e)).into_response(),
     }
 }
