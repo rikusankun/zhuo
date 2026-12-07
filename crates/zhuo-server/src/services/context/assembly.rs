@@ -313,9 +313,11 @@ mod tests {
     #[test]
     fn context_off_turns_carry_no_background_block() {
         let mut view = view_with(Some("她刚修好一只怀表。"), None, Vec::new());
-        view.history = (0..7).map(|_| Msg::user("一句正常长度的话，不短也不长")).collect();
-        let built = build(&view, "外面下雨了吗，今天还要不要出门去钟表店", Some(8192))
-            .expect("组装应成功");
+        view.history = (0..7)
+            .map(|_| Msg::user("一句正常长度的话，不短也不长"))
+            .collect();
+        let built =
+            build(&view, "外面下雨了吗，今天还要不要出门去钟表店", Some(8192)).expect("组装应成功");
         assert!(
             !tail_user(&built.messages).contains("【前情提要】"),
             "非注入轮不该带背景块"
