@@ -1,0 +1,64 @@
+name: Release
+
+# 只有打 tag 才出包：推送代码不会产生版本产物，避免"这次发的到底是哪版"。
+# 版本号规则见 docs/发布.md。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: 前端产物
+        run: |
+          npm ci
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 后端
+        run: cargo build --release --locked -p zhuo-server
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $out = "zhuo-$tag-windows-x64"
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item "target\release\zhuo-server.exe" $out
+          Copy-Item -Recurse "dist" "$out\dist"
+          Copy-Item ".env.example" $out
+          if (Test-Path "README.md") { Copy-Item "README.md" $out }
+          Compress-Archive -Path "$out\*" -DestinationPath "$out.zip"
+          "ARTIFACT=$out.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zhuo-windows-x64
+          path: ${{ env.ARTIFACT }}
+          retention-days: 14
+
+      - name: 挂到 Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ARTIFACT }}
+          generate_release_notes: true
+          body: |
+            下载后解压，双击 `zhuo-server.exe` 即可。默认端口 8080，
+            数据写在同级的 `data/` 目录，首次启动会自动建库。
+            前端产物在 `dist/`，别删。
