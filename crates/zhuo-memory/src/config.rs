@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS memories (
     source_round INTEGER NOT NULL DEFAULT 0,
     source_message_id INTEGER,
     source_chat_id TEXT NOT NULL DEFAULT '',
+    -- 一条记忆只放一条事实（kind='fact'）或一条批次提要（kind='summary'）。
+    -- 旧版一行装整张卡片（多行事实 + 提要），命中就把整批塞进提示词。
+    kind         TEXT    NOT NULL DEFAULT 'summary',
+    -- 0 = 模型没抄到原文证据（原文里带〔待确认〕），只留在笔记里，不进提示词
+    confirmed    INTEGER NOT NULL DEFAULT 1,
+    -- 归一化后的事实正文，用于同批次 / 重放去重
+    fact_key     TEXT    NOT NULL DEFAULT '',
     created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_memories_card ON memories(card_name, id);
@@ -156,15 +163,22 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE lore_entries ADD COLUMN scan_depth INTEGER",
     "ALTER TABLE lore_entries ADD COLUMN secondary_triggers TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE memories ADD COLUMN source_chat_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'summary'",
+    "ALTER TABLE memories ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE memories ADD COLUMN fact_key TEXT NOT NULL DEFAULT ''",
 ];
 
 pub const INDEX_MIGRATIONS: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_unprocessed ON messages(card_name, processed, id);
 DROP INDEX IF EXISTS idx_memories_card_source_message;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_card_chat_source
-    ON memories(card_name, source_chat_id, source_message_id)
+-- 旧唯一键是 (card, chat, message)：一条记忆装整批，靠它防重放。
+-- 改成逐条事实后这个键会把同批第 2 条起全部吞掉（ON CONFLICT DO NOTHING），必须换掉。
+DROP INDEX IF EXISTS idx_memories_card_chat_source;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_card_chat_source_fact
+    ON memories(card_name, source_chat_id, source_message_id, fact_key)
     WHERE source_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_memories_confirmed ON memories(card_name, confirmed, id);
 "#;
 
 /// 中文/无意义虚词停用表：分词后过滤，避免 FTS5 查询被噪音 token 稀释。

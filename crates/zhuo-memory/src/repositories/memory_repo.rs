@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::jieba::seg;
-use crate::types::MemoryHit;
+use crate::types::{MemoryHit, MemoryRow};
 
 pub struct MemoryRepo;
 
@@ -41,36 +41,69 @@ impl MemoryRepo {
         summary: &str,
         upto_message_id: i64,
     ) -> Result<bool> {
-        Self::commit_memory_batch_in(conn, card_name, "", summary, upto_message_id)
+        let n = Self::commit_memory_batch_in(
+            conn,
+            card_name,
+            "",
+            &[MemoryRow::batch_summary(summary)],
+            upto_message_id,
+        )?;
+        Ok(n > 0)
     }
 
     /// 会话维度写入：同一角色不同会话的消息 id 各自从 1 开始，
-    /// 因此幂等键是 (card, chat, message)。
+    /// 因此幂等键是 (card, chat, message, fact_key)。
+    ///
+    /// 一次提取写多行（每条事实一行 + 一条提要），返回真正插入的条数。
+    /// 重放同一批时靠唯一索引 `ON CONFLICT DO NOTHING` 静默跳过，不会写重。
     pub fn commit_memory_batch_in(
         conn: &Connection,
         card_name: &str,
         chat_id: &str,
-        summary: &str,
+        rows: &[MemoryRow],
         upto_message_id: i64,
-    ) -> Result<bool> {
-        if summary.trim().is_empty() {
+    ) -> Result<usize> {
+        if rows.is_empty() {
+            anyhow::bail!("memory batch is empty");
+        }
+        if rows.iter().any(|r| r.summary.trim().is_empty()) {
             anyhow::bail!("memory summary is empty");
         }
 
         let tx = conn.unchecked_transaction()?;
-        let inserted = tx.execute(
-            "INSERT INTO memories
-                    (card_name, summary, source_round, source_message_id, source_chat_id)
-                 VALUES (?1, ?2, ?3, ?3, ?4)
-                 ON CONFLICT DO NOTHING",
-            rusqlite::params![card_name, summary.trim(), upto_message_id, chat_id],
-        )?;
-        if inserted > 0 {
+        let mut inserted = 0usize;
+        for row in rows {
+            let body = row.summary.trim();
+            let fact_key = row.key();
+            let n = tx.execute(
+                "INSERT INTO memories
+                        (card_name, summary, source_round, source_message_id, source_chat_id,
+                         kind, confirmed, fact_key)
+                     VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT DO NOTHING",
+                rusqlite::params![
+                    card_name,
+                    body,
+                    upto_message_id,
+                    chat_id,
+                    row.kind,
+                    row.confirmed as i64,
+                    fact_key
+                ],
+            )?;
+            if n == 0 {
+                continue;
+            }
+            inserted += 1;
             let memory_id = tx.last_insert_rowid();
-            let body = seg(summary);
+            // 待确认的不进 FTS：它不该被检索出来，也就没必要占索引
+            if !row.confirmed {
+                continue;
+            }
+            let index = seg(&format!("{body} {}", row.keywords.trim()));
             tx.execute(
                 "INSERT INTO memories_fts (mem_id, card_name, body) VALUES (?1, ?2, ?3)",
-                rusqlite::params![memory_id, card_name, body],
+                rusqlite::params![memory_id, card_name, index],
             )?;
         }
         if chat_id.is_empty() {
@@ -82,7 +115,7 @@ impl MemoryRepo {
             )?;
         }
         tx.commit()?;
-        Ok(inserted > 0)
+        Ok(inserted)
     }
 
     pub fn search(

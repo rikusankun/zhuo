@@ -3,6 +3,53 @@ use crate::types::*;
 use zhuo_card::{activated_entries, WorldBook, WorldEntry};
 use zhuo_llm::Msg;
 
+/// 一次提取摊成多行：每条事实一行 + 一条提要，重放不重复写。
+/// 旧的唯一键 (card, chat, message) 会在第 2 条就冲突，把同批其余事实全部吞掉。
+#[test]
+fn memory_rows_split_into_individual_facts() {
+    let s = MemoryStore::open_in_memory().unwrap();
+    let rows = vec![
+        MemoryRow::fact("[身份] 苏菲 是 学生", true, "苏菲 学生"),
+        MemoryRow::fact("[事件] 苏菲 描述 昨晚", true, "苏菲 昨晚"),
+        MemoryRow::fact(
+            format!("[身份] 苏菲 担任 主角 {UNCERTAIN_TAG}"),
+            false,
+            "苏菲 主角",
+        ),
+        MemoryRow::batch_summary("提要：苏菲自我介绍并描述昨晚的风"),
+    ];
+    assert_eq!(
+        s.commit_memory_batch_in("苏菲", "chat-1", &rows, 3)
+            .unwrap(),
+        4
+    );
+    assert_eq!(s.count_memories("苏菲").unwrap(), 4);
+
+    // 重放同一批：唯一索引拦下，一条都不新增
+    assert_eq!(
+        s.commit_memory_batch_in("苏菲", "chat-1", &rows, 3)
+            .unwrap(),
+        0
+    );
+    assert_eq!(s.count_memories("苏菲").unwrap(), 4);
+
+    // 同一批里不同事实各自成行（旧实现只剩第一条）
+    let all = s.list_memories("苏菲", 10).unwrap();
+    assert!(all.iter().any(|h| h.summary.contains("苏菲 是 学生")));
+    assert!(all.iter().any(|h| h.summary.contains("苏菲 描述 昨晚")));
+
+    // 待确认的既不进 FTS，也不该被检索出来
+    let hits = s.search("苏菲", "主角", 10).unwrap();
+    assert!(
+        hits.iter().all(|h| !h.summary.contains(UNCERTAIN_TAG)),
+        "待确认的行不该被检索到: {hits:?}"
+    );
+    // 已确认的照常检索
+    let hits = s.search("苏菲", "学生", 10).unwrap();
+    assert!(hits.iter().any(|h| h.summary.contains("苏菲 是 学生")));
+    assert_eq!(s.count_uncertain("苏菲").unwrap(), 1);
+}
+
 #[test]
 fn uncertain_memories_are_counted_and_tagged_mid() {
     let s = MemoryStore::open_in_memory().unwrap();
@@ -511,6 +558,57 @@ fn migration_adds_processed_to_legacy_db() {
 }
 
 #[test]
+fn legacy_db_upgrade_can_store_many_facts_per_batch() {
+    // 旧库：memories 只有一批一行的结构，唯一索引是 (card, chat, message)
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_mem_upgrade_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    {
+        let conn = rusqlite::Connection::open(&p).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     card_name TEXT NOT NULL,
+                     summary TEXT NOT NULL,
+                     keywords TEXT NOT NULL DEFAULT '',
+                     source_round INTEGER NOT NULL DEFAULT 0,
+                     source_message_id INTEGER,
+                     source_chat_id TEXT NOT NULL DEFAULT '',
+                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                 );
+                 CREATE UNIQUE INDEX idx_memories_card_chat_source
+                     ON memories(card_name, source_chat_id, source_message_id)
+                     WHERE source_message_id IS NOT NULL;
+                 INSERT INTO memories (card_name, summary, source_message_id, source_chat_id)
+                     VALUES ('苏菲','[身份] 苏菲 是 学生 〔待确认〕\n提要：自我介绍', 3, 'chat-1');",
+        )
+        .unwrap();
+    }
+    let s = MemoryStore::open(&p).unwrap();
+
+    // 升级后新列就位，老行按「整段提要 + 已确认」看待
+    let legacy_kind: String = s
+        .conn
+        .query_row("SELECT kind FROM memories WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(legacy_kind, "summary");
+
+    // 旧唯一索引会让同批第 2 条起全部静默丢弃，升级后必须能全写进来
+    let rows = vec![
+        MemoryRow::fact("[身份] 苏菲 是 学生", true, "苏菲"),
+        MemoryRow::fact("[事件] 苏菲 描述 昨晚", true, "苏菲"),
+        MemoryRow::fact("[立场] 苏菲 效力于 主角", true, "苏菲 主角"),
+    ];
+    assert_eq!(
+        s.commit_memory_batch_in("苏菲", "chat-1", &rows, 5)
+            .unwrap(),
+        3
+    );
+    assert_eq!(s.count_memories("苏菲").unwrap(), 4);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
 fn memory_batch_rolls_back_when_cursor_update_fails_and_can_retry() {
     let store = MemoryStore::open_in_memory().unwrap();
     store.add_message("苏菲", "user", "重要事件").unwrap();
@@ -588,7 +686,7 @@ fn message_and_memory_batch_indexes_are_created() {
     for index in [
         "idx_messages_chat_id",
         "idx_messages_unprocessed",
-        "idx_memories_card_chat_source",
+        "idx_memories_card_chat_source_fact",
     ] {
         let count: i64 = store
             .conn

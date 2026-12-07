@@ -26,5 +26,5 @@ pub use repositories::{
     settings_repo::SettingsRepo, state_repo::StateRepo,
 };
 pub use store::MemoryStore;
-pub use types::{ChatRecord, LoreEntry, MemoryHit, PromptHit};
+pub use types::{ChatRecord, LoreEntry, MemoryHit, MemoryRow, PromptHit, UNCERTAIN_TAG};
 pub use vault::{strip_wikilinks, Vault};

@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use super::MemoryStore;
 use crate::repositories::memory_repo::MemoryRepo;
-use crate::types::MemoryHit;
+use crate::types::{MemoryHit, MemoryRow};
 
 impl MemoryStore {
     pub fn add_memory(
@@ -27,14 +27,15 @@ impl MemoryStore {
     }
 
     /// 会话维度提取入库：幂等键含 chat_id，跨会话消息 id 不会互相顶掉。
+    /// 一次写多行（每条事实一行 + 一条提要），返回真正插入的条数。
     pub fn commit_memory_batch_in(
         &self,
         card_name: &str,
         chat_id: &str,
-        summary: &str,
+        rows: &[MemoryRow],
         upto_message_id: i64,
-    ) -> Result<bool> {
-        MemoryRepo::commit_memory_batch_in(&self.conn, card_name, chat_id, summary, upto_message_id)
+    ) -> Result<usize> {
+        MemoryRepo::commit_memory_batch_in(&self.conn, card_name, chat_id, rows, upto_message_id)
     }
 
     pub fn search(&self, card_name: &str, query: &str, limit: usize) -> Result<Vec<MemoryHit>> {

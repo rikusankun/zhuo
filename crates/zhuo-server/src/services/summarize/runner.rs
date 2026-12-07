@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use zhuo_llm::Msg;
+use zhuo_memory::{MemoryRow, UNCERTAIN_TAG};
 
 use crate::state::ServerState;
 
@@ -164,7 +165,7 @@ pub async fn run_extraction(
     let raw = call_summary_model(st, &msgs, 512, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, facts) = match parse_card_with(&raw, &transcript, &known_cats) {
+    let (summary, fallback, facts, recap) = match parse_card_with(&raw, &transcript, &known_cats) {
         Some(parsed) => {
             report_card_quality(card, &parsed);
             let rendered = render_card(&parsed);
@@ -173,7 +174,7 @@ pub async fn run_extraction(
                 st.hub.mark_processed(chat_id, upto_id)?;
                 return Ok(None);
             }
-            (rendered, false, parsed.facts)
+            (rendered, false, parsed.facts, parsed.recap)
         }
         None => {
             let head: String = raw.chars().take(80).collect();
@@ -185,7 +186,7 @@ pub async fn run_extraction(
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
             let raw2 = call_summary_model(st, &msgs, 512, wait).await?;
             match extract_summary(&raw2) {
-                Some(s) => (s, true, Vec::new()),
+                Some(s) => (s, true, Vec::new(), String::new()),
                 None => {
                     let head: String = raw2.chars().take(80).collect();
                     tracing::warn!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
@@ -199,23 +200,25 @@ pub async fn run_extraction(
     }
 
     // 5) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
-    let inserted = {
+    //
+    // 一条事实一行入库（提要单独一行）。以前是把 `render_card` 的整段塞进一行，
+    // 检索命中一条就把整批事实连同〔待确认〕一起塞进提示词。
+    let rows = memory_rows(&facts, &recap);
+    let (inserted, total_rows) = {
         let hub = &st.hub;
         if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
             return Ok(None); // Deleted, cleared or regenerated while the model was running.
         }
+        let total = rows.len();
         let inserted = {
             let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-            mem.commit_memory_batch_in(card, chat_id, &summary, upto_id)?
+            mem.commit_memory_batch_in(card, chat_id, &rows, upto_id)?
         };
         hub.mark_processed(chat_id, upto_id)?;
-        inserted
+        (inserted, total)
     };
-    if !inserted {
-        tracing::warn!(
-            "[summarize] {card}: extraction batch already committed at message {upto_id}"
-        );
-    }
+    // 记一条数：重放时 inserted 会小于 total（唯一索引拦下），这行就是证据
+    tracing::info!("[summarize] {card}: 记忆入库 {inserted}/{total_rows} 条（message {upto_id}）");
 
     // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
     //
@@ -225,6 +228,42 @@ pub async fn run_extraction(
     // `append_entity_fact` 自己按整行去重，重复调用只会多读一次文件，不会写出重复内容。
     write_entity_notes(st, chat_id, &facts);
     Ok(Some(summary))
+}
+
+/// 把一张卡片摊成入库行：每条事实一行，提要单独一行。
+///
+/// 待确认的事实照样入库（面板上要能看见模型在猜什么），但 `confirmed=false`，
+/// 不进 FTS、不进提示词。以前整段一起写，命中一条就把待确认的猜测喂回模型，
+/// 猜错的地方下一轮继续被"证实"。
+pub(crate) fn memory_rows(facts: &[Fact], recap: &str) -> Vec<MemoryRow> {
+    let mut rows = Vec::with_capacity(facts.len() + 1);
+    for fact in facts {
+        let subject = fact.s.trim();
+        if subject.is_empty() {
+            continue;
+        }
+        let body = format!(
+            "[{}] {} {} {}",
+            fact.t.trim(),
+            subject,
+            fact.r.trim(),
+            fact.o.trim().trim_end_matches('。')
+        );
+        let confirmed = fact.c != "中";
+        let body = if confirmed {
+            body
+        } else {
+            format!("{body} {UNCERTAIN_TAG}")
+        };
+        // 主语和客体都进关键词：玩家可能只提到其中一侧
+        let keywords = format!("{} {}", subject, fact.o.trim());
+        rows.push(MemoryRow::fact(body, confirmed, keywords));
+    }
+    let recap = recap.trim();
+    if !recap.is_empty() {
+        rows.push(MemoryRow::batch_summary(format!("提要：{recap}")));
+    }
+    rows
 }
 
 /// 把这一轮卡片的成色打进日志。
