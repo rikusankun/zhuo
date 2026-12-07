@@ -401,6 +401,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
     }
 
+    /// 一本塞满笔记的书，实体扫描要多久。这条测试的作用是留个刻度：
+    /// 以后谁把 entity_block 改回同步调用、或者加了没必要的全量解析，数字会先跳起来。
+    #[test]
+    fn entity_block_costs_stay_visible_on_a_full_book() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_eblock_scale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::vault::Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+        for i in 0..200 {
+            vault
+                .append_entity_fact(
+                    "厚书",
+                    "角色",
+                    &format!("人物{i:03}"),
+                    &format!("[关系] 人物{i:03} 与 苏菲 有旧交 #角色"),
+                )
+                .unwrap();
+        }
+        vault
+            .append_entity_fact("厚书", "角色", "维尔", "[关系] 维尔 是 苏菲的导师 #角色")
+            .unwrap();
+
+        let t = std::time::Instant::now();
+        let block = entity_block(&vault, "厚书", "苏菲的导师是谁", 2, 800).unwrap();
+        eprintln!("200 份笔记 + 1，实体扫描一次 {:?}", t.elapsed());
+        assert!(block.contains("维尔"), "{block}");
+
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
     #[test]
     fn vault_entries_become_retrievable_lore() {
         let entries = vec![

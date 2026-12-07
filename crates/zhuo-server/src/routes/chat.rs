@@ -23,9 +23,17 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
     let connection = connection_settings(&st);
     let t_conn = t0.elapsed();
 
-    let view = match view::load(&st, &req) {
-        Ok(view) => view,
-        Err(message) => return sse_error(message),
+    // view::load 里全是 std::fs（读设定、扫实体笔记、读前情提要），同步跑会占住
+    // tokio worker：一本书几百份笔记时，别人发来的请求也会排在这后面。挪到阻塞池。
+    let req = Arc::new(req);
+    let view = {
+        let st_bg = st.clone();
+        let req_bg = Arc::clone(&req);
+        match tokio::task::spawn_blocking(move || view::load(&st_bg, &req_bg)).await {
+            Ok(Ok(view)) => view,
+            Ok(Err(message)) => return sse_error(message),
+            Err(e) => return sse_error(format!("读取上下文的任务异常退出：{e}")),
+        }
     };
     let t_view = t0.elapsed();
     let assembled = match assembly::build(&view, &req.message, connection.context_tokens) {

@@ -272,17 +272,19 @@ pub async fn reclassify_vault(
         return bad_request("book 不能为空");
     }
     let vault = st.hub.vault();
+    let read_vault = vault.clone();
+    let read_book_name = book.clone();
     let mut moved = Vec::new();
     let mut kept = Vec::new();
     let mut missing = Vec::new();
     let mut mapping = req.mapping;
     let titles: Vec<String> = mapping.keys().cloned().collect();
-    let existing: std::collections::HashSet<String> = vault
-        .read_book(&book)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| e.title)
-        .collect();
+    // 一次把整本书的笔记读进来是同步 fs，放阻塞池，别卡 worker
+    let existing: std::collections::HashSet<String> =
+        match tokio::task::spawn_blocking(move || read_vault.read_book(&read_book_name)).await {
+            Ok(Ok(entries)) => entries.into_iter().map(|e| e.title).collect(),
+            _ => Default::default(),
+        };
     for title in titles {
         let category = match mapping.remove(&title) {
             Some(c) => c.trim().to_string(),
@@ -335,7 +337,16 @@ pub async fn probe_entities(
     if book.is_empty() || query.is_empty() {
         return bad_request("book 与 query 都不能为空");
     }
-    match crate::services::lore::entity_block(&st.hub.vault(), &book, &query, 2, 800) {
+    let vault = st.hub.vault();
+    let block = match tokio::task::spawn_blocking(move || {
+        crate::services::lore::entity_block(&vault, &book, &query, 2, 800)
+    })
+    .await
+    {
+        Ok(block) => block,
+        Err(e) => return internal(format!("实体扫描任务异常退出：{e}")),
+    };
+    match block {
         Some(block) => ok_json(json!({"ok": true, "block": block})),
         None => ok_json(json!({"ok": true, "block": null, "hint": "没有命中的实体笔记"})),
     }

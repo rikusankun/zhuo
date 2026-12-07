@@ -82,6 +82,7 @@ pub struct BookEntry {
     pub enabled: bool,
 }
 
+#[derive(Clone)]
 pub struct Vault {
     root: PathBuf,
 }
