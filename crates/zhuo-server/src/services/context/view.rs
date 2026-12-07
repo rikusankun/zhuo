@@ -198,14 +198,24 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     // 检索查询：先用当前句。指代句（「她呢？」「然后呢？」）单看本句分词后全是停用词，
     // 零召回；这时候才退回「最近几轮 + 当前句」。不无条件扩窗的原因：前文一大段
     // 无关的话会把 bm25 分数稀释，正常提问反而更容易召回偏的东西。
-    let hits = with_memory(st, |mem| mem.search_prompt_context(&card.id, &req.message))
-        .map_err(|e| format!("retrieve prompt context: {e:#}"))?;
-    let hits = if hits.iter().any(|h| h.score.is_finite()) {
-        hits
-    } else {
-        let query = retrieval_query(&history, &req.message, RETRIEVAL_WINDOW);
-        with_memory(st, |mem| mem.search_prompt_context(&card.id, &query))
-            .map_err(|e| format!("retrieve prompt context (扩窗): {e:#}"))?
+    // 检索失败只降级、不中断：检索是增强，不是这一轮的前置条件。
+    // 宁可这轮少带一点背景，也不能让用户点发送后直接收到报错。
+    let hits = match with_memory(st, |mem| mem.search_prompt_context(&card.id, &req.message)) {
+        Ok(hits) if hits.iter().any(|h| h.score.is_finite()) => hits,
+        Ok(_) => {
+            let query = retrieval_query(&history, &req.message, RETRIEVAL_WINDOW);
+            match with_memory(st, |mem| mem.search_prompt_context(&card.id, &query)) {
+                Ok(hits) => hits,
+                Err(e) => {
+                    tracing::warn!("[retrieve] 扩窗检索失败(已跳过): {e:#}");
+                    Vec::new()
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!("[retrieve] 检索失败(已跳过): {e:#}");
+            Vec::new()
+        }
     };
 
     let state = with_memory(st, |mem| mem.get_state(&card.id))
