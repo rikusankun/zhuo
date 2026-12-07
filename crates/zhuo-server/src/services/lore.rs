@@ -189,9 +189,19 @@ pub fn entity_block(
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
+            // 别名：笔记 frontmatter 里的 `aliases: [小苏, 师姐]`。
+            // 用户嘴上永远叫小名，笔记却按正名建——只认文件名就会漏。
+            let aliases = zhuo_memory::vault::Vault::parse_aliases(&text);
             let mut score = 0;
             if !name.is_empty() && query.contains(&name) {
                 score += 6; // 问句里直接点了名
+            }
+            for alias in &aliases {
+                if query.contains(alias.as_str()) {
+                    score += 6; // 叫小名跟叫正名同等对待
+                } else if tokens.iter().any(|t| alias.contains(t.as_str())) {
+                    score += 2;
+                }
             }
             for token in &tokens {
                 if name.contains(token.as_str()) {
@@ -428,6 +438,38 @@ mod tests {
         let block = entity_block(&vault, "厚书", "苏菲的导师是谁", 2, 800).unwrap();
         eprintln!("200 份笔记 + 1，实体扫描一次 {:?}", t.elapsed());
         assert!(block.contains("维尔"), "{block}");
+
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// 用户叫的是小名，笔记按正名建：别名也要能命中。
+    #[test]
+    fn entity_block_matches_declared_aliases() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_eblock_alias_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::vault::Vault::new(p.join("vault"));
+        vault.ensure().unwrap();
+        vault
+            .append_entity_fact(
+                "别名单",
+                "角色",
+                "苏菲",
+                "[关系] 苏菲 是 钟表店的学徒 #角色",
+            )
+            .unwrap();
+        // 模拟用户在 Obsidian 里补了别名
+        let note = p.join("vault").join("别名单").join("角色").join("苏菲.md");
+        let text = std::fs::read_to_string(&note).unwrap();
+        let text = text.replace("aliases: []", "aliases: [\"小苏\", \"师姐\"]");
+        std::fs::write(&note, text).unwrap();
+
+        let block = entity_block(&vault, "别名单", "小苏今天开门了吗", 2, 800).unwrap();
+        assert!(block.contains("苏菲"), "{block}");
+        let block = entity_block(&vault, "别名单", "师姐在吗", 2, 800).unwrap();
+        assert!(block.contains("苏菲"), "{block}");
+        // 没声明过的称呼不该硬凑
+        assert!(entity_block(&vault, "别名单", "老王在吗", 2, 800).is_none());
 
         let _ = std::fs::remove_dir_all(&p);
     }

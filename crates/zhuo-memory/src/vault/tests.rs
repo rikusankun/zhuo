@@ -10,6 +10,42 @@ fn row(id: i64, role: &str, content: &str) -> MessageRow {
 }
 
 #[test]
+fn parses_aliases_from_every_supported_spelling() {
+    let listy = "---\ntype: entity\nname: \"苏菲\"\naliases: [\"小苏\", \"师姐\"]\n---\n\n# 苏菲\n";
+    assert_eq!(Vault::parse_aliases(listy), vec!["小苏", "师姐"]);
+
+    let comma = "---\ntype: entity\nalias: 小苏, 师姐\n---\n";
+    assert_eq!(Vault::parse_aliases(comma), vec!["小苏", "师姐"]);
+
+    let chinese = "---\ntype: entity\n别名: 小苏、师姐\n---\n";
+    assert_eq!(Vault::parse_aliases(chinese), vec!["小苏", "师姐"]);
+
+    let quoted = "---\ntype: entity\naliases: [“小苏”]\n---\n";
+    assert_eq!(Vault::parse_aliases(quoted), vec!["小苏"]);
+}
+
+#[test]
+fn aliases_only_come_from_frontmatter_and_are_deduped() {
+    // 正文里写「别名」不算
+    let body_only = "---\ntype: entity\n---\n\n别名: 小苏\n";
+    assert!(Vault::parse_aliases(body_only).is_empty());
+    // 没有 frontmatter 的普通笔记直接返回空
+    assert!(Vault::parse_aliases("# 苏菲\n\n别名: 小苏").is_empty());
+    // 重复的别名只留一个，空项丢掉
+    let dup = "---\naliases: [小苏, 小苏, , 师姐]\n---\n";
+    assert_eq!(Vault::parse_aliases(dup), vec!["小苏", "师姐"]);
+    // 超过 8 个别名时截断
+    let many = format!(
+        "---\naliases: [{}]\n---\n",
+        (0..12)
+            .map(|i| format!("别{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    assert_eq!(Vault::parse_aliases(&many).len(), 8);
+}
+
+#[test]
 fn round_trip_preserves_messages() {
     let mut p = std::env::temp_dir();
     p.push(format!("zhuo_vault_{}", std::process::id()));

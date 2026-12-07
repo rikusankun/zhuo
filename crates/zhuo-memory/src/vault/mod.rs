@@ -387,7 +387,7 @@ impl Vault {
             return Ok(true);
         }
         let body = format!(
-            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\n---\n\n# {}\n\n## 记忆\n\n{}\n",
+            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## 记忆\n\n{}\n",
             escape(book),
             escape(category),
             escape(category),
@@ -437,7 +437,7 @@ impl Vault {
             fs::read_to_string(&path)?
         } else {
             format!(
-                "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\n---\n\n# {}\n\n## 记忆\n",
+                "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## 记忆\n",
                 escape(book),
                 escape(category),
                 escape(category),
@@ -578,6 +578,44 @@ impl Vault {
             }
         }
         out
+    }
+
+    /// 读笔记 frontmatter 里声明的别名（`aliases` / `alias` / `别名` 三种键名都认）。
+    ///
+    /// 写法兼容 Obsidian 的列表与手写逗号：
+    /// `aliases: ["小苏", "师姐"]`、`alias: 小苏, 师姐`、`别名: 小苏、师姐`。
+    /// 只在 frontmatter 区里找，正文提到「别名」两个字不算。
+    pub fn parse_aliases(text: &str) -> Vec<String> {
+        const MAX_ALIASES: usize = 8;
+        let Some(rest) = text.strip_prefix("---") else {
+            return Vec::new();
+        };
+        let Some(end) = rest.find("\n---") else {
+            return Vec::new();
+        };
+        for line in rest[..end].lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            if !matches!(key.trim(), "aliases" | "alias" | "别名") {
+                continue;
+            }
+            let value = value.trim().trim_start_matches('[').trim_end_matches(']');
+            let mut out: Vec<String> = Vec::new();
+            for part in value.split([',', '，', '、', ';', '；']) {
+                let part = part
+                    .trim()
+                    .trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”'));
+                if !part.is_empty() && !out.iter().any(|a| a == part) {
+                    out.push(part.to_string());
+                }
+                if out.len() >= MAX_ALIASES {
+                    break;
+                }
+            }
+            return out;
+        }
+        Vec::new()
     }
 
     /// 在同目录的已有笔记里找同一实体的别名：
