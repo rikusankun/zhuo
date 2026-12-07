@@ -118,13 +118,20 @@ impl StoreHub {
 
     pub fn rename_chat(&self, id: &str, title: &str) -> Result<usize> {
         let old = self.global().get_chat(id).ok().flatten().map(|c| c.title);
-        let n = self.global().rename_chat(id, title)?;
-        let _ = self.with_chat(id, |chat| chat.set_title(title));
-        if let Some(old) = old {
+        // 先改 Markdown 目录，再改库里的标题。顺序不能反：
+        // 目录改名是最容易失败的一步（Obsidian 常占着文件），放前面失败就整笔放弃，
+        // 用户看到的还是旧标题，库和盘上仍然一致。
+        // 反过来的话，标题改了、目录没改，下一轮 sync_vault_turn 按新标题 ensure_book，
+        // 会再建一本书，旧目录变孤儿 —— 同一个会话出现两本书。
+        if let Some(old) = &old {
             if old != title {
-                let _ = self.vault().rename_book(&old, title);
+                self.vault()
+                    .rename_book(old, title)
+                    .context("重命名 Markdown 书目录失败，标题未修改")?;
             }
         }
+        let n = self.global().rename_chat(id, title)?;
+        let _ = self.with_chat(id, |chat| chat.set_title(title));
         Ok(n)
     }
 

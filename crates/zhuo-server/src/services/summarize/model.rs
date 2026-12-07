@@ -32,6 +32,16 @@ pub(crate) async fn call_model(
             .map(|d| d >= std::time::Duration::from_secs(6))
             .unwrap_or(true);
         if (!busy && quiet) || wait_started.elapsed() >= std::time::Duration::from_secs(120) {
+            // 走到这条分支说明等待已经放弃让路：要么玩家一直在聊，要么一直在生成。
+            // 这时候发车会和正在生成的回复抢同一份权重，事后只说「这次回复有点慢」是查不出来的，
+            // 所以留一条记录，带着等了多久和当时场上几个请求。
+            if busy || !quiet {
+                tracing::warn!(
+                    waited_s = wait_started.elapsed().as_secs(),
+                    inflight = st.inflight_chat(),
+                    "饿死保护触发：等满上限，开始与聊天抢模型"
+                );
+            }
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;

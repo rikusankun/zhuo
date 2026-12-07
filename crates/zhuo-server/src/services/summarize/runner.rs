@@ -242,21 +242,77 @@ fn report_card_quality(card_id: &str, card: &Card) {
     }
 }
 
-/// 把高置信的「身份 / 关系 / 设定」事实按主体归档到对应类目。
-/// 只写文件，不改内存库；失败了不影响本次提取结果。
+/// 待补写的一条实体事实：笔记写失败时进队列，下一轮先补它。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PendingNote {
+    book: String,
+    category: String,
+    note: String,
+    line: String,
+    confirmed: bool,
+    /// 客体与关系词：写成功后据此加双链，不用再从行文本里反解
+    #[serde(default)]
+    object: String,
+    #[serde(default)]
+    relation: String,
+}
+
+/// 补写队列上限。写不进去通常是权限/文件被占用，积太多说明盘上真有问题，
+/// 留一小把够定位，也不至于把设置表撑大。
+const MAX_PENDING_NOTES: usize = 200;
+
+fn pending_key(chat_id: &str) -> String {
+    format!("note_retry:{chat_id}")
+}
+
+fn load_pending(st: &ServerState, chat_id: &str) -> Vec<PendingNote> {
+    let raw = {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        mem.get_setting(&pending_key(chat_id)).ok().flatten()
+    };
+    raw.filter(|text| !text.trim().is_empty())
+        .and_then(|text| serde_json::from_str::<Vec<PendingNote>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_pending(st: &ServerState, chat_id: &str, notes: &[PendingNote]) {
+    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    let key = pending_key(chat_id);
+    // 空串表示「没有欠账」，读回来时按空队列处理，不额外留一行垃圾设置
+    let text = if notes.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(notes).unwrap_or_default()
+    };
+    let _ = mem.set_setting(&key, &text);
+}
+
+/// 把本轮的「身份 / 关系 / 设定」事实按主体归档到对应类目。
+/// 只写文件，不改内存库；写失败的进补写队列，下一轮先补。
+///
+/// 为什么要有队列：游标在调用本函数之前就推进了，一旦这步写失败，
+/// 那批事实只留在记忆表里、Obsidian 里永远没有，重跑也补不上——
+/// 「两个月零落盘」的另一半原因就是这个。
 fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
-    if facts.is_empty() {
+    // 先取上轮欠的，再拼本轮新的；两边都按行去重，重复调用不会写重
+    let mut queue: Vec<PendingNote> = load_pending(st, chat_id);
+    if facts.is_empty() && queue.is_empty() {
         return;
     }
     let Ok(Some(meta)) = st.hub.with_chat(chat_id, |c| c.meta()) else {
+        if !queue.is_empty() {
+            tracing::warn!(
+                "[vault] {chat_id}: 读不到会话元数据，{} 条实体事实留着下次补",
+                queue.len()
+            );
+        }
         return;
     };
     let book = meta.chat_title;
     if book.trim().is_empty() {
         return;
     }
-    let vault = st.hub.vault();
-    let known = vault.note_titles(&book);
+
     for fact in facts {
         // 中置信 = 模型报了事实、但没抄到对得上的原文证据。以前这里直接 `continue`：
         // 实测每轮 3 条里有 2 条是中置信，等于三分之二的产出白跑，下一轮还得
@@ -282,27 +338,47 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
             fact.o.trim(),
             category
         );
-        let line = line.trim_end_matches('。');
-        let written = if confirmed {
-            vault.append_entity_fact(&book, category, note, line)
+        queue.push(PendingNote {
+            book: book.clone(),
+            category: category.to_string(),
+            note: note.to_string(),
+            line: line.trim_end_matches('。').to_string(),
+            confirmed,
+            object: fact.o.trim().trim_end_matches('。').to_string(),
+            relation: fact.r.trim().trim_end_matches('。').to_string(),
+        });
+    }
+
+    let vault = st.hub.vault();
+    let known = vault.note_titles(&book);
+    let mut retry: Vec<PendingNote> = Vec::new();
+    for item in queue {
+        let written = if item.confirmed {
+            vault.append_entity_fact(&item.book, &item.category, &item.note, &item.line)
         } else {
-            vault.append_entity_pending(&book, category, note, line)
+            vault.append_entity_pending(&item.book, &item.category, &item.note, &item.line)
         };
         if let Err(e) = written {
-            tracing::warn!("[vault] 实体笔记落盘失败(已跳过): {e:#}");
+            tracing::warn!(
+                "[vault] 实体笔记落盘失败，已进补写队列（{}）: {e:#}",
+                item.note
+            );
+            retry.push(item);
             continue;
         }
         // 客体已经是书里真实存在的节点，就把这层关系写成带关系词的双链。
         // 待确认的不加双链：双链在 Obsidian 里看起来就是「已被采信的关系」。
-        if !confirmed {
+        if !item.confirmed || item.relation.is_empty() {
             continue;
         }
-        let target = fact.o.trim().trim_end_matches('。');
-        if !target.is_empty() && target != subject && known.contains(target) {
-            let rel = format!("{} [[{}]]", fact.r.trim().trim_end_matches('。'), target);
-            if let Err(e) = vault.append_entity_fact(&book, category, note, &rel) {
-                tracing::warn!("[vault] 关系行落盘失败(已跳过): {e:#}");
-            }
+        if item.object.is_empty() || item.object == item.note || !known.contains(&item.object) {
+            continue;
+        }
+        let rel = format!("{} [[{}]]", item.relation, item.object);
+        if let Err(e) = vault.append_entity_fact(&item.book, &item.category, &item.note, &rel) {
+            tracing::warn!("[vault] 关系行落盘失败(已跳过): {e:#}");
         }
     }
+    retry.truncate(MAX_PENDING_NOTES);
+    save_pending(st, chat_id, &retry);
 }

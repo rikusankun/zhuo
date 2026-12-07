@@ -720,3 +720,47 @@ fn entity_names_skips_settings_bucket_and_keeps_ordinary_categories() {
 
     let _ = fs::remove_dir_all(&p);
 }
+
+/// 同一批行重放不该在正文里留重复块：一次失败重试就多一份剧情，
+/// 反向导入还会把它当成新消息写回库，越同步越脏。
+#[test]
+fn appending_the_same_rows_twice_leaves_one_copy() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_vault_dup_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let batch = vec![row(1, "user", "第一句"), row(2, "assistant", "第二句")];
+    let path = vault
+        .append_rows("苏菲", "chat-1", "苏菲18", &batch)
+        .unwrap();
+
+    // 原样再追加一遍（模拟失败后重放）
+    vault
+        .append_rows("苏菲", "chat-1", "苏菲18", &batch)
+        .unwrap();
+    let parsed = Vault::parse_file(&path).unwrap();
+    assert_eq!(parsed.len(), 2, "同一个 id 只能有一份正文");
+    assert_eq!(parsed[0].content, "第一句");
+    assert_eq!(parsed[1].content, "第二句");
+
+    let text = fs::read_to_string(&path).unwrap();
+    let (front, _) = split_front(&text);
+    assert_eq!(
+        front_field(front, "messages"),
+        Some("2"),
+        "统计字段不能跟着重放翻倍"
+    );
+
+    // 夹着新消息一起重放：只补新的那条
+    let mixed = vec![row(2, "assistant", "第二句"), row(3, "user", "第三句")];
+    vault
+        .append_rows("苏菲", "chat-1", "苏菲18", &mixed)
+        .unwrap();
+    let parsed = Vault::parse_file(&path).unwrap();
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[2].content, "第三句");
+
+    let _ = fs::remove_dir_all(&p);
+}

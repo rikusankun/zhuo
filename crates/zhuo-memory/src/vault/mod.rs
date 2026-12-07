@@ -825,17 +825,33 @@ impl Vault {
         let text = fs::read_to_string(&path)
             .with_context(|| format!("read vault file: {}", path.display()))?;
         let (front, body) = split_front(&text);
+        let parsed = parse_markdown(body);
+        // 按 id 判重：正文块的 id 就是消息 id，同一个 id 已经在盘上就不再写第二遍。
+        // 以前是闭眼追加，一次失败重放就会在 md 里留下重复块，反向导入时又被当成
+        // 新消息写回库 —— 越同步越脏。
+        let existing: std::collections::HashSet<i64> = parsed
+            .iter()
+            .map(|row| row.id)
+            .filter(|id| *id > 0)
+            .collect();
+        let pending: Vec<&MessageRow> = rows
+            .iter()
+            .filter(|row| row.id <= 0 || !existing.contains(&row.id))
+            .collect();
+        if pending.is_empty() {
+            return Ok(path); // 这一批已经全在盘上了，不重写文件
+        }
         let before = front_field(front, "messages")
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or_else(|| parse_markdown(body).len());
+            .unwrap_or(parsed.len());
         let start = match front_field(front, "start") {
             Some(v) if !v.is_empty() => v.to_string(),
-            _ => parse_markdown(body)
+            _ => parsed
                 .first()
                 .map(|r| r.created_at.clone())
                 .unwrap_or_default(),
         };
-        let end = rows
+        let end = pending
             .last()
             .map(|r| r.created_at.clone())
             .unwrap_or_else(|| start.clone());
@@ -847,10 +863,10 @@ impl Vault {
             volume_of(&path).unwrap_or(1),
             &start,
             &end,
-            before + rows.len(),
+            before + pending.len(),
         ));
         out.push_str(body);
-        for row in rows {
+        for row in pending {
             out.push('\n');
             out.push_str(&block(row, card));
         }
