@@ -20,6 +20,9 @@ pub enum SummaryOutcome {
     Completed(String),
 }
 
+/// 一次调用里最多顺带补几本别的书。提取一次要几十秒，不设上限会把闸门占成几分钟。
+const MAX_SECONDARY_CHATS: usize = 3;
+
 pub fn add_memory(
     store: &MemoryStore,
     card: &str,
@@ -58,16 +61,6 @@ pub fn delete_memory(store: &MemoryStore, card: &str, id: i64) -> Result<(usize,
     Ok((deleted, total))
 }
 
-pub fn commit_extracted_memory(
-    store: &MemoryStore,
-    card: &str,
-    chat_id: &str,
-    summary: &str,
-    upto_message_id: i64,
-) -> Result<bool> {
-    store.commit_memory_batch_in(card, chat_id, summary, upto_message_id)
-}
-
 pub async fn summarize_card(
     st: &ServerState,
     card: &str,
@@ -83,8 +76,42 @@ pub async fn summarize_card(
         return Ok(SummaryOutcome::Busy);
     };
 
-    let result = crate::services::summarize::run_extraction(st, &key, chat_id, force).await;
-    result.map(|summary| match summary {
+    // 闸门是角色级的（一张卡同时只让一个模型调用在跑，删除角色也靠它挡），
+    // 但每次提取只认一本书。所以先搬被触发的那条会话，再补同角色其他还有积压的会话——
+    // 以前只搬 chat_id，同卡的其他会话一旦被冷落就永远排不上，而闸门又会让它们
+    // 在别人提取时拿到 Busy，两个口径互相打脸。
+    let mut backlog = vec![chat_id.to_string()];
+    for chat in st.hub.list_chats(Some(&key)).unwrap_or_default() {
+        if chat.id == chat_id || backlog.len() > MAX_SECONDARY_CHATS {
+            continue;
+        }
+        // 没积压的会话不排队，省掉无谓的模型往返
+        if st
+            .hub
+            .with_chat(&chat.id, |c| c.count_unprocessed())
+            .unwrap_or(0)
+            > 0
+        {
+            backlog.push(chat.id);
+        }
+    }
+
+    let mut primary: Option<Option<String>> = None;
+    for id in backlog {
+        let is_primary = primary.is_none();
+        match crate::services::summarize::run_extraction(st, &key, &id, force).await {
+            Ok(summary) => {
+                if is_primary {
+                    primary = Some(summary);
+                }
+            }
+            // 主会话出错要如实上报；顺带补的其他会话失败了不连坐，记一条日志就够
+            Err(e) if is_primary => return Err(e),
+            Err(e) => tracing::warn!("[summarize] {key}/{id}: 其他会话提取失败(已跳过): {e:#}"),
+        }
+    }
+
+    Ok(match primary.flatten() {
         Some(summary) => SummaryOutcome::Completed(summary),
         None => SummaryOutcome::Skipped,
     })

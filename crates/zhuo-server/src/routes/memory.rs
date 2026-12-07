@@ -67,14 +67,9 @@ pub async fn search_memories(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(20)
         .clamp(1, 100);
-    // 先算未处理条数（会锁全局库），再取全局库句柄，避免同一把锁重入
-    let unprocessed = match st.hub.list_chats(Some(&key)) {
-        Ok(chats) => chats
-            .iter()
-            .filter_map(|chat| st.hub.with_chat(&chat.id, |c| c.count_unprocessed()).ok())
-            .sum(),
-        Err(_) => 0,
-    };
+    // 先算未处理条数（会锁全局库与会话库），再取全局库句柄，避免同一把锁重入。
+    // 口径只走 hub 一处：以前这里自己写了一遍「遍历会话累加」，和提取侧各算各的。
+    let unprocessed = st.hub.card_unprocessed_count(&key).unwrap_or(0);
     let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match memory_service::query_memories(&store, &key, &query, limit, unprocessed) {
         Ok(MemoryQuery::Recent {

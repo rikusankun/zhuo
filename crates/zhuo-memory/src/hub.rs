@@ -9,8 +9,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use zhuo_llm::Msg;
-
 use crate::chat_store::ChatStore;
 use crate::layout::Layout;
 use crate::migrate;
@@ -391,28 +389,10 @@ impl StoreHub {
     }
 
     /// 按时间顺序取未处理消息，附带来源会话 id。
-    pub fn card_unprocessed_rows(&self, card: &str, limit: usize) -> Result<Vec<UnprocessedRow>> {
-        let mut out = Vec::new();
-        for chat in self.card_chats(card)? {
-            if out.len() >= limit {
-                break;
-            }
-            let rows = self.with_chat(&chat.id, |c| c.unprocessed(limit - out.len()))?;
-            out.extend(rows.into_iter().map(|(id, msg)| UnprocessedRow {
-                chat_id: chat.id.clone(),
-                message_id: id,
-                msg,
-            }));
-        }
-        out.sort_by(|a, b| {
-            a.chat_id
-                .cmp(&b.chat_id)
-                .then(a.message_id.cmp(&b.message_id))
-        });
-        out.truncate(limit);
-        Ok(out)
-    }
-
+    ///
+    /// 注意：提取是**按书（会话）**跑的，不跨会话混装——每本书的实体笔记、全书主角
+    /// 都不同，混在一起写会把两本书的事实串味。需要跨会话的只有「还剩多少条没处理」
+    /// 这个计数，见 `card_unprocessed_count`。
     pub fn mark_processed(&self, chat_id: &str, upto_id: i64) -> Result<usize> {
         self.with_chat(chat_id, |c| c.mark_processed(upto_id))
     }
@@ -505,13 +485,6 @@ impl ImportReport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnprocessedRow {
-    pub chat_id: String,
-    pub message_id: i64,
-    pub msg: Msg,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn unprocessed_rows_span_all_chats_of_a_card() {
+    fn unprocessed_count_spans_all_chats_of_a_card() {
         let layout = temp_layout("span");
         let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
         hub.create_chat("chat-a", "card", "甲").unwrap();
@@ -602,10 +575,13 @@ mod tests {
         hub.add_chat_message("chat-other", "card-2", "user", "别人家的")
             .unwrap();
 
+        // 计数是角色级的（前端「还剩多少条没处理」用它），但只算自己角色的会话
         assert_eq!(hub.card_unprocessed_count("card").unwrap(), 2);
-        let rows = hub.card_unprocessed_rows("card", 10).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.chat_id != "chat-other"));
+        assert_eq!(hub.card_unprocessed_count("card-2").unwrap(), 1);
+
+        // 推进一条的游标只影响它自己那本书
+        hub.mark_processed("chat-a", 1).unwrap();
+        assert_eq!(hub.card_unprocessed_count("card").unwrap(), 1);
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

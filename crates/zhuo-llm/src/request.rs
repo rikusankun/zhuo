@@ -40,7 +40,17 @@ pub(crate) struct ChatReq<'a> {
 
 #[derive(Serialize)]
 pub(crate) struct ChatOptions {
-    pub(crate) num_gpu: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) num_gpu: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) num_ctx: Option<u32>,
+}
+
+impl ChatOptions {
+    /// 两个字段都没设就不发 options（避免给不认识的端点塞空对象）。
+    pub(crate) fn from_cfg(num_gpu: Option<i64>, num_ctx: Option<u32>) -> Option<Self> {
+        (num_gpu.is_some() || num_ctx.is_some()).then_some(Self { num_gpu, num_ctx })
+    }
 }
 
 #[derive(Serialize)]
@@ -99,6 +109,9 @@ pub(crate) fn ollama_native_url(base_url: &str) -> String {
 pub(crate) fn ollama_native_body(cfg: &StreamConfig<'_>, messages: &[Msg], num_gpu: i64) -> Value {
     let mut options = serde_json::Map::new();
     options.insert("num_gpu".into(), json!(num_gpu));
+    if let Some(v) = cfg.num_ctx {
+        options.insert("num_ctx".into(), json!(v));
+    }
     if let Some(v) = cfg.temperature {
         options.insert("temperature".into(), json!(v));
     }
@@ -114,7 +127,9 @@ pub(crate) fn ollama_native_body(cfg: &StreamConfig<'_>, messages: &[Msg], num_g
     if let Some(v) = cfg.presence_penalty {
         options.insert("presence_penalty".into(), json!(v));
     }
-    if let Some(v) = cfg.repetition_penalty {
+    // 0 不是「关闭惩罚」，而是 Ollama 眼里的非法值（直接 400）。
+    // 配置层已经把默认值改成 1.1，这里再兜一道：非正数一律不发。
+    if let Some(v) = cfg.repetition_penalty.filter(|v| *v > 0.0) {
         options.insert("repeat_penalty".into(), json!(v));
     }
     if let Some(v) = cfg.stop.filter(|s| !s.is_empty()) {
@@ -138,4 +153,66 @@ pub(crate) fn ollama_native_body(cfg: &StreamConfig<'_>, messages: &[Msg], num_g
         body["think"] = json!(think);
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn native_body(repetition: Option<f32>) -> Value {
+        let cfg = StreamConfig {
+            base_url: "http://127.0.0.1:11434",
+            api_key: "ollama",
+            model: "glm-4.7-flash",
+            include_usage: false,
+            dump_path: None,
+            response_format: None,
+            temperature: Some(0.8),
+            max_tokens: Some(400),
+            top_p: Some(0.9),
+            frequency_penalty: None,
+            presence_penalty: None,
+            repetition_penalty: repetition,
+            num_gpu: Some(12),
+            num_ctx: Some(4096),
+            ollama_native: true,
+            keep_alive: Some("30m"),
+            stop: None,
+            think: Some(false),
+        };
+        ollama_native_body(&cfg, &[Msg::user("你好")], 12)
+    }
+
+    #[test]
+    fn zero_repetition_penalty_is_never_sent() {
+        let body = native_body(Some(0.0));
+        assert!(
+            body["options"].get("repeat_penalty").is_none(),
+            "repeat_penalty: 0 会被 Ollama 当非法参数直接 400，非正数一律不下发"
+        );
+    }
+
+    #[test]
+    fn positive_repetition_penalty_is_sent_verbatim() {
+        let body = native_body(Some(1.1));
+        let sent = body["options"]["repeat_penalty"]
+            .as_f64()
+            .expect("正数惩罚必须下发");
+        assert!(
+            (sent - f64::from(1.1f32)).abs() < 1e-9,
+            "下发值应与配置一致（f32 → f64 会有精度尾巴）"
+        );
+    }
+
+    #[test]
+    fn think_flag_and_keep_alive_reach_the_native_body() {
+        let body = native_body(Some(1.1));
+        assert_eq!(
+            body["think"],
+            json!(false),
+            "思考模型必须显式关思考，否则 num_predict 被思维链吃光、正文为空"
+        );
+        assert_eq!(body["keep_alive"], json!("30m"));
+        assert_eq!(body["options"]["num_gpu"], json!(12));
+    }
 }

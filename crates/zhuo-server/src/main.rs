@@ -149,9 +149,10 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("提取模型未启用：主模型也没配，先在设置面板选一个模型");
     }
     tracing::info!(
-        main = connection
-            .num_gpu
-            .map_or_else(|| "自动".to_string(), |n| n.to_string()),
+        main = connection.num_gpu.map_or_else(
+            || format!("未设置（回落 {} 层）", crate::config::DEFAULT_NUM_GPU),
+            |n| n.to_string()
+        ),
         summary = connection
             .extraction_num_gpu()
             .map_or_else(|| "跟随主模型".to_string(), |n| n.to_string()),

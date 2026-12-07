@@ -127,8 +127,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 tx.send(serde_json::json!({ "token": tok }).to_string())
                     .is_ok()
             };
-            let generation =
-                zhuo_llm::stream_wire(vendor.into_wire(), &mut on_token);
+            let generation = zhuo_llm::stream_wire(vendor.into_wire(), &mut on_token);
             let generation = tokio::time::timeout(std::time::Duration::from_secs(300), generation);
             tokio::select! {
                 result = generation => match result {
@@ -151,7 +150,9 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 top_p: Some(connection.top_p),
                 frequency_penalty: Some(connection.frequency_penalty),
                 presence_penalty: Some(connection.presence_penalty),
-                repetition_penalty: Some(connection.repetition_penalty),
+                // 非正数不发：Ollama 把 repeat_penalty: 0 当非法参数直接 400
+                repetition_penalty: (connection.repetition_penalty > 0.0)
+                    .then_some(connection.repetition_penalty),
                 num_gpu: connection.ollama_num_gpu(),
                 // 和后台提取传同一个 num_ctx，否则每次「聊天↔提取」切换都会重载 18GB 模型。
                 num_ctx: connection.ollama_num_ctx(),

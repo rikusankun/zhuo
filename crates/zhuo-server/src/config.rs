@@ -55,8 +55,10 @@ fn default_max_tokens() -> u32 {
 fn default_top_p() -> f32 {
     0.0
 }
+/// 不能是 0：Ollama 会把 `repeat_penalty: 0` 当成非法参数直接 400，
+/// 而「面板存过但没这个字段」的老数据会一路吃默认值，等于每轮聊天都挂。
 fn default_repetition_penalty() -> f32 {
-    0.0
+    1.1
 }
 
 pub fn ollama_root(base_url: &str) -> String {
@@ -86,12 +88,19 @@ pub fn uses_native_ollama(connection: &ConnectionSettings, enabled: bool) -> boo
 /// 所以聊天、提取、预热三处必须用同一个值——**keep_alive 不同也会触发重载**。
 pub const OLLAMA_KEEP_ALIVE: &str = "30m";
 
+/// 没填 GPU 层数时回落到 12 层：本地 Ollama 必须显式下发 `num_gpu`，
+/// 留空不会「让 Ollama 自己决定」，而是整条请求退回 `/v1/chat/completions`——
+/// 那条通道没有 `options`、也没有 `think`，思考模型会把预算烧在思维链上、正文返回空串。
+/// 12 层是 RTX 3050 6G 上实测的最优点（13 层只快 0.2s 却挤爆显存）。
+pub const DEFAULT_NUM_GPU: i64 = 12;
+
 impl ConnectionSettings {
     /// 发给 Ollama 的 `options.num_gpu`：本地 Ollama 才发，云端发不了也无意义。
+    ///
+    /// 本地通道下**永远返回 Some**：留空回落 `DEFAULT_NUM_GPU`，显式填 0（纯 CPU）照办。
+    /// 返回 None 只表示「不是本地 Ollama」，此时本来就不该走原生通道。
     pub fn ollama_num_gpu(&self) -> Option<i64> {
-        (self.provider == "ollama")
-            .then_some(self.num_gpu)
-            .flatten()
+        (self.provider == "ollama").then(|| self.num_gpu.unwrap_or(DEFAULT_NUM_GPU))
     }
 
     /// 发给 Ollama 的 `options.num_ctx`：与本机上下文预算同源。
@@ -172,7 +181,7 @@ fn env_defaults_from(get: impl Fn(&str) -> Option<String>) -> ConnectionSettings
         top_p: 0.0,
         frequency_penalty: 0.0,
         presence_penalty: 0.0,
-        repetition_penalty: 0.0,
+        repetition_penalty: default_repetition_penalty(),
         context_tokens: None,
     };
     let text = |key: &str| {
@@ -468,6 +477,55 @@ mod tests {
             cfg.extraction_num_gpu(),
             None,
             "非 ollama 供应商不下发 num_gpu"
+        );
+    }
+
+    /// 留空不是「让 Ollama 自己决定」：不发 num_gpu 会让整条请求退回 /v1，
+    /// 那里没有 options 也没有 think，思考模型直接把正文返回成空串。
+    #[test]
+    fn missing_num_gpu_falls_back_to_twelve_layers() {
+        let cfg = cfg_with(r#"{"provider":"ollama","model":"glm-4.7-flash"}"#);
+        assert_eq!(
+            cfg.num_gpu, None,
+            "字段本身仍保持「没填」，前端才能显示引导态"
+        );
+        assert_eq!(
+            cfg.ollama_num_gpu(),
+            Some(DEFAULT_NUM_GPU),
+            "本地通道必须显式下发层数，否则会静默退回兼容通道"
+        );
+        assert_eq!(
+            cfg.extraction_num_gpu(),
+            Some(DEFAULT_NUM_GPU),
+            "提取跟随主模型时层数必须一致，否则每次提取都要重载 18GB 权重"
+        );
+    }
+
+    #[test]
+    fn explicit_zero_still_means_cpu_only() {
+        let cfg = cfg_with(r#"{"provider":"ollama","model":"m","num_gpu":0}"#);
+        assert_eq!(
+            cfg.ollama_num_gpu(),
+            Some(0),
+            "填 0 是明确要纯 CPU，不能改写成 12"
+        );
+    }
+
+    #[test]
+    fn cloud_provider_sends_no_num_gpu() {
+        let cfg = cfg_with(r#"{"provider":"openai","model":"m"}"#);
+        assert_eq!(cfg.ollama_num_gpu(), None, "云端没有 num_gpu 这个概念");
+    }
+
+    #[test]
+    fn repetition_penalty_default_is_positive() {
+        assert!(
+            cfg_with("{}").repetition_penalty > 0.0,
+            "默认 0 会被 Ollama 当非法参数 400"
+        );
+        assert!(
+            env_from(&[]).repetition_penalty > 0.0,
+            "环境变量层也必须是正数"
         );
     }
 }
