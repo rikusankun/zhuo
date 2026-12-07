@@ -34,6 +34,38 @@ pub struct ServerState {
     pub ollama_native: bool,
     /// .env 是否显式配置了 ZHUO_API_KEY（决定连接设置的优先级与来源标注）
     pub env_api_key: bool,
+    /// 角色卡索引：目录签名不变就不重新解析卡文件
+    cards_cache: Arc<Mutex<CardCache>>,
+    /// 设定回读缓存：书目录签名不变就不重读 md
+    pub book_cache: Arc<Mutex<BookCache>>,
+    /// 每张卡上一次写进 lore 索引的内容指纹。
+    ///
+    /// `replace_lore_entries` 自己会做一次全表比较，但那要先把整表（含几万字设定）
+    /// 读出来；内容没变时，光这次读+比较就够一次请求的开销。指纹相同直接跳过整段。
+    pub lore_fp: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+}
+
+/// 角色卡目录的解析结果缓存。
+///
+/// 卡目录里放十来张卡时，每次请求都 `read_dir` + 逐个解析 JSON（PNG 还要抽
+/// `chara` 块）是纯浪费；卡文件里还带着几万字的 description。这里用
+/// 「文件名 + 修改时间 + 字节数」当签名，签名没变就直接复用上次解析好的卡。
+#[derive(Default)]
+struct CardCache {
+    sig: Vec<(String, u64, u64)>,
+    /// (文件名去扩展名, 卡)
+    cards: Vec<(String, Card)>,
+}
+
+/// 一本书的设定回读缓存：按书目录里每个 md 的修改时间做签名。
+///
+/// 苏菲18 那种书有三十来个 md、合计近 200KB，每轮都全读一遍再解析 YAML 头，
+/// 在首字链里是实打实的开销；内容没改过就该直接复用。
+#[derive(Default)]
+pub struct BookCache {
+    pub book: String,
+    pub sig: Vec<(String, u64, u64)>,
+    pub entries: Vec<zhuo_memory::vault::BookEntry>,
 }
 
 pub struct ExtractionGuard {
@@ -153,6 +185,9 @@ impl ServerState {
             env_api_key: std::env::var("ZHUO_API_KEY")
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false),
+            cards_cache: Arc::new(Mutex::new(CardCache::default())),
+            book_cache: Arc::new(Mutex::new(BookCache::default())),
+            lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
@@ -210,7 +245,61 @@ impl ServerState {
 
     /// 按 id → 显示名 → 文件名解析卡（同名卡靠 id 消歧）。
     fn resolve_card(&self, s: &str) -> Option<Card> {
-        let rd = std::fs::read_dir(&*self.cards_dir).ok()?;
+        self.all_cards()
+            .into_iter()
+            .find(|(stem, c)| c.id == s || c.name == s || stem == s)
+            .map(|(_, c)| c)
+    }
+
+    /// 卡目录里的全部卡（文件名去扩展名 + 卡），按目录签名缓存。
+    fn all_cards(&self) -> Vec<(String, Card)> {
+        let sig = self.card_signature();
+        if let Ok(cache) = self.cards_cache.lock() {
+            if cache.sig == sig && !cache.cards.is_empty() {
+                return cache.cards.clone();
+            }
+        }
+        let cards = self.scan_cards();
+        if let Ok(mut cache) = self.cards_cache.lock() {
+            cache.sig = sig;
+            cache.cards = cards.clone();
+        }
+        cards
+    }
+
+    /// 目录签名：只做 stat，不读文件内容。文件增删、改名、内容变动都会变。
+    fn card_signature(&self) -> Vec<(String, u64, u64)> {
+        let Ok(rd) = std::fs::read_dir(&*self.cards_dir) else {
+            return Vec::new();
+        };
+        let mut sig: Vec<(String, u64, u64)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+                if !matches!(ext.as_str(), "json" | "png") {
+                    return None;
+                }
+                let meta = e.metadata().ok()?;
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                let name = p.file_name()?.to_str()?.to_string();
+                Some((name, mtime, meta.len()))
+            })
+            .collect();
+        sig.sort();
+        sig
+    }
+
+    fn scan_cards(&self) -> Vec<(String, Card)> {
+        let Ok(rd) = std::fs::read_dir(&*self.cards_dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
         for e in rd.flatten() {
             let p = e.path();
             if !matches!(
@@ -227,12 +316,10 @@ impl ServerState {
                 continue; // world.json 不是卡
             }
             if let Ok(c) = zhuo_card::load_card(&p) {
-                if c.id == s || c.name == s || stem == s {
-                    return Some(c);
-                }
+                out.push((stem.to_string(), c));
             }
         }
-        None
+        out
     }
 
     /// 找卡（不存在则报错）。chat 主路径用。
@@ -249,27 +336,7 @@ impl ServerState {
     }
 
     pub fn list_cards(&self) -> Vec<Card> {
-        let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&*self.cards_dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if !matches!(
-                    p.extension()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .as_deref(),
-                    Some("json" | "png")
-                ) {
-                    continue;
-                }
-                if p.file_stem().and_then(|s| s.to_str()) == Some("world") {
-                    continue;
-                }
-                if let Ok(c) = zhuo_card::load_card(&p) {
-                    out.push(c);
-                }
-            }
-        }
+        let mut out: Vec<Card> = self.all_cards().into_iter().map(|(_, c)| c).collect();
         out.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         out.dedup_by(|a, b| a.id == b.id);
         out
@@ -326,6 +393,9 @@ impl ServerState {
             last_chat_end: Arc::new(Mutex::new(None)),
             ollama_native: true,
             env_api_key: false,
+            cards_cache: Arc::new(Mutex::new(CardCache::default())),
+            book_cache: Arc::new(Mutex::new(BookCache::default())),
+            lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -363,6 +433,9 @@ mod tests {
             last_chat_end: Arc::new(Mutex::new(None)),
             ollama_native: true,
             env_api_key: false,
+            cards_cache: Arc::new(Mutex::new(CardCache::default())),
+            book_cache: Arc::new(Mutex::new(BookCache::default())),
+            lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
 
         let connection = crate::config::connection_settings(&state);
@@ -392,6 +465,9 @@ mod tests {
             last_chat_end: Arc::new(Mutex::new(None)),
             ollama_native: true,
             env_api_key: false,
+            cards_cache: Arc::new(Mutex::new(CardCache::default())),
+            book_cache: Arc::new(Mutex::new(BookCache::default())),
+            lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
 
         let connection = crate::config::connection_settings(&state);
@@ -422,6 +498,9 @@ mod tests {
             last_chat_end: Arc::new(Mutex::new(None)),
             ollama_native: true,
             env_api_key: false,
+            cards_cache: Arc::new(Mutex::new(CardCache::default())),
+            book_cache: Arc::new(Mutex::new(BookCache::default())),
+            lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
 
         assert_eq!(state.inflight_chat(), 0, "初始场上无玩家");

@@ -73,7 +73,14 @@ pub fn ollama_root(base_url: &str) -> String {
 
 pub fn api_base_url(connection: &ConnectionSettings, ollama_native: bool) -> String {
     let base = connection.base_url.trim_end_matches('/');
-    if !ollama_native && connection.provider == "ollama" && !base.ends_with("/v1") {
+    let want_v1 = match connection.provider.as_str() {
+        // 本地 Ollama 走原生 /api/chat 时不需要 /v1；走兼容层时补
+        "ollama" => !ollama_native,
+        // llama-server 只有 OpenAI 兼容端点
+        "llamacpp" => true,
+        _ => false,
+    };
+    if want_v1 && !base.ends_with("/v1") {
         format!("{base}/v1")
     } else {
         base.to_string()
@@ -515,6 +522,38 @@ mod tests {
     fn cloud_provider_sends_no_num_gpu() {
         let cfg = cfg_with(r#"{"provider":"openai","model":"m"}"#);
         assert_eq!(cfg.ollama_num_gpu(), None, "云端没有 num_gpu 这个概念");
+    }
+
+    /// llama-server 只有 OpenAI 兼容端点：必须补 /v1，且不能发 Ollama 的 options。
+    #[test]
+    fn llamacpp_speaks_openai_and_gets_v1_suffix() {
+        let cfg = cfg_with(
+            r#"{"provider":"llamacpp","base_url":"http://127.0.0.1:8080","model":"glm-local","num_gpu":12}"#,
+        );
+        assert_eq!(
+            api_base_url(&cfg, true),
+            "http://127.0.0.1:8080/v1",
+            "llama-server 的 OpenAI 端点在 /v1 下，原生开关对它无效"
+        );
+        assert_eq!(
+            api_base_url(&cfg, false),
+            "http://127.0.0.1:8080/v1",
+            "已经带 /v1 的不重复补"
+        );
+        assert_eq!(
+            cfg.ollama_num_gpu(),
+            None,
+            "llama-server 用启动参数分层，不吃 options"
+        );
+        assert_eq!(cfg.ollama_num_ctx(), None);
+    }
+
+    #[test]
+    fn llamacpp_base_with_v1_is_not_doubled() {
+        let cfg = cfg_with(
+            r#"{"provider":"llamacpp","base_url":"http://127.0.0.1:8080/v1/","model":"m"}"#,
+        );
+        assert_eq!(api_base_url(&cfg, true), "http://127.0.0.1:8080/v1");
     }
 
     #[test]

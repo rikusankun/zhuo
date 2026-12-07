@@ -96,6 +96,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
             "打不开这个会话的数据库：文件可能被杀毒软件或同步盘占用着，关掉占用方再试".to_string()
         })?;
 
+    let t_start = std::time::Instant::now();
     let expected_last_id = st
         .hub
         .with_chat(&chat_id, |c| c.last_message_id())
@@ -103,38 +104,29 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
 
     let mut history = st
         .hub
-        .with_chat(&chat_id, |c| c.history(200))
+        .with_chat(&chat_id, |c| c.history(MAX_HISTORY_READ))
         .map_err(|e| format!("read history: {e:#}"))?;
+    let t_history = std::time::Instant::now();
 
     // 设定回读：这本书目录下的 Markdown 设定也进索引，
     // 在 Obsidian 里改完下一句就生效（文件即数据库，不靠手动导入）
     // ⚠️ 必须在拿 memory 锁之前做完：hub.vault() / with_chat() 内部会再读全局设置，
     // 而 std::sync::Mutex 不可重入，持锁调用会把自己锁死、连着整个 worker 卡住。
-    let book_title = st
-        .hub
-        .with_chat(&chat_id, |c| c.meta())
-        .ok()
-        .flatten()
-        .map(|m| m.chat_title)
+    let meta = st.hub.with_chat(&chat_id, |c| c.meta()).ok().flatten();
+    let book_title = meta
+        .as_ref()
+        .map(|m| m.chat_title.clone())
         .unwrap_or_default();
     let book_entries = if book_title.trim().is_empty() {
         Vec::new()
     } else {
-        match st.hub.vault().read_book(&book_title) {
-            Ok(entries) => entries,
-            Err(e) => {
-                tracing::warn!("[vault] 设定回读失败(已跳过): {e:#}");
-                Vec::new()
-            }
-        }
+        cached_book_entries(st, &book_title)
     };
+    let t_book = std::time::Instant::now();
 
-    // 前情提要 + 实体档案也走 hub/vault，同样必须在拿锁之前取好
-    let recap = st
-        .hub
-        .with_chat(&chat_id, |c| c.meta())
-        .ok()
-        .flatten()
+    // 前情提要也走同一份 meta，别再读一次
+    let recap = meta
+        .as_ref()
         .map(|m| m.summary.trim().to_string())
         .filter(|s| !s.is_empty());
     let entity = if book_title.trim().is_empty() {
@@ -198,8 +190,23 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     if !book_entries.is_empty() {
         lore_entries.extend(lore::vault_lore_entries(&book_title, &book_entries));
     }
-    with_memory(st, |mem| mem.replace_lore_entries(&card.id, &lore_entries))
-        .map_err(|e| format!("index character lore: {e:#}"))?;
+    let t_build = std::time::Instant::now();
+    // 内容指纹没变就不碰 lore 表：这一步要把整表（含几万字设定）读出来逐字段比较，
+    // 是首字链里最贵的一段。
+    let fp = lore_fingerprint(&lore_entries);
+    let stale = st
+        .lore_fp
+        .lock()
+        .map(|m| m.get(&card.id) != Some(&fp))
+        .unwrap_or(true);
+    if stale {
+        with_memory(st, |mem| mem.replace_lore_entries(&card.id, &lore_entries))
+            .map_err(|e| format!("index character lore: {e:#}"))?;
+        if let Ok(mut m) = st.lore_fp.lock() {
+            m.insert(card.id.clone(), fp);
+        }
+    }
+    let t_lore = std::time::Instant::now();
 
     // 检索查询：先用当前句。指代句（「她呢？」「然后呢？」）单看本句分词后全是停用词，
     // 零召回；这时候才退回「最近几轮 + 当前句」。不无条件扩窗的原因：前文一大段
@@ -227,6 +234,16 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     let state = with_memory(st, |mem| mem.get_state(&card.id))
         .map_err(|e| format!("read character state: {e:#}"))?
         .and_then(|state| render_state(&state));
+
+    // 首字前开销拆解：整条链只有这几段，慢了要能一眼看出是哪一段
+    tracing::info!(
+        "[perf] open+history={:.1}ms book={:.1}ms lore_build={:.1}ms lore_index={:.1}ms retrieve={:.1}ms",
+        t_history.duration_since(t_start).as_secs_f64() * 1000.0,
+        (t_book - t_history).as_secs_f64() * 1000.0,
+        (t_build - t_book).as_secs_f64() * 1000.0,
+        (t_lore - t_build).as_secs_f64() * 1000.0,
+        t_lore.elapsed().as_secs_f64() * 1000.0,
+    );
 
     let persona = req
         .persona
@@ -287,6 +304,100 @@ impl Drop for DepthGuard {
 
 /// 指代句兜底检索时带上的历史条数：6 条 = 3 轮。
 const RETRIEVAL_WINDOW: usize = 6;
+
+/// 每轮从会话库读多少条历史。
+///
+/// 组装阶段最多只留 32 轮（64 条，`budget_history` 的上限），多读的必然被丢掉，
+/// 却要在 SQLite 里反序列化 + 跨进程拷贝一遍。留 8 条余量给重生成时的回退。
+const MAX_HISTORY_READ: usize = 72;
+
+/// 设定条目的内容指纹：key、触发词、正文都参与，顺序变了也算变。
+fn lore_fingerprint(entries: &[zhuo_memory::LoreEntry]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in entries {
+        e.source_key.hash(&mut h);
+        e.title.hash(&mut h);
+        e.content.hash(&mut h);
+        e.triggers.hash(&mut h);
+        e.secondary_triggers.hash(&mut h);
+        e.constant.hash(&mut h);
+        e.enabled.hash(&mut h);
+        e.order.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// 读一本书的设定条目，按目录签名缓存。
+///
+/// 签名是书目录里每个 md 的（相对路径, 修改时间, 字节数）：在 Obsidian 里改完保存，
+/// 下一句立刻生效；没改过就直接复用上次解析结果，省掉一轮 200KB 的读盘和解析。
+fn cached_book_entries(st: &ServerState, book: &str) -> Vec<zhuo_memory::vault::BookEntry> {
+    let vault = st.hub.vault();
+    let sig = book_signature(&vault.book_dir(book));
+    if let Ok(cache) = st.book_cache.lock() {
+        if cache.book == book && cache.sig == sig {
+            return cache.entries.clone();
+        }
+    }
+    let entries = match vault.read_book(book) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!("[vault] 设定回读失败(已跳过): {e:#}");
+            return Vec::new();
+        }
+    };
+    if let Ok(mut cache) = st.book_cache.lock() {
+        cache.book = book.to_string();
+        cache.sig = sig;
+        cache.entries = entries.clone();
+    }
+    entries
+}
+
+/// 书目录签名。只 stat 不读内容；正文与摘要目录不参与（它们不进设定索引）。
+fn book_signature(dir: &std::path::Path) -> Vec<(String, u64, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let skip = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| n == "正文" || n == "摘要" || n.starts_with('.'))
+                    .unwrap_or(true);
+                if !skip {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            let rel = path
+                .strip_prefix(dir)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            out.push((rel, mtime, meta.len()));
+        }
+    }
+    out.sort();
+    out
+}
 
 /// 把最近 `turns` 条消息和当前句拼成一段检索文本。
 ///

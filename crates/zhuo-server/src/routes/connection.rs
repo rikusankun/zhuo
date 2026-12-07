@@ -58,6 +58,7 @@ pub async fn set_connection(
     }
     const ALLOWED_PROVIDERS: &[&str] = &[
         "ollama",
+        "llamacpp",
         "openai",
         "openai_compatible",
         "anthropic",

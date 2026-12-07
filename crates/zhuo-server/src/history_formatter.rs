@@ -30,6 +30,7 @@ pub fn assemble_rag_messages_with_budget(
         .cloned()
         .collect::<Vec<_>>();
     history.reverse();
+    clip_long_history(&mut history);
     let mut input = input.to_string();
 
     // 背景块前面那句说明也算进预算，否则最终体积会超出上限
@@ -120,6 +121,27 @@ const CONTEXT_SHARE_PCT: usize = 45;
 
 /// 角色状态最多占预算的比例，且不超过背景块的 1/3——它是快照，不是设定集。
 const STATE_SHARE_PCT: usize = 15;
+
+/// 早于最近两轮的历史，单条超过这个字数就截断。
+///
+/// 首字时间几乎全花在 prefill 上，而这台机器 prefill 约 3.6ms/token：两千字的
+/// prompt 就是 7 秒。早期轮次只需要保留「发生了什么」，逐字回放只会把首字拖长。
+const HISTORY_MSG_CHARS: usize = 160;
+
+/// 最近这么多条历史不截断：模型要接得上上一句的语气和动作。
+const HISTORY_VERBATIM_TAIL: usize = 4;
+
+/// 截断早期历史，保留最近的几条完整。
+fn clip_long_history(history: &mut [Msg]) {
+    let keep = history.len().saturating_sub(HISTORY_VERBATIM_TAIL);
+    for m in history.iter_mut().take(keep) {
+        if m.content.chars().count() > HISTORY_MSG_CHARS {
+            let mut cut: String = m.content.chars().take(HISTORY_MSG_CHARS).collect();
+            cut.push('…');
+            m.content = cut;
+        }
+    }
+}
 
 /// 最近 `turns` 轮对话的字符数（`history` 已按时间正序）。
 fn last_turns_chars(history: &[Msg], turns: usize) -> usize {
@@ -391,5 +413,25 @@ mod tests {
             all,
             "轮数超过历史长度时按全部算"
         );
+    }
+
+    /// 早期轮次的长回复要裁短，最近几条原样保留——prefill 是按 token 收费的。
+    #[test]
+    fn old_long_history_is_clipped_but_recent_turns_stay_verbatim() {
+        let long = "她说了一句话。".repeat(60); // 420 字
+        let mut history: Vec<Msg> = (0..6).map(|_| Msg::assistant(&long)).collect();
+        clip_long_history(&mut history);
+
+        for m in history.iter().take(2) {
+            assert_eq!(
+                m.content.chars().count(),
+                HISTORY_MSG_CHARS + 1,
+                "早期历史应被裁到上限并补一个省略号"
+            );
+            assert!(m.content.ends_with('…'));
+        }
+        for m in history.iter().skip(2) {
+            assert_eq!(m.content, long, "最近四条必须原样保留，否则接不上话");
+        }
     }
 }
