@@ -573,7 +573,10 @@ async fn native_channel_carries_num_ctx_and_keep_alive() {
         .await
         .unwrap();
     let req = request_json(&captured);
-    assert_eq!(req["options"]["num_ctx"], 8192, "上下文长度要下发，否则默认 4096 截断");
+    assert_eq!(
+        req["options"]["num_ctx"], 8192,
+        "上下文长度要下发，否则默认 4096 截断"
+    );
     assert_eq!(req["options"]["num_gpu"], 12);
     assert_eq!(req["keep_alive"], "30m", "keep_alive 不同一样会触发重载");
 }
@@ -1114,7 +1117,11 @@ fn gemini_wire_reads_bare_json_array() {
         }
     }
     assert_eq!(out, "你好", "裸 JSON 对象流也要能切出正文");
-    assert_eq!(finish.as_deref(), Some("length"), "MAX_TOKENS 应归一成 length");
+    assert_eq!(
+        finish.as_deref(),
+        Some("length"),
+        "MAX_TOKENS 应归一成 length"
+    );
 }
 
 #[tokio::test]

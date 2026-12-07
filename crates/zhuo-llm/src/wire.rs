@@ -168,7 +168,8 @@ impl VendorParser {
                     if self.depth <= 0 {
                         self.depth = 0;
                         let payload = std::mem::take(&mut self.json);
-                        if let Ok(evs) = parse_payload(self.wire, &payload, &mut self.prompt_tokens) {
+                        if let Ok(evs) = parse_payload(self.wire, &payload, &mut self.prompt_tokens)
+                        {
                             if matches!(evs.last(), Some(SseEvent::Done)) {
                                 self.done = true;
                             }

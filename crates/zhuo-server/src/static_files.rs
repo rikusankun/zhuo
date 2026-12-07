@@ -124,7 +124,10 @@ async fn file_response(path: &Path, uri_path: &str) -> Response {
     };
     let mut res = Response::new(Body::from(body));
     let headers = res.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_for(path)));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(mime_for(path)),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -191,7 +194,10 @@ mod tests {
     #[test]
     fn mime_covers_build_outputs() {
         assert_eq!(mime_for(Path::new("a.html")), "text/html; charset=utf-8");
-        assert_eq!(mime_for(Path::new("a.js")), "text/javascript; charset=utf-8");
+        assert_eq!(
+            mime_for(Path::new("a.js")),
+            "text/javascript; charset=utf-8"
+        );
         assert_eq!(mime_for(Path::new("a.css")), "text/css; charset=utf-8");
         assert_eq!(mime_for(Path::new("a.unknown")), "application/octet-stream");
     }

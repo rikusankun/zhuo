@@ -81,8 +81,7 @@ impl Layout {
         }
         Ok(())
     }
-
-    }
+}
 
 /// 会话 id → 目录名：只留 [A-Za-z0-9_-]，被改写的追加短哈希防冲突。
 pub fn chat_dir_name(chat_id: &str) -> String {

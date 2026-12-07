@@ -40,11 +40,7 @@ fn url(connection: &ConnectionSettings, model: &str) -> String {
     )
 }
 
-fn body(
-    messages: &[Msg],
-    connection: &ConnectionSettings,
-    stop: Option<Vec<String>>,
-) -> Value {
+fn body(messages: &[Msg], connection: &ConnectionSettings, stop: Option<Vec<String>>) -> Value {
     // Gemini 的 system 是顶层 systemInstruction，角色用 user / model
     let mut system_text = String::new();
     let mut contents = Vec::new();
@@ -55,7 +51,11 @@ fn body(
             }
             system_text.push_str(&m.content);
         } else {
-            let role = if m.role == "assistant" { "model" } else { "user" };
+            let role = if m.role == "assistant" {
+                "model"
+            } else {
+                "user"
+            };
             contents.push(json!({ "role": role, "parts": [{ "text": m.content }] }));
         }
     }

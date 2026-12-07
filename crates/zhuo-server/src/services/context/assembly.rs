@@ -81,7 +81,11 @@ pub fn build(
 /// 前情提要 / 实体档案 / 检索块合成一段背景文本。
 ///
 /// 分隔符沿用拆分前的规则：提要块与后面用空行隔开，实体与检索块之间只换一行。
-fn merge_context(recap: Option<&str>, entity: Option<&str>, retrieval: Option<String>) -> Option<String> {
+fn merge_context(
+    recap: Option<&str>,
+    entity: Option<&str>,
+    retrieval: Option<String>,
+) -> Option<String> {
     let mut out = String::new();
     if let Some(recap) = recap {
         out.push_str(&format!("【前情提要】\n{recap}"));
@@ -203,7 +207,11 @@ mod tests {
 
     #[test]
     fn recap_and_entity_share_one_context_block() {
-        let view = view_with(Some("她刚修好一只怀表。"), Some("【实体档案】苏菲(角色)"), Vec::new());
+        let view = view_with(
+            Some("她刚修好一只怀表。"),
+            Some("【实体档案】苏菲(角色)"),
+            Vec::new(),
+        );
         let built = build(&view, "今天开店吗？", Some(8192)).expect("组装应成功");
         let context = tail_user(&built.messages);
         assert!(
@@ -226,7 +234,10 @@ mod tests {
         let view = view_with(None, None, Vec::new());
         let built = build(&view, "在吗", Some(8192)).expect("组装应成功");
         let context = tail_user(&built.messages);
-        assert!(!context.contains("【前情提要】"), "没有提要就不该出现标注头");
+        assert!(
+            !context.contains("【前情提要】"),
+            "没有提要就不该出现标注头"
+        );
         assert!(context.ends_with("在吗"), "本轮输入必须原样留在最后");
         assert_eq!(built.history_count, 0, "空历史时历史条数为 0");
     }
@@ -268,8 +279,14 @@ mod tests {
         let view = view_with(None, None, Vec::new());
         let built = build(&view, &"长".repeat(5000), Some(1024));
         match built {
-            Ok(built) => assert!(built.chars <= budget_chars(Some(1024)), "要么报错，要么真的塞进预算"),
-            Err(msg) => assert!(msg.contains("Prompt 长度限制失效"), "错误文案要说明超预算：{msg}"),
+            Ok(built) => assert!(
+                built.chars <= budget_chars(Some(1024)),
+                "要么报错，要么真的塞进预算"
+            ),
+            Err(msg) => assert!(
+                msg.contains("Prompt 长度限制失效"),
+                "错误文案要说明超预算：{msg}"
+            ),
         }
     }
 

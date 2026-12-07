@@ -185,9 +185,9 @@ async fn run(
     frame: &mut dyn Frame,
     mut on_token: impl FnMut(&str) -> bool,
 ) -> Result<StreamOutcome> {
-    let first_token_deadline =
-        req.first_token_timeout
-            .map(|duration| tokio::time::Instant::now() + duration);
+    let first_token_deadline = req
+        .first_token_timeout
+        .map(|duration| tokio::time::Instant::now() + duration);
     let mut client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     if req.no_proxy {
         client = client.no_proxy();

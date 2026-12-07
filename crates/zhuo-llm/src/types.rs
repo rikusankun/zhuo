@@ -76,6 +76,12 @@ pub struct StreamConfig<'a> {
     pub repetition_penalty: Option<f32>,
     /// Ollama GPU/CPU 分流：None = 不发 options；Some(99) 全 GPU，Some(0) 强制 CPU。
     pub num_gpu: Option<i64>,
+    /// KV cache 的上下文长度（Ollama 的 `options.num_ctx`）。
+    ///
+    /// 必须和本机的上下文预算用同一个数：一是 Ollama 默认只有 4096，
+    /// 预算算到 8192 就会被上游静默截断；二是 **num_ctx 变了 Ollama 会重载整个模型**
+    /// （18GB 权重重读 20~27 秒），所以聊天和后台提取必须传同一个值。
+    pub num_ctx: Option<u32>,
     /// true = 走 Ollama 原生 `/api/chat`，让 options.num_gpu 真正生效。
     /// Ollama 的 OpenAI 兼容层会丢弃请求体里的 options 字段，不可用。
     pub ollama_native: bool,
