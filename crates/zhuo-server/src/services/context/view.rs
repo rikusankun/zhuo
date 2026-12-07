@@ -195,8 +195,18 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     with_memory(st, |mem| mem.replace_lore_entries(&card.id, &lore_entries))
         .map_err(|e| format!("index character lore: {e:#}"))?;
 
+    // 检索查询：先用当前句。指代句（「她呢？」「然后呢？」）单看本句分词后全是停用词，
+    // 零召回；这时候才退回「最近几轮 + 当前句」。不无条件扩窗的原因：前文一大段
+    // 无关的话会把 bm25 分数稀释，正常提问反而更容易召回偏的东西。
     let hits = with_memory(st, |mem| mem.search_prompt_context(&card.id, &req.message))
         .map_err(|e| format!("retrieve prompt context: {e:#}"))?;
+    let hits = if hits.iter().any(|h| h.score.is_finite()) {
+        hits
+    } else {
+        let query = retrieval_query(&history, &req.message, RETRIEVAL_WINDOW);
+        with_memory(st, |mem| mem.search_prompt_context(&card.id, &query))
+            .map_err(|e| format!("retrieve prompt context (扩窗): {e:#}"))?
+    };
 
     let state = with_memory(st, |mem| mem.get_state(&card.id))
         .map_err(|e| format!("read character state: {e:#}"))?
@@ -259,9 +269,90 @@ impl Drop for DepthGuard {
     }
 }
 
+/// 指代句兜底检索时带上的历史条数：6 条 = 3 轮。
+const RETRIEVAL_WINDOW: usize = 6;
+
+/// 把最近 `turns` 条消息和当前句拼成一段检索文本。
+///
+/// 只用于「当前句零召回」的兜底。历史里的空消息跳过，避免拼出一堆换行撑大查询。
+fn retrieval_query(history: &[Msg], current: &str, turns: usize) -> String {
+    let mut parts: Vec<&str> = history
+        .iter()
+        .rev()
+        .take(turns)
+        .rev()
+        .map(|m| m.content.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    let current = current.trim();
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrieval_query_keeps_recent_turns_plus_current_sentence() {
+        let history: Vec<Msg> = ["第一句", "", "苏菲说她师父在冬堡", "好的"]
+            .iter()
+            .map(|c| Msg {
+                role: "user".into(),
+                content: c.to_string(),
+            })
+            .collect();
+        let query = retrieval_query(&history, "她呢？", 2);
+        assert_eq!(
+            query, "苏菲说她师父在冬堡\n好的\n她呢？",
+            "只取最近 2 条，空消息跳过"
+        );
+        // 历史不够时不能报错，也不能拼出开头的空行
+        assert_eq!(retrieval_query(&[], "她呢？", 6), "她呢？");
+    }
+
+    /// 「她呢？」这类指代句单看本句是零召回，接上前文才有命中。
+    #[test]
+    fn pronoun_sentence_recalls_lore_only_with_the_window() {
+        let st = ServerState::for_test();
+        let entries = vec![zhuo_memory::LoreEntry {
+            source_key: "vault:测试书:维尔".into(),
+            title: "维尔".into(),
+            triggers: "维尔".into(),
+            secondary_triggers: String::new(),
+            content: "维尔是苏菲的导师，常年待在冬堡。".into(),
+            constant: false,
+            enabled: true,
+            selective: false,
+            case_sensitive: false,
+            match_whole_words: true,
+            order: 3,
+            scan_depth: None,
+        }];
+        with_memory(&st, |mem| mem.replace_lore_entries("苏菲18", &entries)).expect("写索引");
+
+        let bare = with_memory(&st, |mem| mem.search_prompt_context("苏菲18", "她呢？")).unwrap();
+        assert!(
+            !bare.iter().any(|h| h.score.is_finite()),
+            "本句「她呢？」不该召回任何东西：{bare:?}"
+        );
+
+        let history: Vec<Msg> = ["苏菲的师父是谁？"]
+            .iter()
+            .map(|c| Msg {
+                role: "user".into(),
+                content: c.to_string(),
+            })
+            .collect();
+        let query = retrieval_query(&history, "她呢？", RETRIEVAL_WINDOW);
+        let widened = with_memory(&st, |mem| mem.search_prompt_context("苏菲18", &query)).unwrap();
+        assert!(
+            widened.iter().any(|h| h.title == "维尔"),
+            "扩窗后应命中维尔：{widened:?}"
+        );
+    }
 
     #[test]
     #[should_panic(expected = "全局库锁重入")]
