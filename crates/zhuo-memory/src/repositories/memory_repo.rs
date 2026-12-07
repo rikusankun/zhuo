@@ -128,11 +128,13 @@ impl MemoryRepo {
         if q.is_empty() {
             return Ok(Vec::new());
         }
+        // confirmed = 0 的是模型没抄到原文证据的猜测：它留在笔记和面板里给人看，
+        // 但不进提示词 —— 否则猜错的东西会被模型当成既定事实继续往下编。
         let mut stmt = conn.prepare(
             "SELECT m.id, m.summary, m.keywords, m.source_round, m.created_at
              FROM memories_fts f
              JOIN memories m ON m.id = f.mem_id
-             WHERE f.card_name = ?2 AND memories_fts MATCH ?1
+             WHERE f.card_name = ?2 AND memories_fts MATCH ?1 AND m.confirmed = 1
              ORDER BY bm25(memories_fts)
              LIMIT ?3",
         )?;

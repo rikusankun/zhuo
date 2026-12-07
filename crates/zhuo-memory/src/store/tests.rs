@@ -586,12 +586,33 @@ fn legacy_db_upgrade_can_store_many_facts_per_batch() {
     }
     let s = MemoryStore::open(&p).unwrap();
 
-    // 升级后新列就位，老行按「整段提要 + 已确认」看待
+    // 旧的多行卡片在升级时被摊开：一条待确认事实 + 一条提要
+    assert_eq!(s.count_memories("苏菲").unwrap(), 2);
     let legacy_kind: String = s
         .conn
         .query_row("SELECT kind FROM memories WHERE id = 1", [], |r| r.get(0))
         .unwrap();
     assert_eq!(legacy_kind, "summary");
+    let recap: (String, String) = s
+        .conn
+        .query_row("SELECT summary, kind FROM memories WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(recap.0, "提要：自我介绍");
+    assert_eq!(recap.1, "summary");
+    // 待确认的事实留在库里但 confirmed=0，检索不到
+    let pending: (String, i64) = s
+        .conn
+        .query_row(
+            "SELECT kind, confirmed FROM memories WHERE id <> 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(pending.0, "fact");
+    assert_eq!(pending.1, 0);
+    assert!(s.search("苏菲", "学生", 10).unwrap().is_empty());
 
     // 旧唯一索引会让同批第 2 条起全部静默丢弃，升级后必须能全写进来
     let rows = vec![
@@ -604,7 +625,64 @@ fn legacy_db_upgrade_can_store_many_facts_per_batch() {
             .unwrap(),
         3
     );
-    assert_eq!(s.count_memories("苏菲").unwrap(), 4);
+    assert_eq!(s.count_memories("苏菲").unwrap(), 5);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn legacy_single_line_card_is_split_into_facts_and_recap() {
+    // 线上旧库真实的格式：一条记忆一行，事实之间用空格连接，类型在中文括号里
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_mem_flat_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    {
+        let conn = rusqlite::Connection::open(&p).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     card_name TEXT NOT NULL,
+                     summary TEXT NOT NULL,
+                     keywords TEXT NOT NULL DEFAULT '',
+                     source_round INTEGER NOT NULL DEFAULT 0,
+                     source_message_id INTEGER,
+                     source_chat_id TEXT NOT NULL DEFAULT '',
+                     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+                 );
+                 INSERT INTO memories (card_name, summary, source_message_id, source_chat_id)
+                     VALUES ('苏菲','苏菲 询问 主角（事件）〔待确认〕 苏菲 描述 昨晚（事件） 提要：风很大', 3, 'chat-1');",
+        )
+        .unwrap();
+    }
+    let s = MemoryStore::open(&p).unwrap();
+
+    let mut rows: Vec<(String, String, i64)> = s
+        .conn
+        .prepare("SELECT summary, kind, confirmed FROM memories ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(rows.len(), 3);
+    assert!(rows
+        .iter()
+        .any(|r| r.0 == "提要：风很大" && r.1 == "summary"));
+    assert!(rows
+        .iter()
+        .any(|r| r.0.contains("苏菲 描述 昨晚") && r.2 == 1));
+    assert!(rows
+        .iter()
+        .any(|r| r.0.contains("苏菲 询问 主角") && r.2 == 0));
+    // 待确认那条不许被检索到，确认的那条可以
+    let hits = s.search("苏菲", "昨晚", 10).unwrap();
+    assert!(hits
+        .iter()
+        .all(|h| !h.summary.contains(crate::types::UNCERTAIN_TAG)));
+    // 再开一次是幂等的
+    drop(s);
+    let s2 = MemoryStore::open(&p).unwrap();
+    assert_eq!(s2.count_memories("苏菲").unwrap(), 3);
     let _ = std::fs::remove_file(&p);
 }
 
