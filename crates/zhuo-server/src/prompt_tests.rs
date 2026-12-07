@@ -80,7 +80,9 @@ fn retrieved_context_and_state_ride_in_the_last_user_message() {
 }
 
 #[test]
-fn prompt_uses_only_the_six_most_recent_history_messages() {
+fn short_history_is_kept_whole_instead_of_sliding() {
+    // 历史窗口按预算装填，不做「最近 N 条」的滑动：滑动会让每轮 prompt 整体平移一格，
+    // llama-server 的前缀缓存就一个 token 也复用不上（实测首字 6-7 秒）。
     let history = (0..10)
         .map(|index| Msg::user(format!("history-{index}")))
         .collect::<Vec<_>>();
@@ -92,6 +94,10 @@ fn prompt_uses_only_the_six_most_recent_history_messages() {
     assert_eq!(
         retained,
         [
+            "history-0",
+            "history-1",
+            "history-2",
+            "history-3",
             "history-4",
             "history-5",
             "history-6",

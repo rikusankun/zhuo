@@ -91,7 +91,9 @@ pub async fn run_extraction(
             .join("\n");
         // 兜底：条数放宽后，长段对话更容易顶到 context。按字符数硬截，
         // 宁可从尾部丢几条，也比整轮 400 白跑强（SOP 1.4）。
-        const MAX_TRANSCRIPT_CHARS: usize = 4600;
+        // 中文在 GLM 分词里约 1.4 token/字：4600 字 ≈ 6400 token，直接顶爆 4096 的
+        // 上下文（llama-server 会 400，甚至把整个进程带走）。2000 字留着给指令和输出。
+        const MAX_TRANSCRIPT_CHARS: usize = 2000;
         if transcript.chars().count() > MAX_TRANSCRIPT_CHARS {
             transcript = transcript.chars().take(MAX_TRANSCRIPT_CHARS).collect();
             tracing::warn!("[summarize] {card}: 单轮对话超过 {MAX_TRANSCRIPT_CHARS} 字，已截尾");

@@ -26,7 +26,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
     // view::load 里全是 std::fs（读设定、扫实体笔记、读前情提要），同步跑会占住
     // tokio worker：一本书几百份笔记时，别人发来的请求也会排在这后面。挪到阻塞池。
     let req = Arc::new(req);
-    let view = {
+    let mut view = {
         let st_bg = st.clone();
         let req_bg = Arc::clone(&req);
         match tokio::task::spawn_blocking(move || view::load(&st_bg, &req_bg)).await {
@@ -35,6 +35,22 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             Err(e) => return sse_error(format!("读取上下文的任务异常退出：{e}")),
         }
     };
+    // 历史窗口按锚点取，不做「最近 N 条」：后面那种取法每轮整体平移，前缀全变，
+    // 本地推理的前缀缓存就全废了。锚点记在内存里，重启后第一轮重算一次即可。
+    let budget = crate::prompt::budget_chars(connection.context_tokens);
+    let anchor = st
+        .prompt_anchor
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&view.chat_id).cloned());
+    let (history, next_anchor) =
+        assembly::anchor_history(view.history.clone(), anchor.as_ref(), budget, budget / 5);
+    view.history = history;
+    if let Some(next) = next_anchor {
+        if let Ok(mut m) = st.prompt_anchor.lock() {
+            m.insert(view.chat_id.clone(), next);
+        }
+    }
     let t_view = t0.elapsed();
     let assembled = match assembly::build(&view, &req.message, connection.context_tokens) {
         Ok(assembled) => assembled,

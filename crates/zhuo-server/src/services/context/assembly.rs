@@ -46,11 +46,19 @@ pub fn build(
         view.entity.as_deref(),
         retrieval_block(&view.hits),
     );
+    // 背景块只在需要的那一轮注入：它每轮都变，一注入就要重新预填几百 token；
+    // 不注入的轮次只有一句新话，llama-server 能直接续上缓存，首字压到几百毫秒。
+    let inject = needs_context(view.history.len(), message);
+    let (retrieval, state) = if inject {
+        (retrieval, view.state.as_deref())
+    } else {
+        (None, None)
+    };
 
     let messages = assemble_rag_messages_with_budget(
         &system,
         retrieval.as_deref(),
-        view.state.as_deref(),
+        state,
         &history_with_examples,
         message,
         budget,
@@ -78,8 +86,88 @@ pub fn build(
     })
 }
 
-/// 前情提要 / 实体档案 / 检索块合成一段背景文本。
+/// 一条消息的指纹：前 48 字 + 总字数。够区分不同的历史条目，又不占内存。
+pub fn history_fingerprint(message: &Msg) -> (String, usize) {
+    (
+        message.content.chars().take(48).collect(),
+        message.content.chars().count(),
+    )
+}
+
+/// 按锚点取历史窗口。
 ///
+/// 关键是「起点固定」：上一轮窗口是从哪条开始的，这一轮就从同一条接着往后再取一条，
+/// 这样 prompt 只是一次追加，llama-server 的前缀缓存能整段复用（实测首字 6-7 秒 →
+/// 两三百毫秒）。只有累计长度超过高水位才把起点整段前移，一次退到低水位，
+/// 之后又能连着好几轮纯追加。
+pub fn anchor_history(
+    history: Vec<Msg>,
+    anchor: Option<&(String, usize)>,
+    budget: usize,
+    fixed_chars: usize,
+) -> (Vec<Msg>, Option<(String, usize)>) {
+    let room = budget.saturating_sub(fixed_chars).max(1);
+    let hi = room * 75 / 100;
+    let lo = room * 40 / 100;
+    let len_of = |m: &Msg| m.content.chars().count();
+    let mut start = match anchor.and_then(|want| {
+        // 取最后一次出现：同一句话在长会话里可能重复出现，取最早那次会把窗口
+        // 一下子拉到很久以前，随后又被预算裁回尾部——等于每轮都在滑动。
+        history
+            .iter()
+            .rposition(|m| &history_fingerprint(m) == want)
+    }) {
+        Some(found) => found,
+        None => {
+            // 没有锚点（首次、重启、切换会话）：从最新往回装到高水位，起点定在这里
+            let mut used = 0usize;
+            let mut s = history.len();
+            while s > 0 && used + len_of(&history[s - 1]) <= hi {
+                used += len_of(&history[s - 1]);
+                s -= 1;
+            }
+            s
+        }
+    };
+    let mut total: usize = history[start..].iter().map(len_of).sum();
+    if total > hi {
+        // 有锚点但后面又长胖了：一次退到低水位，之后几轮继续纯追加
+        while start < history.len() && total > lo {
+            total -= len_of(&history[start]);
+            start += 1;
+        }
+    }
+    let window = history[start..].to_vec();
+    let next = window.first().map(history_fingerprint);
+    (window, next)
+}
+
+/// 背景块注入节奏：多少条历史注入一次。
+///
+/// 一台 6G 显存的机器上，prompt 每多几百字，首字就多一两秒。背景块（提要 +
+/// 实体档案 + 检索命中）恰好是每轮都在变的那一段，每轮都带等于每轮都慢。
+/// 隔几轮注入一次，中间那些轮次就是纯追加，模型靠已缓存的前文照样接得上。
+const CONTEXT_EVERY_MESSAGES: usize = 6;
+
+/// 指代句、极短句离不开背景，命中这些线索就提前注入。
+const CONTEXT_CUES: [&str; 10] = [
+    "她", "他", "它", "这个", "那个", "刚才", "上次", "然后", "接着", "呢",
+];
+
+/// 这一轮要不要带背景块。
+fn needs_context(history_len: usize, message: &str) -> bool {
+    // 开场前两轮必须带：模型还不知道这是谁、在哪
+    if history_len < 4 {
+        return true;
+    }
+    if history_len.is_multiple_of(CONTEXT_EVERY_MESSAGES) {
+        return true;
+    }
+    let chars = message.chars().count();
+    chars <= 12 || CONTEXT_CUES.iter().any(|cue| message.contains(cue))
+}
+
+/// 前情提要 / 实体档案 / 检索块合成一段背景文本。
 /// 分隔符沿用拆分前的规则：提要块与后面用空行隔开，实体与检索块之间只换一行。
 fn merge_context(
     recap: Option<&str>,
@@ -203,6 +291,35 @@ mod tests {
             .last()
             .map(|m| m.content.as_str())
             .expect("prompt 至少有一条 user")
+    }
+
+    #[test]
+    fn context_is_injected_only_on_its_turn() {
+        // 开场必带
+        assert!(needs_context(0, "外面下雨了吗，今天还要不要出门去钟表店"));
+        // 轮到了就带
+        assert!(needs_context(6, "外面下雨了吗，今天还要不要出门去钟表店"));
+        // 中间的长句不带：这一轮只追加一句话，首字最快
+        assert!(!needs_context(
+            7,
+            "外面下雨了吗，今天还要不要出门去钟表店看看"
+        ));
+        // 指代句破例
+        assert!(needs_context(7, "她刚才说什么来着"));
+        // 极短句也破例，否则模型接不住
+        assert!(needs_context(7, "嗯？"));
+    }
+
+    #[test]
+    fn context_off_turns_carry_no_background_block() {
+        let mut view = view_with(Some("她刚修好一只怀表。"), None, Vec::new());
+        view.history = (0..7).map(|_| Msg::user("一句正常长度的话，不短也不长")).collect();
+        let built = build(&view, "外面下雨了吗，今天还要不要出门去钟表店", Some(8192))
+            .expect("组装应成功");
+        assert!(
+            !tail_user(&built.messages).contains("【前情提要】"),
+            "非注入轮不该带背景块"
+        );
     }
 
     #[test]

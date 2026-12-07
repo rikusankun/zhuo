@@ -43,6 +43,12 @@ pub struct ServerState {
     /// `replace_lore_entries` 自己会做一次全表比较，但那要先把整表（含几万字设定）
     /// 读出来；内容没变时，光这次读+比较就够一次请求的开销。指纹相同直接跳过整段。
     pub lore_fp: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    /// 每个会话的历史窗口锚点：窗口第一条消息的指纹（前 48 字 + 总字数）。
+    ///
+    /// 历史窗口如果是「最近 N 条」，每来一条新消息整段就往后平移一格，prompt 的
+    /// 前缀跟着全变，llama-server 的前缀缓存一个 token 也复用不上。记住窗口是从
+    /// 哪一条开始的，下一轮就从同一条接着往后取，中间这些轮次都是纯追加。
+    pub prompt_anchor: Arc<Mutex<std::collections::HashMap<String, (String, usize)>>>,
 }
 
 /// 角色卡目录的解析结果缓存。
@@ -188,6 +194,7 @@ impl ServerState {
             cards_cache: Arc::new(Mutex::new(CardCache::default())),
             book_cache: Arc::new(Mutex::new(BookCache::default())),
             lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            prompt_anchor: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
@@ -396,6 +403,7 @@ impl ServerState {
             cards_cache: Arc::new(Mutex::new(CardCache::default())),
             book_cache: Arc::new(Mutex::new(BookCache::default())),
             lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            prompt_anchor: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -436,6 +444,7 @@ mod tests {
             cards_cache: Arc::new(Mutex::new(CardCache::default())),
             book_cache: Arc::new(Mutex::new(BookCache::default())),
             lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            prompt_anchor: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
 
         let connection = crate::config::connection_settings(&state);
@@ -468,6 +477,7 @@ mod tests {
             cards_cache: Arc::new(Mutex::new(CardCache::default())),
             book_cache: Arc::new(Mutex::new(BookCache::default())),
             lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            prompt_anchor: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
 
         let connection = crate::config::connection_settings(&state);
@@ -501,6 +511,7 @@ mod tests {
             cards_cache: Arc::new(Mutex::new(CardCache::default())),
             book_cache: Arc::new(Mutex::new(BookCache::default())),
             lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            prompt_anchor: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };
 
         assert_eq!(state.inflight_chat(), 0, "初始场上无玩家");

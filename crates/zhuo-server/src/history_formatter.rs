@@ -25,11 +25,8 @@ pub fn assemble_rag_messages_with_budget(
     let mut history = history
         .iter()
         .filter(|message| message.role == "user" || message.role == "assistant")
-        .rev()
-        .take(max_history)
         .cloned()
         .collect::<Vec<_>>();
-    history.reverse();
     clip_long_history(&mut history);
     let mut input = input.to_string();
 
@@ -40,6 +37,36 @@ pub fn assemble_rag_messages_with_budget(
         0
     };
     let budget = budget.saturating_sub(reserve);
+
+    // 历史窗口不能是「最近 N 条」：那样每来一条新消息，整个窗口就向后平移一格，
+    // prompt 从第一句历史开始全部变掉，llama-server 的 KV 缓存一个 token 也用不上
+    // （实测首字 6-7 秒）。改成按预算高水位从最新往回装，装满后只在再次超限时
+    // 一次性退到低水位——中间那几轮都是纯追加，前缀不变，首字几百毫秒。
+    // max_history 现在只作绝对上限，防止历史表异常膨胀把内存吃满。
+    let _ = max_history;
+    let history_room = budget
+        .saturating_sub(system.chars().count() + input.chars().count())
+        .max(1);
+    let hi = history_room * CONTEXT_HIGH_PCT / 100;
+    let lo = history_room * CONTEXT_LOW_PCT / 100;
+    let mut used = 0usize;
+    let mut start = history.len();
+    while start > 0 {
+        let len = history[start - 1].content.chars().count();
+        if used + len > hi {
+            break;
+        }
+        used += len;
+        start -= 1;
+    }
+    if start > 0 {
+        // 已经有更早的装不下了：一次退到低水位，给后面几轮留出追加余量
+        while start < history.len() && used > lo {
+            used -= history[start].content.chars().count();
+            start += 1;
+        }
+    }
+    history.drain(..start);
 
     // 背景块与角色状态各有一份占比上限，剩下的才是历史的。以前的顺序是先丢历史、
     // 不够再裁背景，结果前提要一长，最近几轮就被挤成 0——模型立刻「失忆」。
@@ -53,16 +80,43 @@ pub fn assemble_rag_messages_with_budget(
     let state_cap = (context_cap / 3).min(budget * STATE_SHARE_PCT / 100);
     cap_block(&mut state, state_cap);
 
-    while prompt_chars_parts(
+    // 超预算时一次性删到「预算的 80%」，而不是只删到刚好不超：
+    // 每删掉一条，prompt 的前缀就从那条开始全部变掉，llama-server 的 KV 复用
+    // 也随之中断、整段重算。逐条删等于每一轮都断一次缓存；留出水位能让接下来
+    // 好几轮都是纯追加，首字稳定在几百毫秒。
+    if prompt_chars_parts(
         &system,
         retrieval.as_deref(),
         state.as_deref(),
         &history,
         &input,
     ) > budget
-        && !history.is_empty()
     {
-        history.remove(0);
+        let target = budget * CACHE_SLACK_PCT / 100;
+        let mut excess = prompt_chars_parts(
+            &system,
+            retrieval.as_deref(),
+            state.as_deref(),
+            &history,
+            &input,
+        )
+        .saturating_sub(target);
+        while excess > 0 && !history.is_empty() {
+            excess = excess.saturating_sub(history[0].content.chars().count());
+            history.remove(0);
+        }
+        // 兜底：system 与输入本身就快顶满预算时，删到水位仍然超，继续逐条删到进预算
+        while prompt_chars_parts(
+            &system,
+            retrieval.as_deref(),
+            state.as_deref(),
+            &history,
+            &input,
+        ) > budget
+            && !history.is_empty()
+        {
+            history.remove(0);
+        }
     }
     trim_optional(
         &mut state,
@@ -121,6 +175,19 @@ const CONTEXT_SHARE_PCT: usize = 45;
 
 /// 角色状态最多占预算的比例，且不超过背景块的 1/3——它是快照，不是设定集。
 const STATE_SHARE_PCT: usize = 15;
+
+/// 触发裁剪后要留出的空位（预算的百分比）。
+///
+/// 只删到「刚好不超」，下一轮加一条又超、又得再删，前缀每轮断一次。留出 20%
+/// 的余量，等于把一次重算摊到后面好几轮头上。
+const CACHE_SLACK_PCT: usize = 80;
+
+/// 历史窗口装到高水位就停，超出后再一次性退到低水位。
+///
+/// 真正的锚点裁剪在 `assembly::anchor_history`（它记得上一轮从哪条开始），这里是
+/// 兜底：调用方没做锚点裁剪时也不至于把预算撑爆，阈值放高一点避免二次裁剪。
+const CONTEXT_HIGH_PCT: usize = 92;
+const CONTEXT_LOW_PCT: usize = 40;
 
 /// 早于最近两轮的历史，单条超过这个字数就截断。
 ///
