@@ -319,7 +319,10 @@ pub(crate) fn prune_snapshots(dir: &Path, keep: usize) {
     let keep = keep.max(1);
     while names.len() > keep {
         let oldest = names.remove(0);
-        let _ = fs::remove_dir_all(dir.join(oldest));
+        // 删不掉会一直占盘：旧快照按天累积，静默失败等于悄悄涨几个 G
+        if let Err(e) = fs::remove_dir_all(dir.join(oldest)) {
+            tracing::warn!("[vault] 旧快照删除失败（会继续占盘）: {e:#}");
+        }
     }
 }
 

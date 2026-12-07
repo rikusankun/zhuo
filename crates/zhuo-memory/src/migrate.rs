@@ -189,9 +189,10 @@ fn split_chat(layout: &Layout, chat: &ChatRow, report: &mut MigrateReport) -> Re
     }
     let store = ChatStore::open(&db_path)?;
     store.ensure_meta(&chat.id, &chat.card, &chat.title)?;
-    // 保留旧会话的创建/更新时间，会话列表排序不乱
+    // 保留旧会话的创建/更新时间，会话列表排序不乱。
+    // 失败不阻断迁移（时间戳错了最多排序乱），但要留痕
     if !chat.created_at.is_empty() {
-        let _ = store.conn().execute(
+        if let Err(e) = store.conn().execute(
             "UPDATE chat_meta SET created_at = ?1, updated_at = ?2 WHERE id = 1",
             rusqlite::params![
                 chat.created_at,
@@ -201,7 +202,9 @@ fn split_chat(layout: &Layout, chat: &ChatRow, report: &mut MigrateReport) -> Re
                     &chat.updated_at
                 }
             ],
-        );
+        ) {
+            tracing::warn!("[migrate] 会话 {} 时间戳回填失败: {e:#}", chat.id);
+        }
     }
 
     let conn = Connection::open(layout.global_db())?;

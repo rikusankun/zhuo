@@ -13,8 +13,7 @@ use super::summary::extract_summary;
 
 /// 一键重建前情提要：把会话里最近 40 条消息（含已处理过的）压缩成一段。
 /// 老会话没有前情提要时用它补一次。
-pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Result<String> {
-    let _ = card;
+pub async fn rebuild_recap(st: &ServerState, _card: &str, chat_id: &str) -> Result<String> {
     let rows = st.hub.with_chat(chat_id, |c| c.history(40))?;
     anyhow::ensure!(!rows.is_empty(), "这段对话还没有消息");
     let transcript = rows
@@ -46,7 +45,10 @@ pub async fn rebuild_recap(st: &ServerState, card: &str, chat_id: &str) -> Resul
     let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
     {
         let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = mem.set_setting(&format!("recap_upto:{chat_id}"), &last_id.to_string());
+        // 记不下这次压到第几条，下次自动刷新会把同一段再压一遍（多花一次模型调用）
+        if let Err(e) = mem.set_setting(&format!("recap_upto:{chat_id}"), &last_id.to_string()) {
+            tracing::warn!("[recap] 游标写入失败，下次可能重复压缩: {e:#}");
+        }
     }
     Ok(recap)
 }
@@ -290,9 +292,21 @@ fn save_pending(st: &ServerState, chat_id: &str, notes: &[PendingNote]) {
     let text = if notes.is_empty() {
         String::new()
     } else {
-        serde_json::to_string(notes).unwrap_or_default()
+        match serde_json::to_string(notes) {
+            Ok(v) => v,
+            Err(e) => {
+                // 队列存不下就等于这批事实丢了，务必留痕
+                tracing::warn!(
+                    "[vault] 补写队列序列化失败，{} 条事实只能丢: {e}",
+                    notes.len()
+                );
+                return;
+            }
+        }
     };
-    let _ = mem.set_setting(&key, &text);
+    if let Err(e) = mem.set_setting(&key, &text) {
+        tracing::warn!("[vault] 补写队列写盘失败，下一轮无法自动补: {e:#}");
+    }
 }
 
 /// 把本轮的「身份 / 关系 / 设定」事实按主体归档到对应类目。

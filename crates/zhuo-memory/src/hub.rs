@@ -131,7 +131,11 @@ impl StoreHub {
             }
         }
         let n = self.global().rename_chat(id, title)?;
-        let _ = self.with_chat(id, |chat| chat.set_title(title));
+        // 会话库里的标题是缓存：写不进去不影响使用（下次 ensure_meta 会再写），
+        // 但必须留痕，否则排查「两处标题不一致」时无从下手
+        if let Err(e) = self.with_chat(id, |chat| chat.set_title(title)) {
+            tracing::warn!("[hub] 会话 {id} 局部标题未更新: {e:#}");
+        }
         Ok(n)
     }
 
@@ -164,9 +168,17 @@ impl StoreHub {
             self.close_chat(&chat.id);
             let dir = self.layout().chat_dir(&chat.id);
             if dir.is_dir() {
-                let _ = std::fs::remove_dir_all(&dir);
+                // 删不掉会在磁盘上留一个索引里已经没有的目录，下次扫目录会当成脏数据
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    tracing::warn!(
+                        "[hub] 会话目录删除失败，稍后需手动清理: {e:#} ({})",
+                        dir.display()
+                    );
+                }
             }
-            let _ = self.vault().trash_book(&chat.title);
+            if let Err(e) = self.vault().trash_book(&chat.title) {
+                tracing::warn!("[hub] 会话已删，但 Markdown 书没移进回收站: {e:#}");
+            }
             removed += 1;
         }
         Ok(removed)

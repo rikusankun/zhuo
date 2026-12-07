@@ -52,7 +52,10 @@ pub async fn create_chat(
     match st.hub.create_chat(&id, &card.id, title) {
         Ok(chat) => {
             // Markdown 目录用卡名而不是哈希 id，便于直接翻看
-            let _ = st.hub.remember_card_label(&card.id, &card.name);
+            // 失败只是目录名回落成 id，不值得让建会话失败，但日志要留痕
+            if let Err(e) = st.hub.remember_card_label(&card.id, &card.name) {
+                tracing::warn!("[chat] 记录角色显示名失败（目录名将回落为 id）: {e:#}");
+            }
             if !card.first_mes.trim().is_empty() {
                 let mut first = card.first_mes.clone();
                 for token in ["{{user}}", "{{User}}", "{{USER}}"] {
@@ -61,7 +64,10 @@ pub async fn create_chat(
                 for token in ["{{char}}", "{{Char}}", "{{CHAR}}"] {
                     first = first.replace(token, &card.name);
                 }
-                let _ = st.hub.add_chat_message(&id, &card.id, "assistant", &first);
+                // 开场白写不进去，用户点进新会话看到的是空白：必须留痕，别静默
+                if let Err(e) = st.hub.add_chat_message(&id, &card.id, "assistant", &first) {
+                    tracing::warn!("[chat] 开场白落盘失败，会话 {id} 将是空对话: {e:#}");
+                }
             }
             ok_json(json!(chat))
         }

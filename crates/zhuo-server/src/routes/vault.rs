@@ -411,7 +411,10 @@ pub async fn export_vault(
     if chat.is_empty() {
         // 导出前补记卡名，目录才会是「苏菲」而不是哈希 id
         for card in st.list_cards() {
-            let _ = st.hub.remember_card_label(&card.id, &card.name);
+            // 记不下卡名，导出的目录名会回落成哈希 id，用户翻目录时对不上人
+            if let Err(e) = st.hub.remember_card_label(&card.id, &card.name) {
+                tracing::warn!("[vault] 记录角色显示名失败，目录名可能是 id: {e:#}");
+            }
         }
         // 世界书同步进书里
         let shelf_files = sync_worldbook_to_shelf(&st);

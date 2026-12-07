@@ -115,7 +115,11 @@ pub async fn set_connection(
     if let Some(gpu) = cfg.num_gpu {
         cfg.num_gpu = Some(gpu.clamp(0, 99));
     }
-    let raw = serde_json::to_string(&cfg).unwrap_or_default();
+    // 序列化失败若回落成空串，等于把连接配置整个抹掉，下次启动连模型地址都没了
+    let raw = match serde_json::to_string(&cfg) {
+        Ok(v) => v,
+        Err(e) => return internal(format!("连接配置保存失败：{e}")),
+    };
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     match mem.set_setting("connection", &raw) {
         Ok(()) => ok_json(json!({"ok":true})),

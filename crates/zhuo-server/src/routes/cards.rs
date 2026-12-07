@@ -285,7 +285,11 @@ pub async fn export_card(
             Err(e) => internal(format!("{e:#}")),
         }
     } else {
-        let bytes = serde_json::to_vec_pretty(&v2).unwrap_or_default();
+        let bytes = match serde_json::to_vec_pretty(&v2) {
+            Ok(v) => v,
+            // 以前是 unwrap_or_default()：序列化失败会导出一份空文件，用户拿到手才发现
+            Err(e) => return internal(format!("导出角色卡失败：{e}")),
+        };
         ok_json(json!({
             "filename": format!("{}.json", card.name),
             "mime": "application/json",
@@ -306,7 +310,11 @@ pub async fn import_worldbook(
         Ok(v) => v,
         Err(e) => return internal(format!("{e:#}")),
     };
-    let raw = serde_json::to_string(&book).unwrap_or_default();
+    // 这里写的是设置表里的世界书，序列化失败就等于把整本世界书清空，绝不能吞
+    let raw = match serde_json::to_string(&book) {
+        Ok(v) => v,
+        Err(e) => return internal(format!("世界书序列化失败：{e}")),
+    };
     let count = book.entries.len();
     let shelf = crate::routes::vault::shelf_entries(&book);
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
