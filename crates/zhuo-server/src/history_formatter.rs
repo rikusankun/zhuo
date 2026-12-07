@@ -40,6 +40,18 @@ pub fn assemble_rag_messages_with_budget(
     };
     let budget = budget.saturating_sub(reserve);
 
+    // 背景块与角色状态各有一份占比上限，剩下的才是历史的。以前的顺序是先丢历史、
+    // 不够再裁背景，结果前提要一长，最近几轮就被挤成 0——模型立刻「失忆」。
+    // 现在反过来：先把最近 MIN_HISTORY_TURNS 轮的位置留住，背景块在剩余空间里分。
+    let recent_chars = last_turns_chars(&history, MIN_HISTORY_TURNS);
+    let fixed = system.chars().count() + input.chars().count();
+    let room = budget.saturating_sub(fixed + recent_chars);
+    let share_cap = budget * CONTEXT_SHARE_PCT / 100;
+    let context_cap = room.min(share_cap);
+    cap_block(&mut retrieval, context_cap);
+    let state_cap = (context_cap / 3).min(budget * STATE_SHARE_PCT / 100);
+    cap_block(&mut state, state_cap);
+
     while prompt_chars_parts(
         &system,
         retrieval.as_deref(),
@@ -99,6 +111,48 @@ pub fn assemble_rag_messages_with_budget(
 
 /// 背景块的说明行：提醒模型这是参考资料，别复述。
 const CONTEXT_HEADER: &str = "【以下是背景资料，仅供你参考，不要在回复里复述或提到这段说明】";
+
+/// 无论背景多长，最近这么多轮必须留在 prompt 里（按「轮」算，一轮 = user + assistant）。
+const MIN_HISTORY_TURNS: usize = 8;
+
+/// 背景块最多占预算的比例。提要 + 实体档案 + 检索命中合在一起算一份。
+const CONTEXT_SHARE_PCT: usize = 45;
+
+/// 角色状态最多占预算的比例，且不超过背景块的 1/3——它是快照，不是设定集。
+const STATE_SHARE_PCT: usize = 15;
+
+/// 最近 `turns` 轮对话的字符数（`history` 已按时间正序）。
+fn last_turns_chars(history: &[Msg], turns: usize) -> usize {
+    let keep = (turns * 2).min(history.len());
+    history[history.len() - keep..]
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum()
+}
+
+/// 按上限裁剪一块文本，只在整行边界切，避免把一句话或一个标注头砍成半截。
+fn cap_block(block: &mut Option<String>, cap: usize) {
+    let Some(text) = block.as_ref() else {
+        return;
+    };
+    if text.chars().count() <= cap {
+        return;
+    }
+    let mut kept = String::new();
+    let mut used = 0usize;
+    for line in text.lines() {
+        let len = line.chars().count() + 1;
+        if used + len > cap {
+            break;
+        }
+        if !kept.is_empty() {
+            kept.push('\n');
+        }
+        kept.push_str(line);
+        used += len;
+    }
+    *block = (!kept.trim().is_empty()).then_some(kept);
+}
 
 /// 检索到的记忆/设定/前情提要，拼成一段标注清楚的背景块。
 fn context_block(retrieval: Option<&str>, state: Option<&str>) -> Option<String> {
@@ -188,4 +242,154 @@ fn combined_system(system: &str, retrieval: Option<&str>, state: Option<&str>) -
 
 fn truncate(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 造 `turns` 轮对话，每句 `len` 个字符，内容带序号方便判断留下了哪几轮。
+    fn dialog(turns: usize, len: usize) -> Vec<Msg> {
+        (0..turns * 2)
+            .map(|i| {
+                let role = if i % 2 == 0 { "user" } else { "assistant" };
+                let head = format!("r{i:03}");
+                let pad = len.saturating_sub(head.chars().count());
+                Msg::new(role, format!("{head}{}", "字".repeat(pad)))
+            })
+            .collect()
+    }
+
+    fn long_block(lines: usize, per_line: usize) -> String {
+        (0..lines)
+            .map(|i| format!("L{i:03}{}", "料".repeat(per_line)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn dialog_msgs(messages: &[Msg]) -> Vec<&Msg> {
+        messages
+            .iter()
+            .filter(|m| m.role == "user" || m.role == "assistant")
+            .collect()
+    }
+
+    #[test]
+    fn long_background_never_starves_the_last_eight_turns() {
+        let history = dialog(60, 80);
+        let retrieval = long_block(300, 40);
+        let built = assemble_rag_messages_with_budget(
+            "系统提示",
+            Some(&retrieval),
+            Some("角色状态"),
+            &history,
+            "这一句是本轮输入",
+            5000,
+            64,
+        );
+        let kept = dialog_msgs(&built);
+        // 40 条历史 + 本轮输入
+        assert!(
+            kept.len() > MIN_HISTORY_TURNS * 2,
+            "最近 8 轮必须留在 prompt 里，实际只留了 {} 条",
+            kept.len() - 1
+        );
+        // 留下的必须是最近的：倒数第 17 条应该还在，最早的 r000 早就该丢
+        let texts: Vec<&str> = kept.iter().map(|m| m.content.as_str()).collect();
+        assert!(
+            texts.iter().any(|t| t.starts_with("r119")),
+            "最新一轮不能丢"
+        );
+        assert!(
+            !texts.iter().any(|t| t.starts_with("r000")),
+            "最老的几轮应该被丢掉"
+        );
+    }
+
+    #[test]
+    fn background_is_capped_to_its_share_of_the_budget() {
+        let budget = 5000usize;
+        let history = dialog(10, 40);
+        let retrieval = long_block(300, 40);
+        let built = assemble_rag_messages_with_budget(
+            "系统提示",
+            Some(&retrieval),
+            None,
+            &history,
+            "问",
+            budget,
+            32,
+        );
+        let text = built.last().unwrap().content.as_str();
+        let context_chars = text.chars().count() - "问".chars().count() - 2;
+        assert!(
+            context_chars <= budget * CONTEXT_SHARE_PCT / 100 + 20,
+            "背景块超了自己的份额：{context_chars} > {}",
+            budget * CONTEXT_SHARE_PCT / 100
+        );
+        assert!(text.contains("L000"), "裁剪要从尾部砍，前面的块要留着");
+    }
+
+    #[test]
+    fn state_never_takes_more_than_its_slice() {
+        let budget = 5000usize;
+        let history = dialog(10, 40);
+        let state = long_block(100, 40);
+        let built = assemble_rag_messages_with_budget(
+            "系统提示",
+            None,
+            Some(&state),
+            &history,
+            "问",
+            budget,
+            32,
+        );
+        let text = built.last().unwrap().content.as_str();
+        let context_chars = text.chars().count() - "问".chars().count() - 2;
+        assert!(
+            context_chars <= budget * STATE_SHARE_PCT / 100 + 20,
+            "角色状态不该超过 15%：{context_chars}"
+        );
+    }
+
+    #[test]
+    fn cap_block_cuts_on_line_boundaries_only() {
+        let mut block = Some("第一行\n第二行\n第三行".to_string());
+        cap_block(&mut block, 8);
+        // "第一行\n" = 4 字，加上 "第二行\n" = 8 字，正好两行；不能出现半行
+        assert_eq!(block.as_deref(), Some("第一行\n第二行"));
+        let mut tiny = Some("很长的一行".to_string());
+        cap_block(&mut tiny, 2);
+        assert!(tiny.is_none(), "整行装不下就整块不要，别留半句");
+    }
+
+    #[test]
+    fn short_background_is_left_untouched() {
+        let history = dialog(2, 20);
+        let built = assemble_rag_messages_with_budget(
+            "系统提示",
+            Some("【前情提要】\n她刚修好怀表。"),
+            None,
+            &history,
+            "问",
+            5000,
+            16,
+        );
+        let text = built.last().unwrap().content.as_str();
+        assert!(text.contains("她刚修好怀表。"), "没超份额就不该动它");
+    }
+
+    #[test]
+    fn last_turns_chars_counts_only_the_newest() {
+        let history = dialog(5, 10);
+        let all: usize = history.iter().map(|m| m.content.chars().count()).sum();
+        let newest_two_rounds = last_turns_chars(&history, 2);
+        assert!(newest_two_rounds < all);
+        assert_eq!(last_turns_chars(&[], 8), 0);
+        assert_eq!(
+            last_turns_chars(&history, 99),
+            all,
+            "轮数超过历史长度时按全部算"
+        );
+    }
 }
