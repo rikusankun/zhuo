@@ -52,20 +52,25 @@ pub fn migrate_if_needed(layout: &Layout, legacy_db: &Path) -> Result<MigrateOut
         return Ok(MigrateOutcome::Nothing);
     }
     if layout.global_db().is_file() {
-        // 全局库已存在却无标记：可能是上一次迁移中断，或用户手动改过。
-        // 不覆盖任何现有库，只写标记并提示。
-        write_marker(layout, legacy_db)?;
-        tracing::info!(
-            "[migrate] 已存在 {}，跳过旧库迁移（如需重迁请先备份并删除该文件）",
+        // 全局库已存在但没标记 = 上一次迁移中途断了（进程被杀、磁盘写失败、断电）。
+        // 以前这里直接写标记跳过，等于「放弃剩下的会话」：没切到的会话只有索引没有
+        // chat.db，前端点进去就是空对话，用户看到的是「剧情没了」。
+        //
+        // 续做是安全的：split_chat 自己按 chat.db 是否存在判重，清空 messages 和写标记
+        // 都是幂等的，重复跑不会二次导入。
+        tracing::warn!(
+            "[migrate] 发现 {} 但没有完成标记，按「上次中断」续做剩余会话",
             layout.global_db().display()
         );
-        return Ok(MigrateOutcome::Skipped);
+        let report = finish(layout, legacy_db)?;
+        return Ok(MigrateOutcome::Done(report));
     }
     Ok(MigrateOutcome::Done(run(layout, legacy_db)?))
 }
 
 fn run(layout: &Layout, legacy_db: &Path) -> Result<MigrateReport> {
     checkpoint(legacy_db)?;
+    backup_legacy(layout, legacy_db)?;
     std::fs::create_dir_all(layout.global_dir())?;
     std::fs::copy(legacy_db, layout.global_db()).with_context(|| {
         format!(
@@ -74,8 +79,14 @@ fn run(layout: &Layout, legacy_db: &Path) -> Result<MigrateReport> {
             layout.global_db().display()
         )
     })?;
+    finish(layout, legacy_db)
+}
 
-    // 打开副本会补齐 chat_id 等列，让切分查询稳定
+/// 切分会话 → 清空全局库里的消息 → 写完成标记。
+///
+/// 这几步每一步都能重跑：`split_chat` 见到已有 chat.db 就跳过，`DELETE FROM messages`
+/// 和写标记都是幂等的。所以中断后直接再调一次就能从断点续上。
+fn finish(layout: &Layout, legacy_db: &Path) -> Result<MigrateReport> {
     let global = MemoryStore::open(layout.global_db())?;
     let mut report = MigrateReport::default();
 
@@ -109,10 +120,29 @@ fn run(layout: &Layout, legacy_db: &Path) -> Result<MigrateReport> {
     Ok(report)
 }
 
+/// 迁移前把旧库再存一份：整库复制是不可逆操作里最容易「复制到一半」的一步，
+/// 而旧库本身我们只读取不删，多一份拷贝的成本远低于事后捞数据。
+fn backup_legacy(layout: &Layout, legacy_db: &Path) -> Result<PathBuf> {
+    let dir = layout.root().join("_backup");
+    std::fs::create_dir_all(&dir)?;
+    let to = dir.join(format!("before-migrate-{}.db", now()));
+    std::fs::copy(legacy_db, &to)
+        .with_context(|| format!("迁移前备份旧库失败：{}", to.display()))?;
+    tracing::info!("[migrate] 迁移前已备份旧库 → {}", to.display());
+    Ok(to)
+}
+
 fn checkpoint(path: &Path) -> Result<()> {
     let conn = Connection::open(path).with_context(|| format!("打开旧库 {}", path.display()))?;
-    // WAL 里的新数据不 checkpoint 就不在 .db 文件里，复制会丢最近对话
-    let _ = conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE);");
+    // WAL 里的新数据不 checkpoint 就不在 .db 文件里，复制会丢最近对话。
+    // 这里以前是 `let _ =`：checkpoint 失败（旧进程还占着库）也照做，等于静默丢最新几条。
+    conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE);")
+        .with_context(|| {
+            format!(
+                "旧库 checkpoint 失败（可能有进程还占着 {}），为避免丢最近对话已中止迁移",
+                path.display()
+            )
+        })?;
     Ok(())
 }
 
@@ -355,6 +385,58 @@ mod tests {
         migrate_if_needed(&layout, &legacy_db(&layout)).unwrap();
         let chat = ChatStore::open(layout.chat_db("legacy-card-x")).unwrap();
         assert_eq!(chat.history(10).unwrap()[0].content, "没有会话索引的老消息");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 进程在「复制完旧库、还没切分会话」时被杀：以前会写标记永久放弃，
+    /// 用户点进没切到的会话就是空对话。现在必须续做。
+    #[test]
+    fn interrupted_migration_is_resumed_instead_of_abandoned() {
+        let layout = temp_root("resume");
+        layout.ensure_dirs().unwrap();
+        // 造中断现场：旧库已整份复制成全局库，但一个会话都没切、也没写 marker
+        seed_legacy(&legacy_db(&layout));
+        std::fs::copy(legacy_db(&layout), layout.global_db()).unwrap();
+
+        assert!(matches!(
+            migrate_if_needed(&layout, &legacy_db(&layout)).unwrap(),
+            MigrateOutcome::Done(_)
+        ));
+
+        let a = ChatStore::open(layout.chat_db("chat-a")).unwrap();
+        assert_eq!(a.history(10).unwrap().len(), 2, "中断前没切到的会话要补上");
+        let global = MemoryStore::open(layout.global_db()).unwrap();
+        let leftover: i64 = global
+            .conn()
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftover, 0, "续做后全局库里的消息要清空");
+        assert!(layout.root().join(".legacy-migrated").is_file());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 迁移前必须留一份旧库拷贝：整库复制是这一步里最容易出事的动作。
+    #[test]
+    fn migration_backs_up_the_legacy_db_first() {
+        let layout = temp_root("backup");
+        layout.ensure_dirs().unwrap();
+        seed_legacy(&legacy_db(&layout));
+
+        migrate_if_needed(&layout, &legacy_db(&layout)).unwrap();
+
+        let backup_dir = layout.root().join("_backup");
+        let backups: Vec<_> = std::fs::read_dir(&backup_dir)
+            .expect("应当建出 _backup 目录")
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("before-migrate-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "迁移前应当恰好留一份旧库备份");
+        let size = backups[0].metadata().unwrap().len();
+        assert!(size > 0, "备份文件不能是空的");
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }
