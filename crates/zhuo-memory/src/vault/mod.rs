@@ -248,6 +248,65 @@ impl Vault {
         out
     }
 
+    /// 书里所有笔记的类目，**含「设定」桶**。给归档判定用：
+    /// 新实体第一次出现时若被误判成设定，之后每轮都能靠这张表把它判回实体类目。
+    /// 喂提取模型的名单仍用 `entity_index`（不含设定），别混着用。
+    pub fn note_categories(&self, book: &str) -> Vec<(String, String)> {
+        self.index_of(book, &["角色", "地点", "道具", "事件", "设定"])
+    }
+
+    /// 某个名字的笔记现在躺在哪个类目目录里。找不到返回 None。
+    pub fn note_category(&self, book: &str, name: &str) -> Option<String> {
+        let stem = safe_name(name, 60);
+        let dir = self.book_dir(book);
+        for cat in ["角色", "地点", "道具", "事件", "设定"] {
+            if dir
+                .join(safe_name(cat, 20))
+                .join(format!("{stem}.md"))
+                .is_file()
+            {
+                return Some(cat.to_string());
+            }
+        }
+        None
+    }
+
+    /// 把实体笔记从一个类目搬到另一个：改 frontmatter 的 category 与 tags，再挪文件。
+    ///
+    /// 和 `move_to_category` 分开写是有意的：那个是给世界书条目用的，会把整份文件
+    /// 按 lore 格式重写，实体笔记里的 `## 记忆` 会被冲掉。
+    pub fn move_entity_note(&self, book: &str, name: &str, from: &str, to: &str) -> Result<bool> {
+        if from == to || !CATEGORIES.contains(&to) {
+            return Ok(false);
+        }
+        let dir = self.book_dir(book);
+        let stem = safe_name(name, 60);
+        let src = dir.join(safe_name(from, 20)).join(format!("{stem}.md"));
+        if !src.is_file() {
+            return Ok(false);
+        }
+        let target = dir.join(safe_name(to, 20)).join(format!("{stem}.md"));
+        if target == src || target.exists() {
+            return Ok(false);
+        }
+        let text = fs::read_to_string(&src)?;
+        let next = text
+            .replace(
+                &format!("category: \"{}\"", escape(from)),
+                &format!("category: \"{}\"", escape(to)),
+            )
+            .replace(
+                &format!("[\"entity\", \"{}\",", escape(from)),
+                &format!("[\"entity\", \"{}\",", escape(to)),
+            );
+        fs::create_dir_all(target.parent().unwrap_or(&dir))?;
+        write_atomic(&target, next.as_bytes())?;
+        fs::remove_file(&src)?;
+        remove_empty_dirs(src.parent());
+        self.remember_note(book, &mut self.read_state(book), format!("{to}/{stem}"))?;
+        Ok(true)
+    }
+
     /// 只收「有明确指称」的类目里的笔记名：角色 / 地点 / 道具 / 事件，字典序去重。
     ///
     /// 刻意不含「设定」：那是个兜底桶（`normalize_cat` 认不出类目时全丢进去），
@@ -269,9 +328,13 @@ impl Vault {
     ///
     /// 不含「设定」：设定不是实体，是按条目组织的内容，见 `docs/memory-sop.md` §1.1。
     pub fn entity_index(&self, book: &str) -> Vec<(String, String)> {
+        self.index_of(book, &["角色", "地点", "道具", "事件"])
+    }
+
+    fn index_of(&self, book: &str, cats: &[&str]) -> Vec<(String, String)> {
         let dir = self.book_dir(book);
         let mut out: Vec<(String, String)> = Vec::new();
-        for cat in ["角色", "地点", "道具", "事件"] {
+        for cat in cats {
             let Ok(files) = fs::read_dir(dir.join(cat)) else {
                 continue;
             };

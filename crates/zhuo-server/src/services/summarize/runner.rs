@@ -110,6 +110,14 @@ pub async fn run_extraction(
     //    就不会被 name_seen 判成编造而白降一档置信。
     //    名单必须定序——同一本书每次喂进去的顺序不一致，temperature=0 也复现不出同样的卡片。
     //    只取角色/地点/道具/事件四个类目，不含「设定」：见 `Vault::entity_names` 的说明。
+    // 归档判定用的表要含「设定」桶（`note_categories`）：新实体第一次出现时若被判成设定，
+    // 之后就永远困在设定里、进不了实体清单。带上它，下一轮就能判回实体类目并搬出来。
+    // 喂模型的名单还是 `entity_index`（不含设定），两件事分开。
+    let known_cats: Vec<(String, String)> = if book.trim().is_empty() {
+        Vec::new()
+    } else {
+        st.hub.vault().note_categories(&book)
+    };
     let entity_index: Vec<(String, String)> = if book.trim().is_empty() {
         Vec::new()
     } else {
@@ -148,7 +156,7 @@ pub async fn run_extraction(
     let raw = call_summary_model(st, &msgs, 512).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, facts) = match parse_card_with(&raw, &transcript, &entity_index) {
+    let (summary, fallback, facts) = match parse_card_with(&raw, &transcript, &known_cats) {
         Some(parsed) => {
             report_card_quality(card, &parsed);
             let rendered = render_card(&parsed);
@@ -353,6 +361,25 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
     let known = vault.note_titles(&book);
     let mut retry: Vec<PendingNote> = Vec::new();
     for item in queue {
+        // 以前这条主体被判成「设定」、笔记落在 `设定/<名字>.md`，之后每轮都跟着留在设定里，
+        // 实体清单永远看不到它。这一轮判出了实体类目，就把旧笔记搬过去，别新开一份。
+        if item.category != "设定" && item.note != "大事记" {
+            match vault.note_category(&item.book, &item.note) {
+                Some(current) if current == "设定" => {
+                    match vault.move_entity_note(&item.book, &item.note, &current, &item.category) {
+                        Ok(true) => tracing::info!(
+                            "[vault] {} 从 设定 搬到 {}：{}",
+                            item.note,
+                            item.category,
+                            item.book
+                        ),
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("[vault] 迁移笔记类目失败（先原地写入）: {e:#}"),
+                    }
+                }
+                _ => {}
+            }
+        }
         let written = if item.confirmed {
             vault.append_entity_fact(&item.book, &item.category, &item.note, &item.line)
         } else {

@@ -10,6 +10,75 @@ fn row(id: i64, role: &str, content: &str) -> MessageRow {
 }
 
 #[test]
+fn entity_note_moves_between_categories_without_losing_facts() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_move_entity_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    // 先按错误类目写进「设定」桶
+    vault
+        .append_entity_fact("搬书", "设定", "苏菲", "[身份] 苏菲 是 钟表店学徒 #设定")
+        .unwrap();
+    assert_eq!(vault.note_category("搬书", "苏菲").as_deref(), Some("设定"));
+    assert!(
+        vault.entity_index("搬书").is_empty(),
+        "设定桶里的笔记不进实体清单"
+    );
+
+    assert!(vault
+        .move_entity_note("搬书", "苏菲", "设定", "角色")
+        .unwrap());
+    assert_eq!(vault.note_category("搬书", "苏菲").as_deref(), Some("角色"));
+    assert_eq!(
+        vault.entity_index("搬书"),
+        vec![("苏菲".into(), "角色".into())]
+    );
+
+    let note = p.join("搬书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&note).unwrap();
+    assert!(text.contains("category: \"角色\""), "{text}");
+    assert!(text.contains("[\"entity\", \"角色\","), "{text}");
+    assert!(text.contains("苏菲 是 钟表店学徒"), "正文不能丢：{text}");
+    assert!(!p.join("搬书").join("设定").join("苏菲.md").exists());
+
+    // 目标已存在时不覆盖、返回 false
+    vault
+        .append_entity_fact("搬书", "设定", "苏菲", "[身份] 另一个人也叫苏菲 #设定")
+        .unwrap();
+    assert!(
+        !vault
+            .move_entity_note("搬书", "苏菲", "设定", "角色")
+            .unwrap(),
+        "目标已存在就不能覆盖"
+    );
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn note_categories_includes_the_settings_bucket() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_note_cats_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    vault
+        .append_entity_fact("查书", "设定", "灵根", "[设定] 灵根 分 五行 #设定")
+        .unwrap();
+    vault
+        .append_entity_fact("查书", "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+        .unwrap();
+    let cats = vault.note_categories("查书");
+    assert!(cats.contains(&("灵根".to_string(), "设定".to_string())));
+    assert!(cats.contains(&("苏菲".to_string(), "角色".to_string())));
+    assert!(
+        vault.entity_index("查书").iter().all(|(_, c)| c != "设定"),
+        "entity_index 仍然不带设定"
+    );
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
 fn parses_aliases_from_every_supported_spelling() {
     let listy = "---\ntype: entity\nname: \"苏菲\"\naliases: [\"小苏\", \"师姐\"]\n---\n\n# 苏菲\n";
     assert_eq!(Vault::parse_aliases(listy), vec!["小苏", "师姐"]);

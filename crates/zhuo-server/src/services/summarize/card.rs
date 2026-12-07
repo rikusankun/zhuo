@@ -423,6 +423,17 @@ mod tests {
     }
 
     #[test]
+    fn entity_stuck_in_settings_bucket_gets_judged_back() {
+        // 主体已经在「设定」桶里躺着：本轮类型说的是人，就该判回角色，
+        // 由写入侧把笔记搬出去；类型仍是设定，就老老实实留在设定。
+        let known = vec![("苏菲".to_string(), "设定".to_string())];
+        assert_eq!(resolve_cat("苏菲", "身份", &known), "角色");
+        assert_eq!(resolve_cat("苏菲", "关系", &known), "角色");
+        assert_eq!(resolve_cat("苏菲", "事件", &known), "事件");
+        assert_eq!(resolve_cat("苏菲", "设定", &known), "设定");
+    }
+
+    #[test]
     fn card_ignores_category_from_model() {
         // 模型不再填 cat。即使它硬塞一个错的，也以主体现有类目为准。
         let known = vec![("苏菲".to_string(), "角色".to_string())];
