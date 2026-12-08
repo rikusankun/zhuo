@@ -24,6 +24,9 @@ export type SettingsPanelProps = {
 
 const PROVIDERS: { id: string; name: string; baseUrl: string | null; defaultModel: string }[] = [
   { id: 'ollama', name: 'Ollama（本地）', baseUrl: 'http://127.0.0.1:11434', defaultModel: '' },
+  // llama-server 是 token 级前缀缓存，prompt 追加几个字只算几个字；
+  // Ollama 只认完全相同的 prompt，多一个字就整段重算。用 scripts/start-llama-server.ps1 拉起。
+  { id: 'llamacpp', name: 'llama.cpp（本地，首字最快）', baseUrl: 'http://127.0.0.1:8080', defaultModel: '' },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o' },
   { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-3-5-sonnet-20241022' },
   { id: 'google', name: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1', defaultModel: 'gemini-1.5-pro' },

@@ -245,6 +245,17 @@ pub async fn fetch_models(
     }
     match provider {
         "ollama" => fetch_ollama_models(base_url).await,
+        // llama-server 只挂 OpenAI 兼容端点：/v1/models、/v1/chat/completions。
+        // 面板里填的是裸地址 http://127.0.0.1:8080，这里补 /v1，否则拉模型列表 404。
+        "llamacpp" => {
+            let base = base_url.trim_end_matches('/');
+            let url = if base.ends_with("/v1") {
+                base.to_string()
+            } else {
+                format!("{base}/v1")
+            };
+            fetch_openai_models(&url, api_key).await
+        }
         "anthropic" => fetch_anthropic_models(base_url, api_key).await,
         "google" => fetch_google_models(base_url, api_key).await,
         _ => fetch_openai_models(base_url, api_key).await,
