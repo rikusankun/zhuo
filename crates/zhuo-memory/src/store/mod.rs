@@ -16,6 +16,7 @@ mod memories;
 mod messages;
 mod settings_state;
 mod transactions;
+mod vault;
 
 #[cfg(test)]
 mod tests;
@@ -67,6 +68,17 @@ impl MemoryStore {
         conn.execute_batch("PRAGMA busy_timeout=5000;")
             .context("configure sqlite reader")?;
         Ok(Self { conn })
+    }
+
+    /// 把 WAL 里的内容落回主库文件。
+    ///
+    /// 导出或备份之前必须先做这一步：库里开了 WAL，最近写的数据还躺在
+    /// `zhuo-global.db-wal` 里，只拷 `.db` 文件会丢掉这些数据。
+    /// TRUNCATE 顺手把 WAL 文件清空，备份目录里不会留一堆碎片。
+    pub fn checkpoint(&self) -> Result<()> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .context("wal checkpoint")
     }
 
     pub fn init_schema(&self) -> Result<()> {

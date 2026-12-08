@@ -26,3 +26,8 @@ data/
 # 本地自动备份与自动化工作目录（不进版本库）
 .backups/
 .shutong/
+
+# 临时工作目录（脚本草稿、语料转储，不进版本库）
+.tmp-m2/
+**/__pycache__/
+tools/token-calibration/tokens_cache.json

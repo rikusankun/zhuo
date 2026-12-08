@@ -45,13 +45,20 @@ impl MemoryRow {
     /// 只做精确比对（不含近义）：写入时同批重放要幂等，近义合并交给
     /// 实体笔记那一层（`vault::near_same_fact`），两处职责不要混。
     pub fn key(&self) -> String {
-        self.summary
-            .replace(UNCERTAIN_TAG, "")
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(|c| c.to_lowercase())
-            .collect()
+        normalized_key(&self.summary)
     }
+}
+
+/// 把一段正文归一化成可比对的键：去掉待确认标记，只留字母数字并转小写。
+///
+/// 记忆写入时用它算 `fact_key`；检索层用它给命中项一个稳定的来源标识，
+/// 回放测试要靠这个标识断言「召回到了哪一条」。
+pub fn normalized_key(text: &str) -> String {
+    text.replace(UNCERTAIN_TAG, "")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
 }
 
 /// 长期记忆检索命中结果。
@@ -80,13 +87,24 @@ impl MemoryHit {
     }
 }
 
-/// Prompt 注入命中：记忆或设定条目。
+/// Prompt 注入命中：记忆、世界书条目或正文片段。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptHit {
+    /// 通道名：`记忆` / `设定` / `正文`。
     pub kind: &'static str,
     pub title: String,
     pub content: String,
+    /// 相关性分数：**RRF 融合分，越大越相关**（约 0.03 量级）。
+    ///
+    /// 以前这里是各通道自己的 bm25 原始分（越小越相关），跨通道没法比，
+    /// 混在一起排序就是拍脑袋。现在统一换成 RRF，同一个量纲可直接排序。
     pub score: f64,
+    /// 命中来源的可追溯标识：
+    /// 记忆 = `fact_key`（提要用归一化正文），世界书 = `source_key`，
+    /// 正文 = `vault:<相对路径>#<消息号段>`。
+    ///
+    /// 回放测试靠它断言「召回到了哪一条」，没有它就只能说「好像召回到了」。
+    pub key: Option<String>,
 }
 
 /// 世界书 / lore 条目：SillyTavern 兼容的触发规则字段。

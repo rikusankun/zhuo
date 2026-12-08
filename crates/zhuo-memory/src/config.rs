@@ -96,6 +96,28 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+
+-- 正文分块索引：Markdown 正文（type: chat）切块后进这张表。
+-- 设定与实体笔记不进这里：设定已经在 lore_entries 表里，实体事实已经是长期
+-- 记忆，再索引一遍就是同一个东西算两次分（RRF 会把这个偏差当成相关性）。
+CREATE TABLE IF NOT EXISTS vault_chunks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_name  TEXT    NOT NULL,
+    book       TEXT    NOT NULL DEFAULT '',
+    path       TEXT    NOT NULL DEFAULT '',
+    heading    TEXT    NOT NULL DEFAULT '',
+    chunk_key  TEXT    NOT NULL DEFAULT '',
+    content    TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_vault_chunks_card ON vault_chunks(card_name, book);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS vault_chunks_fts USING fts5(
+    chunk_id   UNINDEXED,
+    card_name  UNINDEXED,
+    body,
+    tokenize = 'unicode61'
+);
 "#;
 
 /// 单会话库 schema：一条剧情一个文件，删除/损坏互不影响。

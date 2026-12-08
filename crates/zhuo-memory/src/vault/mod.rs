@@ -1860,9 +1860,11 @@ fn contains_same_fact(text: &str, line: &str) -> bool {
         .any(|l| fact_body(l) == want)
 }
 
+mod chunks;
 mod format;
 #[cfg(test)]
 mod tests;
 
+pub use chunks::{chunk_chat_markdown, VaultChunk, CHUNK_MAX_CHARS};
 use format::*;
 pub use format::{parse_markdown, strip_wikilinks};

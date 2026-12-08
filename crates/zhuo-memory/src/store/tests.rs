@@ -189,7 +189,20 @@ fn lore_sync_avoids_reindexing_unchanged_text_and_keeps_constants() {
     assert_eq!(after, before);
     let hits = s.search_prompt_context("card", "dragon").unwrap();
     assert_eq!(hits.len(), 3);
-    assert_eq!(hits[0].content, "keep this rule");
+    // 常驻条目不再无条件塞在第一条：它也得自己跟问题对上。
+    // 问不到它，它就不该占位置（否则真实命中的条目被挤掉）。
+    assert!(
+        hits.iter().all(|h| h.content.starts_with("dragon lore")),
+        "查不到常驻条目时不该硬塞：{:?}",
+        hits
+    );
+    // 问得到它，它照样能进候选
+    let hits = s.search_prompt_context("card", "rule").unwrap();
+    assert!(
+        hits.iter().any(|h| h.content == "keep this rule"),
+        "常驻条目匹配时应该能召回：{:?}",
+        hits
+    );
 }
 
 fn seed(store: &MemoryStore) {
@@ -297,6 +310,15 @@ fn lore_entries_are_indexed_and_replaced_per_card() {
 
     let hits = store.search_prompt_context("card-a", "冬堡魔法书").unwrap();
     assert!(hits.iter().any(|hit| hit.content.contains("古老魔法书")));
+    // 常驻条目不再无条件塞进结果：问不到它，它就不占位置。
+    // （旧版是无条件注入前 3 条常驻，相关条目反而被挤掉。）
+    assert!(
+        hits.iter().all(|hit| !hit.content.contains("法师")),
+        "问不到常驻条目时不该硬塞：{:?}",
+        hits
+    );
+    // 问得到它，它照样能进候选
+    let hits = store.search_prompt_context("card-a", "苏菲法师").unwrap();
     assert!(hits.iter().any(|hit| hit.content.contains("法师")));
     assert!(store
         .search_prompt_context("card-b", "冬堡魔法书")

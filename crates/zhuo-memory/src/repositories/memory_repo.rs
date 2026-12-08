@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::jieba::seg;
-use crate::types::{MemoryHit, MemoryRow};
+use crate::types::{MemoryHit, MemoryRow, PromptHit};
 
 pub struct MemoryRepo;
 
@@ -145,6 +145,46 @@ impl MemoryRepo {
                 keywords: r.get(2)?,
                 source_round: r.get(3)?,
                 created_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 检索通道：长期记忆。只取已确认的（`confirmed = 1`）。
+    ///
+    /// `key` 用来标出「召回到了哪一条」：事实行用 `fact_key`，提要用归一化正文。
+    pub fn search_prompt_hits(
+        conn: &Connection,
+        card_name: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<PromptHit>> {
+        let q = crate::jieba::fts5_query(query);
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT m.summary, m.fact_key, bm25(memories_fts)
+             FROM memories_fts
+             JOIN memories m ON m.id = memories_fts.mem_id
+             WHERE memories_fts.card_name = ?2 AND memories_fts MATCH ?1 AND m.confirmed = 1
+             ORDER BY bm25(memories_fts)
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![q, card_name, limit as i64], |r| {
+            let summary: String = r.get(0)?;
+            let fact_key: String = r.get(1)?;
+            let key = if fact_key.trim().is_empty() {
+                crate::types::normalized_key(&summary)
+            } else {
+                fact_key
+            };
+            Ok(PromptHit {
+                kind: "记忆",
+                title: "长期记忆".to_string(),
+                content: summary,
+                score: r.get(2)?,
+                key: Some(key),
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

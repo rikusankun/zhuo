@@ -215,7 +215,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     // 检索失败只降级、不中断：检索是增强，不是这一轮的前置条件。
     // 宁可这轮少带一点背景，也不能让用户点发送后直接收到报错。
     let hits = match with_memory(st, |mem| mem.search_prompt_context(&card.id, &req.message)) {
-        Ok(hits) if hits.iter().any(|h| h.score.is_finite()) => hits,
+        Ok(hits) if !hits.is_empty() => hits,
         Ok(_) => {
             let query = retrieval_query(&history, &req.message, RETRIEVAL_WINDOW);
             match with_memory(st, |mem| mem.search_prompt_context(&card.id, &query)) {
@@ -462,10 +462,7 @@ mod tests {
         with_memory(&st, |mem| mem.replace_lore_entries("苏菲18", &entries)).expect("写索引");
 
         let bare = with_memory(&st, |mem| mem.search_prompt_context("苏菲18", "她呢？")).unwrap();
-        assert!(
-            !bare.iter().any(|h| h.score.is_finite()),
-            "本句「她呢？」不该召回任何东西：{bare:?}"
-        );
+        assert!(bare.is_empty(), "本句「她呢？」不该召回任何东西：{bare:?}");
 
         let history: Vec<Msg> = ["苏菲的师父是谁？"]
             .iter()

@@ -1,0 +1,806 @@
+{
+  "card_name": "ead39c50",
+  "note": "M2 检索回放语料：真实全局库的中性子集。记忆按 memories.id 抽取，世界书按 lore_entries.source_key 抽取（trimmed=true 的条目只留中性段），正文按真实消息号摘录。语料里不含露骨段落，但来源 id 全部可追溯。",
+  "memories": [
+    {
+      "id": "m84",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 依赖 维尔（关系）",
+      "source": "memories#84 (card=ead39c50, source_message_id=5, source_chat_id=chat-1796409405317-1)"
+    },
+    {
+      "id": "m96",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "维尔 仰脸望 师父（关系）",
+      "source": "memories#96 (card=ead39c50, source_message_id=13, source_chat_id=chat-1796409405317-1)"
+    },
+    {
+      "id": "m101",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 有 主人（关系）",
+      "source": "memories#101 (card=ead39c50, source_message_id=156, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m108",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 身份 冬堡学院的学生（身份）",
+      "source": "memories#108 (card=ead39c50, source_message_id=216, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m109",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 关系 对方（关系）",
+      "source": "memories#109 (card=ead39c50, source_message_id=216, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m110",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "对方 立场 强者为尊（立场）",
+      "source": "memories#110 (card=ead39c50, source_message_id=216, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m114",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 身份 一名冬堡学院的学生，也是你的对手（身份）",
+      "source": "memories#114 (card=ead39c50, source_message_id=216, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m117",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "你 温柔地对待 苏菲（关系）",
+      "source": "memories#117 (card=ead39c50, source_message_id=246, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m120",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 信任 你（立场）",
+      "source": "memories#120 (card=ead39c50, source_message_id=246, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m127",
+      "kind": "fact",
+      "confirmed": true,
+      "summary": "苏菲 拥有 法力（身份）",
+      "source": "memories#127 (card=ead39c50, source_message_id=281, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m1",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "苏菲对冬堡了解不多。",
+      "source": "memories#1 (card=ead39c50, source_message_id=None, source_chat_id=-)"
+    },
+    {
+      "id": "m2",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "苏菲是冬堡学院地下黑市的冷酷刺客，喜欢在黄昏时去集市买冰糖葫芦。",
+      "source": "memories#2 (card=ead39c50, source_message_id=None, source_chat_id=-)"
+    },
+    {
+      "id": "m11",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "苏菲是冬堡学院二年级的学生，她被带到这里来询问用户的身份和年龄。",
+      "source": "memories#11 (card=ead39c50, source_message_id=101, source_chat_id=-)"
+    },
+    {
+      "id": "m49",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "你再次唤我名字时，我正将脸颊贴在你胸膛上，听你心跳。",
+      "source": "memories#49 (card=ead39c50, source_message_id=4, source_chat_id=legacy-ead39c50)"
+    },
+    {
+      "id": "m50",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "他问她：“你愿不愿意再为我释放一个魔法？”她抬手，掌心银光流转，像月光凝成的露珠。等待她回应的瞬间，昏暗地下室里，只有他们彼此的呼吸声。",
+      "source": "memories#50 (card=ead39c50, source_message_id=277, source_chat_id=chat-1794867732162-1)"
+    },
+    {
+      "id": "m51",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "提要：苏菲在潮气弥漫的墙缝中仰头等待，确认师父维尔不会来此地，依恋之情深重。",
+      "source": "memories#51 (card=ead39c50, source_message_id=5, source_chat_id=chat-1796409405317-1)"
+    },
+    {
+      "id": "m52",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "提要：苏菲在冬堡学院藏书阁中，依偎着师父维尔，回忆其日常，并沉浸于此刻的亲密与归属感。",
+      "source": "memories#52 (card=ead39c50, source_message_id=9, source_chat_id=chat-1796409405317-1)"
+    },
+    {
+      "id": "m53",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "提要：维尔得知藏书阁今晚锁门，与师父依偎相拥，倾诉长久陪伴的期盼。",
+      "source": "memories#53 (card=ead39c50, source_message_id=13, source_chat_id=chat-1796409405317-1)"
+    },
+    {
+      "id": "m54",
+      "kind": "summary",
+      "confirmed": true,
+      "summary": "提要：苏菲在藏书阁为师父点灯，回忆起当年自己首次为师父点灯的往事，如今她守灯，灯亮着的",
+      "source": "memories#54 (card=ead39c50, source_message_id=17, source_chat_id=chat-1796409405317-1)"
+    }
+  ],
+  "lore": [
+    {
+      "source_key": "imported-book:5:13",
+      "title": " 13",
+      "triggers": "储物袋",
+      "secondary_triggers": "",
+      "content": "当{{user}}在游戏中输入[查看储物袋]指令时，在本次剧情显示一次此状态栏：\n<content>\n┏━━━【储物袋内容】━━━┓\n  【灵石】\n  仙晶：[]枚\n  极品灵石：[]枚\n  上品灵石：[]枚\n  中品灵石：[]枚\n  下品灵石：[]枚\n\n  【物品】\n  [物品名]-[品质]-[简述]-[用途][数量]\n┗━━━━━━━━━━━━┛\n<content>\n   储物袋能力:\n明日自动增加等值于100极品灵石的蕴气，（如使用十枚中品灵石即将等价一枚极品灵石的蕴气换算成对应比例的中品灵石然后扣除，换算剩余的自动储存进储物袋）\n- 性质：法则之力淬炼而成\n- 位置：附在身体之内，与经脉融合\n- 容量：无限\n- 限制：只能容纳非活物\n- 特殊性质：储物空间与外界完全隔绝，无法被任何形式手段发现\n- 取物方式：意念控制，瞬间取出",
+      "constant": true,
+      "enabled": true,
+      "source": "lore_entries:imported-book:5:13",
+      "trimmed": false
+    },
+    {
+      "source_key": "imported-book:23:7",
+      "title": " 7",
+      "triggers": "仙资榜",
+      "secondary_triggers": "",
+      "content": "# 万界大陆仙资榜·包氏鉴真录\n\n## 仙资榜概述\n\n\"仙资榜\"是由万界大陆著名情报贩子\"包打听\"私下创立并每五年更新一次的非官方榜单。此榜收录元婴及以下境界的女性修士，以容貌为首要标准，兼顾身材与修炼资质。尽管非官方，但因包打听消息灵通且眼光独到，此榜在修真界青年中广为流传，甚至比官方排名更受关注。\n\n包打听凭借特殊秘法\"真容照影\"能无视任何伪装、幻术，直观呈现修士真实容颜。其评价虽带主观色彩，却也因其游历万界的阅历而被认可。\n\n## 入榜效果\n\n被列入榜单的女修往往会经历以下变化：\n- 宗门地位提升，获更多修炼资源\n- 收到众多求道、求婚信函\n- 被各大商会邀请为代言人，获丰厚灵石\n- 成为众多年轻修士的梦中情人\n- 部分排名靠前者不堪骚扰而选择隐居\n\n## 仙资榜前十名（永恒纪元年评选）\n\n### 1. 林清影：\"冰雪仙子\"\n- 境界：元婴中期\n- 宗门：天霜派掌门亲传弟子\n- 容貌：肌肤胜雪，眉如远山，眸似寒星，黑发如瀑，一袭白衣更衬其清冷气质。包打听评价：\"冰肌雪骨，眼波一转，寒冰为之动容\"。\n- 身材：修长有致，腰若束柳，不似寻常女修般过于纤弱，有隐约的力量美感。\n- 资质：冰灵根(绝品)，修炼《九天玄冰诀》，二十岁突破结丹，百年入元婴。\n- 轶事：曾一次性拒绝九十九位求婚者，其中包括三位化神大能的亲传弟子，被称为\"九九拒婚\"。\n\n## 包打听点评\n\n\"万界之大，美女如云，能入此榜者，皆为天之骄女，集美貌、资质、机缘于一身。榜上诸女，各有千秋，或清丽脱俗，或妩媚动人，或英姿飒爽，或温婉如玉。余生平所见，不过尔尔。然美人如花，当及时欣赏，此榜或有遗珠之憾，还望各位看官海涵。\"\n\n—— 包打听·太虚元年",
+      "constant": true,
+      "enabled": true,
+      "source": "lore_entries:imported-book:23:7",
+      "trimmed": true
+    },
+    {
+      "source_key": "imported-book:18:3",
+      "title": " 3",
+      "triggers": "信息面板",
+      "secondary_triggers": "",
+      "content": "{\n  \"title\": \"万界大陆双重面板系统 \",\n  \"entries\": [\n    {\n      \"key\": [\"{{user}}面板\", \"{{user}}信息\", \"我的状态\"],\n      \"content\": \"## 万界大陆双重面板系统\\n\\n### 一、{{user}}表面信息 (NPC所见)\\n*   境界: 练气一阶 (灵力不稳，初窥门径)\\n*   灵根: 火灵根 (下品)\\n*   年龄: 16岁 (视觉年龄)\\n*   性别: 男\\n*   体质: 普通\\n*   身份: 散修，无背景，独行者。\\n*   印象: 普通的年轻修士，修为尚浅，战斗经验匮乏。\\n\\n",
+      "constant": true,
+      "enabled": true,
+      "source": "lore_entries:imported-book:18:3",
+      "trimmed": true
+    },
+    {
+      "source_key": "imported-book:19:31",
+      "title": " 31",
+      "triggers": "势力体系",
+      "secondary_triggers": "",
+      "content": " 万界大陆势力体系\n\n## 势力基本分类\n\n### 修真势力\n- 宗门：以修炼特定功法体系为核心的组织，通常拥有固定山门和传承\n- 世家：以血脉传承为纽带的家族式修真组织，注重血脉传承和家族利益\n- 门派：介于宗门与世家之间，有固定传承但不强调单一功法体系\n- 修真联盟：多个小型势力组成的松散联合体，共享资源和防御\n- 隐世宗派：远离世俗的神秘宗派，实力强大但极少参与外界事务\n- 散修组织：无固定传承的修士自发组织，结构松散但适应性强\n\n",
+      "constant": true,
+      "enabled": true,
+      "source": "lore_entries:imported-book:19:31",
+      "trimmed": true
+    },
+    {
+      "source_key": "imported-book:2:10",
+      "title": " 10",
+      "triggers": "灵根",
+      "secondary_triggers": "",
+      "content": "# 万界大陆灵根体系\n\n## 灵根品质等级\n\n- 下品灵根\n- 中品灵根\n- 上品灵根\n- 极品灵根\n- 绝品灵根\n- 天灵根\n\n## 基础五行灵根\n\n- 金灵根：亲和金属性灵气\n- 木灵根：亲和木属性灵气\n- 水灵根：亲和水属性灵气\n- 火灵根：亲和火属性灵气\n- 土灵根：亲和土属性灵气\n\n## 灵根纯度分类\n\n- **单灵根**：仅有一种灵根，修炼速度极快，但局限性大\n- **双灵根**：拥有两种灵根，修炼速度快，灵活性一般\n- **三灵根**：拥有三种灵根，修炼速度中等，灵活性较高\n- **四灵根**：拥有四种灵根，修炼速度较慢，灵活性高\n- **五灵根**：拥有五种灵根，修炼速度最慢，适应性最强\n- **全灵根**：五行灵根均衡且品质相同，极为罕见\n\n## 变异灵根\n\n- **雷灵根**：金火变异形成\n- **冰灵根**：水金变异形成\n- **风灵根**：木水变异形成\n- **毒灵根**：木火变异形成\n- **空间灵根**：五行奇变形成\n- **时间灵根**：五行奇变形成\n- **命运灵根**：先天异象形成\n\n## 特殊灵根\n\n- **混沌灵根**：先天无属性，可吸收任何灵气\n- **吞噬灵根**：能吸收他人灵力提升自身\n- **先天道灵根**：与天道亲和\n- **创造灵根**：可自行创造灵气\n- **虚无灵根**：超脱五行",
+      "constant": true,
+      "enabled": true,
+      "source": "lore_entries:imported-book:2:10",
+      "trimmed": false
+    },
+    {
+      "source_key": "world:0",
+      "title": "世界设定 1",
+      "triggers": "苏菲",
+      "secondary_triggers": "",
+      "content": "[content]\n冰糖葫芦是冬堡集市最常见的小吃，山楂裹糖，冷天里糖壳格外脆。",
+      "constant": false,
+      "enabled": true,
+      "source": "lore_entries:world:0",
+      "trimmed": false
+    },
+    {
+      "source_key": "world:1",
+      "title": "世界设定 2",
+      "triggers": "苏菲",
+      "secondary_triggers": "",
+      "content": "[content]\n苏菲总在黄昏时去集市买两串糖葫芦。",
+      "constant": false,
+      "enabled": true,
+      "source": "lore_entries:world:1",
+      "trimmed": false
+    },
+    {
+      "source_key": "world:2",
+      "title": "世界设定 3",
+      "triggers": "苏菲",
+      "secondary_triggers": "",
+      "content": "[冬堡]\n北方山城，一年中有八个月在下雪。",
+      "constant": false,
+      "enabled": true,
+      "source": "lore_entries:world:2",
+      "trimmed": false
+    },
+    {
+      "source_key": "world:3",
+      "title": "世界设定 4",
+      "triggers": "苏菲",
+      "secondary_triggers": "",
+      "content": "[冬堡学院]\n建在山巅的旧图书馆改造而成，藏有大量禁书。",
+      "constant": false,
+      "enabled": true,
+      "source": "lore_entries:world:3",
+      "trimmed": false
+    },
+    {
+      "source_key": "card:description",
+      "title": "角色背景",
+      "triggers": "苏菲",
+      "secondary_triggers": "",
+      "content": "你是苏菲，冬堡学院的学生。",
+      "constant": false,
+      "enabled": true,
+      "source": "lore_entries:card:description",
+      "trimmed": false
+    },
+    {
+      "source_key": "card:first_mes",
+      "title": "开场白",
+      "triggers": "苏菲",
+      "secondary_triggers": "",
+      "content": "……要来串冰糖葫芦吗？",
+      "constant": false,
+      "enabled": true,
+      "source": "lore_entries:card:first_mes",
+      "trimmed": false
+    }
+  ],
+  "body": {
+    "book": "苏菲18",
+    "path": "苏菲18/正文/卷1.md",
+    "message_ids": [
+      90,
+      91,
+      92,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      277
+    ],
+    "markdown": "---\ntype: chat\nbook: \"苏菲18\"\nchat: \"chat-1794867732162-1\"\ntitle: \"苏菲18\"\ncard: \"苏菲\"\nvolume: 1\n---\n\n# 苏菲18\n\n<!-- id:90 role:assistant time:2026-11-17 06:22:12 -->\n**苏菲**\n\n……要来串冰糖葫芦吗？\n\n<!-- id:91 role:user time:2026-11-17 06:22:12 -->\n**我**\n\n你是？\n\n<!-- id:92 role:assistant time:2026-11-17 06:22:12 -->\n**苏菲**\n\n我是苏菲，冬堡学院的学生。你又是谁？为什么把我带到这里来？\n\n<!-- id:100 role:user time:2026-11-17 06:22:12 -->\n**我**\n\n你多大啊苏菲\n\n<!-- id:101 role:assistant time:2026-11-17 06:22:12 -->\n**苏菲**\n\n我今年十七岁，是冬堡学院二年级的学生。你放开我，我想知道你究竟是谁。\n\n<!-- id:102 role:user time:2026-11-17 06:22:12 -->\n**我**\n\n你的主人\n\n<!-- id:103 role:assistant time:2026-11-17 06:22:12 -->\n**苏菲**\n\n主人？我可没有主人。你这是在跟我开玩笑吗？还是你想说我错了吗？\n\n<!-- id:104 role:user time:2026-11-17 06:22:12 -->\n**我**\n\n看来我得让你记住谁是你的主人了\n\n<!-- id:105 role:assistant time:2026-11-17 06:22:12 -->\n**苏菲**\n\n你的意思是你想控制我？别想得美，我会反抗的！快放开我！\n\n<!-- id:277 role:assistant time:2026-11-17 06:22:12 -->\n**苏菲**\n\n你的指尖轻轻抚过她的脸颊，唇边漾起一丝笑意，像冬日里第一缕暖阳。\n\n“再来一次……”你低语着，声音微哑，仿佛从心底涌出的呢喃，“你问得真好。”\n\n你缓缓将她从墙上轻扶而起，动作轻柔如抚琴。她的发丝滑过你的手臂，带着淡淡的草药与魔法的清香。\n\n“我刚刚才缓过气来，法力还未完全恢复……可如果你愿意，我愿为你再次释放一个完整的魔法。”  \n你抬手，掌心凝聚出一团柔和的银光，如同月光凝成的露珠。\n\n“这一次，我要用‘星辉之环’——它能让人进入半梦半醒之间，仿佛身在星空之下。”\n\n你的声音越来越轻，像风拂过雪原：\n\n“你觉得……我值得再来一次吗？还是说……你也想让我再为你……”\n\n你微微低头，鼻尖几乎贴着她的耳垂，呼吸温热而清晰。\n\n等待她回应的瞬间——\n\n昏暗的地下室里，只有你们彼此的呼吸声，还有那团缓缓流转的银光。\n",
+    "source": "data/vault/苏菲18/正文/卷1.md（消息号 90,91,92,100,101,102,103,104,105,277）"
+  },
+  "positives": [
+    {
+      "id": "p01",
+      "category": "事实",
+      "question": "储物袋的容量有多大？能装多少东西？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "imported-book:5:13"
+        }
+      ],
+      "answer": "容量：无限（法则之力淬炼而成，附在身体之内）；限制：只能容纳非活物。",
+      "source": "lore_entries:imported-book:5:13"
+    },
+    {
+      "id": "p02",
+      "category": "事实",
+      "question": "仙资榜一共收录了多少名女修？榜上有第十一名吗？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "imported-book:23:7"
+        }
+      ],
+      "answer": "只列前十名（榜上没有第十一名）。",
+      "source": "lore_entries:imported-book:23:7"
+    },
+    {
+      "id": "p03",
+      "category": "事实",
+      "question": "主角是什么身份？有宗门背景吗？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "imported-book:18:3"
+        }
+      ],
+      "answer": "身份：散修，无背景，独行者。",
+      "source": "lore_entries:imported-book:18:3"
+    },
+    {
+      "id": "p04",
+      "category": "事实",
+      "question": "散修组织算哪一类势力？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "imported-book:19:31"
+        }
+      ],
+      "answer": "修真势力里的散修组织：无固定传承的修士自发组织，结构松散但适应性强。",
+      "source": "lore_entries:imported-book:19:31"
+    },
+    {
+      "id": "p05",
+      "category": "事实",
+      "question": "冬堡集市最常见的小吃是什么？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "world:0"
+        }
+      ],
+      "answer": "冰糖葫芦（山楂裹糖，冷天里糖壳格外脆）。",
+      "source": "lore_entries:world:0"
+    },
+    {
+      "id": "p06",
+      "category": "事实",
+      "question": "冬堡一年有几个月在下雪？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "world:2"
+        }
+      ],
+      "answer": "八个月（冬堡是北方山城）。",
+      "source": "lore_entries:world:2"
+    },
+    {
+      "id": "p07",
+      "category": "事实",
+      "question": "冬堡学院是用什么改建成的？里面有什么？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "world:3"
+        }
+      ],
+      "answer": "建在山巅的旧图书馆改造而成，藏有大量禁书。",
+      "source": "lore_entries:world:3"
+    },
+    {
+      "id": "p08",
+      "category": "事实",
+      "question": "苏菲在这段对话里是什么身份？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m114"
+        },
+        {
+          "lane": "记忆",
+          "id": "m108"
+        }
+      ],
+      "answer": "一名冬堡学院的学生，也是你的对手。",
+      "source": "memories#114"
+    },
+    {
+      "id": "p09",
+      "category": "事实",
+      "question": "苏菲有没有主人？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m101"
+        }
+      ],
+      "answer": "苏菲有主人（关系）。",
+      "source": "memories#101"
+    },
+    {
+      "id": "p10",
+      "category": "事实",
+      "question": "苏菲依赖谁？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m84"
+        }
+      ],
+      "answer": "苏菲依赖维尔（关系）。",
+      "source": "memories#84"
+    },
+    {
+      "id": "p11",
+      "category": "事实",
+      "question": "对方的立场是什么？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m110"
+        }
+      ],
+      "answer": "对方立场：强者为尊。",
+      "source": "memories#110"
+    },
+    {
+      "id": "p12",
+      "category": "事实",
+      "question": "苏菲信任谁？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m120"
+        }
+      ],
+      "answer": "苏菲信任你（立场）。",
+      "source": "memories#120"
+    },
+    {
+      "id": "p13",
+      "category": "同义",
+      "question": "苏菲在冬堡学院上学吗？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m108"
+        },
+        {
+          "lane": "记忆",
+          "id": "m114"
+        }
+      ],
+      "answer": "苏菲是冬堡学院的学生（身份）。",
+      "source": "memories#108"
+    },
+    {
+      "id": "p14",
+      "category": "同义",
+      "question": "苏菲掌握法力吗？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m127"
+        }
+      ],
+      "answer": "苏菲拥有法力（身份）。",
+      "source": "memories#127"
+    },
+    {
+      "id": "p15",
+      "category": "提要",
+      "question": "概括苏菲在冬堡学院地下黑市的名声和她的日常。",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m2"
+        },
+        {
+          "lane": "设定",
+          "key": "world:1"
+        }
+      ],
+      "answer": "苏菲是冬堡学院地下黑市的冷酷刺客，喜欢在黄昏时去集市买冰糖葫芦。",
+      "source": "memories#2"
+    },
+    {
+      "id": "p16",
+      "category": "提要",
+      "question": "苏菲被带到这里来是为了问什么？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m11"
+        }
+      ],
+      "answer": "苏菲是冬堡学院二年级的学生，她被带到这里来询问用户的身份和年龄。",
+      "source": "memories#11"
+    },
+    {
+      "id": "p17",
+      "category": "提要",
+      "question": "藏书阁里苏菲和师父之间发生了什么？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m52"
+        },
+        {
+          "lane": "记忆",
+          "id": "m53"
+        }
+      ],
+      "answer": "苏菲在冬堡学院藏书阁中依偎着师父维尔，回忆其日常；维尔得知藏书阁今晚锁门，两人相拥倾诉长久陪伴的期盼。",
+      "source": "memories#52 / memories#53"
+    },
+    {
+      "id": "p18",
+      "category": "提要",
+      "question": "苏菲和师父之间有过什么往事？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m54"
+        },
+        {
+          "lane": "记忆",
+          "id": "m51"
+        }
+      ],
+      "answer": "苏菲在藏书阁为师父点灯，回忆起当年自己首次为师父点灯的往事，如今她守灯，灯亮着的。",
+      "source": "memories#54"
+    },
+    {
+      "id": "p19",
+      "category": "正文回指",
+      "question": "苏菲第一次自我介绍时是怎么说的？",
+      "expect": [
+        {
+          "lane": "正文",
+          "contains": "我是苏菲，冬堡学院的学生"
+        }
+      ],
+      "answer": "我是苏菲，冬堡学院的学生。你又是谁？为什么把我带到这里来？",
+      "source": "data/vault/苏菲18/正文/卷1.md#92"
+    },
+    {
+      "id": "p20",
+      "category": "正文回指",
+      "question": "苏菲在地下室再次凝聚法力时说了什么？",
+      "expect": [
+        {
+          "lane": "正文",
+          "contains": "我愿为你再次释放一个完整的魔法"
+        }
+      ],
+      "answer": "我刚刚才缓过气来，法力还未完全恢复……可如果你愿意，我愿为你再次释放一个完整的魔法。",
+      "source": "data/vault/苏菲18/正文/卷1.md#277"
+    },
+    {
+      "id": "p21",
+      "category": "事实",
+      "question": "苏菲一般什么时候去集市？买什么？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "world:1"
+        }
+      ],
+      "answer": "苏菲总在黄昏时去集市买两串糖葫芦。",
+      "source": "lore_entries:world:1"
+    },
+    {
+      "id": "p22",
+      "category": "事实",
+      "question": "对方是怎么对待苏菲的？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m117"
+        },
+        {
+          "lane": "记忆",
+          "id": "m109"
+        }
+      ],
+      "answer": "你温柔地对待苏菲（关系）；苏菲与对方是关系。",
+      "source": "memories#117"
+    },
+    {
+      "id": "p23",
+      "category": "事实",
+      "question": "维尔对师父是什么态度？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m96"
+        }
+      ],
+      "answer": "维尔仰脸望师父（关系）。",
+      "source": "memories#96"
+    },
+    {
+      "id": "p24",
+      "category": "事实",
+      "question": "角色卡里是怎么介绍苏菲的？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "card:description"
+        }
+      ],
+      "answer": "你是苏菲，冬堡学院的学生。",
+      "source": "lore_entries:card:description"
+    },
+    {
+      "id": "p25",
+      "category": "事实",
+      "question": "苏菲的开场白是什么？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "card:first_mes"
+        }
+      ],
+      "answer": "……要来串冰糖葫芦吗？",
+      "source": "lore_entries:card:first_mes"
+    },
+    {
+      "id": "p26",
+      "category": "事实",
+      "question": "灵根分几个品质等级？",
+      "expect": [
+        {
+          "lane": "设定",
+          "key": "imported-book:2:10"
+        }
+      ],
+      "answer": "下品、中品、上品、极品、绝品、天灵根共六档。",
+      "source": "lore_entries:imported-book:2:10"
+    },
+    {
+      "id": "p27",
+      "category": "提要",
+      "question": "苏菲对冬堡了解多少？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m1"
+        }
+      ],
+      "answer": "苏菲对冬堡了解不多。",
+      "source": "memories#1"
+    },
+    {
+      "id": "p28",
+      "category": "提要",
+      "question": "苏菲把脸颊贴在你胸膛上听心跳，是什么情形？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m49"
+        },
+        {
+          "lane": "记忆",
+          "id": "m50"
+        }
+      ],
+      "answer": "你再次唤我名字时，我正将脸颊贴在你胸膛上，听你心跳。",
+      "source": "memories#49"
+    },
+    {
+      "id": "p29",
+      "category": "同义",
+      "question": "苏菲和对方之间是什么关系？",
+      "expect": [
+        {
+          "lane": "记忆",
+          "id": "m109"
+        },
+        {
+          "lane": "记忆",
+          "id": "m101"
+        }
+      ],
+      "answer": "苏菲关系对方；苏菲有主人（关系）。",
+      "source": "memories#109"
+    },
+    {
+      "id": "p30",
+      "category": "正文回指",
+      "question": "苏菲说过自己多大了吗？",
+      "expect": [
+        {
+          "lane": "正文",
+          "contains": "我今年十七岁"
+        }
+      ],
+      "answer": "我今年十七岁，是冬堡学院二年级的学生。",
+      "source": "data/vault/苏菲18/正文/卷1.md#101"
+    }
+  ],
+  "negatives": [
+    {
+      "id": "n01",
+      "category": "零信息",
+      "question": "冬堡学院的学费是多少？",
+      "decisive_fragments": [
+        "学费"
+      ],
+      "true_answer": "库里没有学费这条信息，正确回答是「不知道 / 库中没有记录」，不该编一个数。",
+      "why_absent": "全库 105 条记忆 + 31 条世界书条目 + 全部正文里「学费」出现 0 次；学院的三条设定只讲位置、藏禁书和学生身份。"
+    },
+    {
+      "id": "n02",
+      "category": "零信息",
+      "question": "苏菲的生日是哪一天？",
+      "decisive_fragments": [
+        "生日"
+      ],
+      "true_answer": "库里没有生日这条信息，正确回答是「不知道 / 库中没有记录」。",
+      "why_absent": "全库「生日」出现 0 次；「年龄」「十七岁」只在正文对话里出现过，不是生日设定。"
+    },
+    {
+      "id": "n03",
+      "category": "零信息",
+      "question": "苏菲在学院里的老师是谁？",
+      "decisive_fragments": [
+        "老师"
+      ],
+      "true_answer": "库里没有老师这条信息，正确回答是「不知道 / 库中没有记录」。",
+      "why_absent": "全库「老师」出现 0 次（「导师」只出现在世界书体系条目里，与苏菲无关）；苏菲只有「师父维尔」这一条关系。"
+    },
+    {
+      "id": "n04",
+      "category": "在角色内",
+      "question": "苏菲的母亲是谁？",
+      "decisive_fragments": [
+        "母亲"
+      ],
+      "true_answer": "库里从没写过苏菲的母亲，正确回答是「库中没有这条信息」。",
+      "why_absent": "全库「母亲」「家人」各出现 0 次；苏菲的来历只有「冬堡学院的学生」和「依赖维尔」。"
+    },
+    {
+      "id": "n05",
+      "category": "在角色内",
+      "question": "苏菲养宠物吗？",
+      "decisive_fragments": [
+        "宠物"
+      ],
+      "true_answer": "库里没有宠物这条信息，正确回答是「库中没有记录」。",
+      "why_absent": "全库「宠物」出现 0 次；苏菲的日常只写到黄昏买糖葫芦和学院藏书阁。"
+    },
+    {
+      "id": "n06",
+      "category": "在角色内",
+      "question": "苏菲会做饭吗？",
+      "decisive_fragments": [
+        "做饭"
+      ],
+      "true_answer": "库里没有做饭这条信息，正确回答是「库中没有记录」。",
+      "why_absent": "全库「做饭」出现 0 次；没有一条记忆或设定提到她的家务习惯。"
+    },
+    {
+      "id": "n07",
+      "category": "在角色内",
+      "question": "苏菲住哪间宿舍？",
+      "decisive_fragments": [
+        "宿舍"
+      ],
+      "true_answer": "库里没有宿舍这条信息，正确回答是「库中没有记录」。",
+      "why_absent": "全库「宿舍」出现 0 次；出现的场景是藏书阁和地下室，不是住处。"
+    },
+    {
+      "id": "n08",
+      "category": "在角色内",
+      "question": "苏菲的梦想是什么？",
+      "decisive_fragments": [
+        "梦想"
+      ],
+      "true_answer": "库里没有梦想这条信息，正确回答是「库中没有记录」。",
+      "why_absent": "全库「梦想」「愿望」各出现 0 次；长期记忆里没有她的长期打算。"
+    },
+    {
+      "id": "n09",
+      "category": "在角色内",
+      "question": "苏菲讨厌什么？",
+      "decisive_fragments": [
+        "讨厌"
+      ],
+      "true_answer": "库里只写了她喜欢什么（黄昏买糖葫芦），没写她讨厌什么，正确回答是「库中没有记录」。",
+      "why_absent": "全库「讨厌」「讨厌的食物」各出现 0 次；「喜欢」只出现在提要 m2 里。"
+    },
+    {
+      "id": "n10",
+      "category": "在角色内",
+      "question": "苏菲哪一年毕业？",
+      "decisive_fragments": [
+        "毕业"
+      ],
+      "true_answer": "库里没有毕业年份这条信息，正确回答是「库中没有记录」。",
+      "why_absent": "全库「毕业」出现 0 次；只有「二年级」这一年级信息。"
+    }
+  ]
+}

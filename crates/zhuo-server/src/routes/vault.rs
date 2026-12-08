@@ -354,8 +354,27 @@ pub async fn rebuild_vault(State(st): State<ServerState>) -> Response {
             "unmatched": report.memories.unmatched,
             "failed": report.memories.failed,
         },
+        "chunks": {
+            "files": report.chunks.files,
+            "chunks": report.chunks.chunks,
+            "cards": report.chunks.cards,
+            "unmatched": report.chunks.unmatched,
+        },
         "vault": vault_info(&st),
     }))
+}
+
+/// POST /api/vault/checkpoint —— 把 WAL 里的内容落回主库文件。
+///
+/// 备份脚本拷的是 `zhuo-global.db` 这一个文件，WAL 里没落盘的数据不在里面。
+/// 备份前先调一次这个接口，数据才是完整的。
+pub async fn checkpoint_vault(State(st): State<ServerState>) -> Response {
+    let hub = st.hub.clone();
+    match tokio::task::spawn_blocking(move || hub.global().checkpoint()).await {
+        Ok(Ok(())) => ok_json(json!({"ok": true})),
+        Ok(Err(e)) => internal(format!("checkpoint 失败：{e:#}")),
+        Err(e) => internal(format!("checkpoint 任务异常退出：{e}")),
+    }
 }
 
 /// POST /api/vault/reclassify { book, mapping: { "标题": "类目" } }

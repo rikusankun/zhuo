@@ -467,6 +467,7 @@ mod tests {
             title: "怀表".into(),
             content: "苏菲把怀表还给旅人。".into(),
             score: 1.0,
+            key: None,
         }];
         let built = build(&view, "怀表修好了吗", Some(8192)).expect("组装应成功");
         let context = tail_user(&built.messages);

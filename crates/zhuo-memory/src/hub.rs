@@ -15,6 +15,7 @@ use crate::layout::Layout;
 use crate::migrate;
 use crate::store::MemoryStore;
 use crate::types::ChatRecord;
+use crate::vault::{chunk_chat_markdown, VaultChunk};
 
 /// 同时缓存的会话库上限。
 ///
@@ -427,6 +428,10 @@ impl StoreHub {
             let rows = c.messages_with_ids(i64::MAX as usize)?;
             Ok((meta.chat_title, meta.character_id, rows))
         })?;
+        // 导出前先把 WAL 落回主库文件：备份脚本拷的是 .db，WAL 里没落盘的数据不在里面
+        if let Err(e) = self.global().checkpoint() {
+            tracing::warn!("[vault] 导出前 checkpoint 失败(继续导出): {e:#}");
+        }
         let label = self.card_label(&card);
         let vault = self.vault();
         vault.ensure()?;
@@ -435,6 +440,8 @@ impl StoreHub {
         if let Err(e) = self.sync_vault_recap(chat_id) {
             tracing::warn!("[vault] 提要落盘失败(已跳过): {e:#}");
         }
+        // 正文改了，正文分块索引跟着更新
+        self.refresh_book_index_of(&path);
         Ok((path, rows.len()))
     }
 
@@ -451,8 +458,26 @@ impl StoreHub {
         let label = self.card_label(card);
         let vault = self.vault();
         vault.ensure()?;
-        vault.append_rows(&label, card, chat_id, &title, &rows)?;
+        let path = vault.append_rows(&label, card, chat_id, &title, &rows)?;
+        // 正文追加了，正文分块索引跟着更新
+        self.refresh_book_index_of(&path);
         Ok(())
+    }
+
+    /// 按正文文件所在的书重建分块索引（失败只记日志：检索是增强，不是前置条件）。
+    fn refresh_book_index_of(&self, path: &Path) {
+        let Some(book) = path
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+        else {
+            return;
+        };
+        if let Err(e) = self.refresh_vault_book_index(&book) {
+            tracing::warn!("[vault] 正文分块索引更新失败(已跳过): {e:#}");
+        }
     }
 
     /// 前情提要落进 Markdown：`<书>/摘要/提要.md`。失败只记日志，不影响聊天。
@@ -713,7 +738,7 @@ impl StoreHub {
         Ok(report)
     }
 
-    /// 全量重建：会话索引 → 正文回灌 → 长期记忆。
+    /// 全量重建：会话索引 → 正文回灌 → 长期记忆 → 正文分块索引。
     ///
     /// 顺序有讲究：先把索引搭起来，回灌才有会话可认；正文回灌完，
     /// 记忆才有「消息 id」可挂。少一步都会留下半截状态。
@@ -721,11 +746,108 @@ impl StoreHub {
         let index = self.rebuild_chat_index_from_vault()?;
         let import = self.import_from_vault()?;
         let memories = self.rebuild_memories_from_vault()?;
+        let chunks = self.rebuild_vault_index()?;
         Ok(RebuildReport {
             index,
             import,
             memories,
+            chunks,
         })
+    }
+
+    // ---------- 正文分块索引（检索层的第三个通道） ----------
+
+    /// 正文分块索引重建：把 vault 里的正文（`type: chat`）切块写进全局库。
+    ///
+    /// 索引是缓存，Markdown 是唯一真相：全局库被删了，用这个接口重建。
+    ///
+    /// 只索引正文。设定已经在 `lore_entries` 表里，实体事实已经是长期记忆，
+    /// 再索引一遍就是同一个东西在两个通道里各算一次分，RRF 会把这个偏差
+    /// 当成「更相关」。
+    pub fn rebuild_vault_index(&self) -> Result<VaultIndexReport> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let mut report = VaultIndexReport::default();
+        let mut by_card: std::collections::BTreeMap<String, Vec<VaultChunk>> = Default::default();
+        for file in &files {
+            report.files += 1;
+            let Some(card) = self.card_of_body(file)? else {
+                report
+                    .unmatched
+                    .push(file.path.to_string_lossy().to_string());
+                continue;
+            };
+            let rel = relative_path(vault.root(), &file.path);
+            let text = std::fs::read_to_string(&file.path)
+                .with_context(|| format!("read vault body: {}", file.path.display()))?;
+            let chunks = chunk_chat_markdown(&text, &card, &file.book, &rel);
+            report.chunks += chunks.len();
+            by_card.entry(card).or_default().extend(chunks);
+        }
+        for (card, chunks) in &by_card {
+            self.global().replace_vault_chunks(card, chunks)?;
+            report.cards += 1;
+        }
+        // 已经没有正文来源的角色，旧分块要清掉：留着就是召不回源的幽灵条目
+        for card in self.stale_chunk_cards(&by_card)? {
+            self.global().replace_vault_chunks(&card, &[])?;
+        }
+        Ok(report)
+    }
+
+    /// 重建一本书的正文分块（每轮追加正文后调用）。
+    ///
+    /// 整库重建太重：一轮对话只多了一段正文，重建这一本就够了。
+    pub fn refresh_vault_book_index(&self, book: &str) -> Result<usize> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let mut chunks: Vec<VaultChunk> = Vec::new();
+        for file in files.iter().filter(|f| f.book == book) {
+            let Some(card) = self.card_of_body(file)? else {
+                continue;
+            };
+            let rel = relative_path(vault.root(), &file.path);
+            let text = std::fs::read_to_string(&file.path)
+                .with_context(|| format!("read vault body: {}", file.path.display()))?;
+            chunks.extend(chunk_chat_markdown(&text, &card, &file.book, &rel));
+        }
+        self.global().replace_vault_book_chunks(book, &chunks)?;
+        Ok(chunks.len())
+    }
+
+    /// 一条正文归属哪个角色：frontmatter 的卡 id → 会话 id → 会话标题。
+    ///
+    /// 三条都认不出来就不猜：宁可这一段不参与检索，也不要算到别人头上。
+    fn card_of_body(&self, file: &crate::vault::BodyFile) -> Result<Option<String>> {
+        let card_id = file.card_id.trim();
+        if !card_id.is_empty() {
+            return Ok(Some(card_id.to_string()));
+        }
+        if !file.chat_id.trim().is_empty() {
+            if let Some(chat) = self.global().get_chat(file.chat_id.trim())? {
+                return Ok(Some(chat.card));
+            }
+        }
+        let records = self.list_chats(None)?;
+        let matched = records
+            .iter()
+            .find(|c| c.title == file.title)
+            .or_else(|| records.iter().find(|c| c.title == file.book));
+        Ok(matched.map(|c| c.card.clone()))
+    }
+
+    /// 索引里还留着、但已经没有正文来源的角色。
+    fn stale_chunk_cards(
+        &self,
+        by_card: &std::collections::BTreeMap<String, Vec<VaultChunk>>,
+    ) -> Result<Vec<String>> {
+        let mut stale = Vec::new();
+        for card in self.global().vault_chunk_cards()? {
+            if !by_card.contains_key(&card) {
+                stale.push(card);
+            }
+        }
+        Ok(stale)
     }
 
     // ---------- 提取游标（跨会话聚合到角色） ----------
@@ -859,6 +981,20 @@ pub struct RebuildReport {
     pub index: IndexRebuildReport,
     pub import: ImportReport,
     pub memories: MemoryRebuildReport,
+    pub chunks: VaultIndexReport,
+}
+
+/// 正文分块索引重建的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultIndexReport {
+    /// 扫过的正文文件数
+    pub files: usize,
+    /// 写进索引的分块数
+    pub chunks: usize,
+    /// 写进索引的角色数
+    pub cards: usize,
+    /// 认不出归属的正文（既没有会话 id，也认不到卡）
+    pub unmatched: Vec<String>,
 }
 
 /// 书键尾部的会话 id：`标题_会话id` → `会话id`。
@@ -869,6 +1005,16 @@ fn chat_id_of_book(book: &str) -> String {
         Some((_, tail)) => tail.to_string(),
         None => String::new(),
     }
+}
+
+/// 相对 vault 根的路径，统一用 `/` 分隔：跨平台比对同一份分块标识时才不会打架。
+fn relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

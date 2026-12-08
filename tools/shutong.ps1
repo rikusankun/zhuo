@@ -185,6 +185,17 @@ function Show-Backup {
     # 数据也要备份：全局库（zhuo-global.db）装着长期记忆和会话索引，
     # 删了只能从 Markdown 重建，但重建会丢掉库里那些没写进 md 的细节。
     # per-chat 库（data\chats\<会话>\chat.db）装着每段对话的原文，同样要留。
+    #
+    # 拷贝前先让服务把 WAL 落回主库（checkpoint）：库里开着 WAL，最近写的数据
+    # 还躺在 zhuo-global.db-wal 里，只拷 .db 文件会漏掉这些数据。
+    # 服务没开就跳过——备份脚本不该依赖服务在跑。
+    $port = if ($env:ZHUO_PORT) { $env:ZHUO_PORT } else { '1120' }
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/vault/checkpoint" -Method Post -TimeoutSec 5 | Out-Null
+        Write-Host "已让服务把 WAL 落回主库（checkpoint）。" -ForegroundColor DarkGray
+    } catch {
+        Write-Host "服务没在跑，跳过 WAL checkpoint（备份会把 -wal 文件一起拷走）。" -ForegroundColor DarkGray
+    }
     $items = @('crates', 'docs', 'tools', 'Cargo.toml', 'Cargo.lock', 'README.md', 'data/global', 'data/chats')
     foreach ($i in $items) {
         $src = Join-Path $Root $i

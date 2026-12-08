@@ -120,6 +120,10 @@ const SERVER_ONLY: &[(&str, &str)] = &[
     ("/api/vault/reclassify", "笔记重分类维护入口"),
     ("/api/vault/retag", "笔记重打标维护入口"),
     ("/api/vault/entity-probe", "实体探测调试入口"),
+    (
+        "/api/vault/checkpoint",
+        "WAL 落盘入口，给备份脚本（tools/shutong.ps1）在拷库前调用，界面不调",
+    ),
 ];
 
 /// 前端用动态段拼出来的路径，展开成实际路由后比对。
