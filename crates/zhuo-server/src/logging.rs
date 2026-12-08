@@ -54,12 +54,14 @@ pub async fn trace_request(req: Request, next: Next) -> Response {
     }
 
     if is_api || status >= 400 {
+        // 方法/路径必须进这一行：span 上的字段在 span 结束时打不出来，
+        // 只留 `id=8 status=404` 会让人对着一串 id 猜是哪个请求。
         if status >= 500 {
-            tracing::error!(id, status, ms, "请求失败");
+            tracing::error!(id, %method, %path, status, ms, "请求失败");
         } else if ms >= SLOW_MS {
-            tracing::warn!(id, status, ms, "请求偏慢");
+            tracing::warn!(id, %method, %path, status, ms, "请求偏慢");
         } else {
-            tracing::info!(id, status, ms, "请求完成");
+            tracing::info!(id, %method, %path, status, ms, "请求完成");
         }
     }
     res

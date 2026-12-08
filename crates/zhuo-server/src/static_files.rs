@@ -49,6 +49,12 @@ pub async fn serve(root: Option<&Path>, uri_path: &str) -> Response {
         };
     };
 
+    // 浏览器每次打开页面都会自己探一次图标，dist 里没有就必然 404。
+    // 这不是错误，回 204 把日志里的假红点去掉（真要图标就放 dist/favicon.ico）。
+    if uri_path == "/favicon.ico" && !root.join("favicon.ico").is_file() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+
     // /api 不该落到这里；真落到了说明是拼错的路由，别拿 index.html 糊过去。
     if uri_path.starts_with("/api") {
         return (StatusCode::NOT_FOUND, "not found").into_response();
