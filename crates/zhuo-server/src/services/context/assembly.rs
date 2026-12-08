@@ -24,10 +24,70 @@ pub struct AssembledPrompt {
 }
 
 /// 组装本轮 prompt。超出预算返回给前端看的错误。
+///
+/// 检索块注入的开关读环境变量（默认关），行为见 [`RetrievalInjection`]。
 pub fn build(
     view: &ChatView,
     message: &str,
     context_tokens: Option<u32>,
+) -> Result<AssembledPrompt, String> {
+    build_with(
+        view,
+        message,
+        context_tokens,
+        RetrievalInjection::from_env(),
+    )
+}
+
+/// 检索块注入开关的环境变量名。
+pub const ENV_INJECT_RETRIEVAL: &str = "ZHUO_INJECT_RETRIEVAL";
+
+/// 检索块什么时候进提示词。
+///
+/// - [`RetrievalInjection::Cadence`]：**默认**。检索块跟着背景块的节奏走——
+///   只在 `needs_context` 命中的轮次（开场前两轮、每 6 轮一次，
+///   或本轮是指代句/极短句）。**与引入这个开关之前逐字节一致**：
+///   关掉开关，提示词一个字节都不变。
+/// - [`RetrievalInjection::Always`]：每一轮都注入检索块。提要、实体档案、
+///   角色状态仍按原节奏（还是 `needs_context` 说了算），
+///   只有检索块不再被挡住。
+///
+/// 开关是环境变量，不是设置项：设 `ZHUO_INJECT_RETRIEVAL=1` 打开，
+/// 去掉变量或设成 `0`/`off` 就回到默认（关）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetrievalInjection {
+    Cadence,
+    Always,
+}
+
+impl RetrievalInjection {
+    /// 读环境变量定开关。**默认关**：变量没设就是 [`RetrievalInjection::Cadence`]。
+    pub fn from_env() -> Self {
+        Self::from_env_value(std::env::var(ENV_INJECT_RETRIEVAL).ok().as_deref())
+    }
+
+    /// 纯函数版：给定环境变量的值算出模式。测试直接调它，不去动进程环境。
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        match value {
+            Some(v)
+                if matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "on" | "yes"
+                ) =>
+            {
+                Self::Always
+            }
+            _ => Self::Cadence,
+        }
+    }
+}
+
+/// 组装本轮 prompt，并把注入模式显式传进来（测试与回放用这个）。
+pub fn build_with(
+    view: &ChatView,
+    message: &str,
+    context_tokens: Option<u32>,
+    injection: RetrievalInjection,
 ) -> Result<AssembledPrompt, String> {
     let persona = view
         .persona
@@ -41,19 +101,25 @@ pub fn build(
     let mut history_with_examples = examples.clone();
     history_with_examples.extend(view.history.iter().cloned());
 
-    let retrieval = merge_context(
-        view.recap.as_deref(),
-        view.entity.as_deref(),
-        retrieval_block(&view.hits),
-    );
     // 背景块只在需要的那一轮注入：它每轮都变，一注入就要重新预填几百 token；
     // 不注入的轮次只有一句新话，llama-server 能直接续上缓存，首字压到几百毫秒。
     let inject = needs_context(view.history.len(), message);
-    let (retrieval, state) = if inject {
-        (retrieval, view.state.as_deref())
-    } else {
-        (None, None)
+    // 检索块与背景块的节奏解耦：Cadence（默认）跟背景块一起，
+    // Always 则每一轮都带检索块。Cadence 分支与开关引入之前逐字节一致。
+    let hits_block = match injection {
+        RetrievalInjection::Cadence if !inject => None,
+        _ => retrieval_block(&view.hits),
     };
+    let (recap, entity, state) = if inject {
+        (
+            view.recap.as_deref(),
+            view.entity.as_deref(),
+            view.state.as_deref(),
+        )
+    } else {
+        (None, None, None)
+    };
+    let retrieval = merge_context(recap, entity, hits_block);
 
     let messages = assemble_rag_messages_with_budget(
         &system,
@@ -64,6 +130,28 @@ pub fn build(
         budget,
         max_history,
     );
+
+    // 硬截断兜底：内部的按比例裁剪偶尔会被「单条特别长」顶穿（比如一条几百字的
+    // 回忆、一段塞满设定的示例）。这里逐条丢掉最老的历史再拼一次，直到装得下。
+    // 丢的是历史、不是本轮输入：用户刚说的话被截掉，比少记几轮更容易出错。
+    let mut messages = messages;
+    let mut history_budget = history_with_examples;
+    while prompt_chars(&messages) > budget {
+        // 示例（few-shot）在人设里，属稳定前缀，只丢真正的历史
+        if history_budget.len() <= examples.len() + 1 {
+            break;
+        }
+        history_budget.remove(examples.len());
+        messages = assemble_rag_messages_with_budget(
+            &system,
+            retrieval.as_deref(),
+            state,
+            &history_budget,
+            message,
+            budget,
+            max_history,
+        );
+    }
 
     let history_count = messages
         .iter()
@@ -242,22 +330,35 @@ fn example_messages(card: &zhuo_card::Card, user_name: &str) -> Vec<Msg> {
     out
 }
 
+/// 剥掉行首的说话人，返回剩下的部分（冒号留在里面）。
+///
+/// 小写化会改变字节长度：`İ`（U+0130，2 字节）小写化成 `i` + 组合附加号（3 字节）。
+/// 原实现先小写化、再用 `speaker.len()` 去切**原串**，切点落在多字节字符中间
+/// 就直接 panic（`&line[speaker.len()..]` 越界或不是字符边界）。
+///
+/// 这里改成先整行小写化比对（和原实现语义一致），再逐个字符边界试切：
+/// 只有「切点之前那段的小写化结果」正好等于说话人，才算命中。
+/// 长度对不上（说话人比原串某个前缀长/短）就返回 None，不猜。
 fn strip_speaker<'a>(line: &'a str, speaker: &str) -> Option<&'a str> {
     if speaker.is_empty() {
         return None;
     }
-    let lower = line.to_lowercase();
     let speaker_lower = speaker.to_lowercase();
-    if !lower.starts_with(&speaker_lower) {
+    if !line.to_lowercase().starts_with(&speaker_lower) {
         return None;
     }
-    let rest = &line[speaker.len()..];
-    let rest = rest.trim_start();
-    if rest.starts_with(':') || rest.starts_with('：') {
-        Some(rest)
-    } else {
-        None
+    // 找原串里对应的字符边界：逐个字符边界试，切点必须让切点之前的小写化结果正好等于说话人
+    for (idx, ch) in line.char_indices() {
+        let cut = idx + ch.len_utf8();
+        if line[..cut].to_lowercase() == speaker_lower {
+            let rest = line[cut..].trim_start();
+            if rest.starts_with(':') || rest.starts_with('：') {
+                return Some(rest);
+            }
+            return None;
+        }
     }
+    None
 }
 
 #[cfg(test)]
@@ -362,6 +463,21 @@ mod tests {
     }
 
     #[test]
+    fn budget_never_exceeds_hard_token_cap() {
+        // 上下文调多大都不许超过 3400 token：8192/16384 曾经能放到 4500/9000 字，
+        // 中文按 1.45 token/字折算就是 6500/13000 token，llama-server 直接拒。
+        for ctx in [None, Some(2048u32), Some(4096), Some(8192), Some(16384)] {
+            let chars = budget_chars(ctx);
+            let tokens = chars * 145 / 100;
+            let cap = crate::prompt::MAX_PROMPT_TOKENS;
+            assert!(
+                tokens <= cap,
+                "上下文 {ctx:?} 的预算 {chars} 字 ≈ {tokens} token，超过硬顶 {cap}"
+            );
+        }
+    }
+
+    #[test]
     fn oversized_history_is_truncated_within_budget() {
         let long = "一".repeat(400);
         let history: Vec<Msg> = (0..40)
@@ -417,6 +533,7 @@ mod tests {
             title: "怀表".into(),
             content: "苏菲把怀表还给旅人。".into(),
             score: 1.0,
+            key: None,
         }];
         let built = build(&view, "怀表修好了吗", Some(8192)).expect("组装应成功");
         let context = tail_user(&built.messages);
@@ -464,5 +581,42 @@ mod tests {
     fn empty_example_yields_nothing() {
         assert!(example_messages(&card_with_example(""), "旅人").is_empty());
         assert!(example_messages(&card_with_example("<START>"), "旅人").is_empty());
+    }
+
+    #[test]
+    fn strip_speaker_handles_case_folding_characters() {
+        // `İ` 小写化成 `i` + 组合附加号，字节数从 2 变 3：
+        // 说话人本身就是 `İ` 时仍然要能剥掉（切点落在字符边界上）
+        assert_eq!(strip_speaker("İ: 你好", "İ"), Some(": 你好"));
+        assert_eq!(strip_speaker("İ：你好", "İ"), Some("：你好"));
+        // 说话人是单字节的 `i`，行首却是多字节的 `İ`：切点会落在字符中间，
+        // 旧实现在这里直接 panic。现在认不出来就返回 None，不猜。
+        assert_eq!(strip_speaker("İ: 你好", "i"), None);
+        // 反过来：说话人更长时也不能越界
+        assert_eq!(strip_speaker("İ: 你好", "İİ"), None);
+    }
+
+    #[test]
+    fn strip_speaker_accepts_full_width_colon_and_rejects_empty_speaker() {
+        // 全角冒号照常剥
+        assert_eq!(
+            strip_speaker("苏菲：今天冷吗？", "苏菲"),
+            Some("：今天冷吗？")
+        );
+        assert_eq!(
+            strip_speaker("苏菲: 今天冷吗？", "苏菲"),
+            Some(": 今天冷吗？")
+        );
+        // 冒号之前有空格也行
+        assert_eq!(
+            strip_speaker("苏菲 ：今天冷吗？", "苏菲"),
+            Some("：今天冷吗？")
+        );
+        // 空说话人永远不匹配
+        assert_eq!(strip_speaker("苏菲: 今天冷吗？", ""), None);
+        // 没有冒号不算说话人行
+        assert_eq!(strip_speaker("苏菲今天冷吗？", "苏菲"), None);
+        // 大小写不敏感
+        assert_eq!(strip_speaker("SOPHIE: hi", "sophie"), Some(": hi"));
     }
 }

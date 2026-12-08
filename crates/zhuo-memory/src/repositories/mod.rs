@@ -6,3 +6,4 @@ pub mod memory_repo;
 pub mod message_repo;
 pub mod settings_repo;
 pub mod state_repo;
+pub mod vault_repo;

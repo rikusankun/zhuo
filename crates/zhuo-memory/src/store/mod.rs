@@ -16,6 +16,7 @@ mod memories;
 mod messages;
 mod settings_state;
 mod transactions;
+mod vault;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,35 @@ impl MemoryStore {
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)
+    }
+
+    /// 只读连接：给「读」再开一个句柄，读写不再互相排队。
+    ///
+    /// 全局库是单连接 + 单锁（`Arc<Mutex<MemoryStore>>`）。rusqlite 的
+    /// `Connection` 是 `Send` 但不是 `Sync`，所以 `RwLock` 用不上，
+    /// 要并发读只能靠第二条连接。WAL 模式下读者不挡写者、写者不挡读者；
+    /// 写仍然是单写者（SQLite 本身的限制，连接池也改不了）。
+    ///
+    /// 这个连接只读：不建表、不迁移、不写。`journal_mode` 也不动——
+    /// 它是库文件头里的持久属性，主连接已经设成 WAL 了。
+    pub fn open_reader(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let conn = Connection::open(path)
+            .with_context(|| format!("open sqlite reader: {}", path.display()))?;
+        conn.execute_batch("PRAGMA busy_timeout=5000;")
+            .context("configure sqlite reader")?;
+        Ok(Self { conn })
+    }
+
+    /// 把 WAL 里的内容落回主库文件。
+    ///
+    /// 导出或备份之前必须先做这一步：库里开了 WAL，最近写的数据还躺在
+    /// `zhuo-global.db-wal` 里，只拷 `.db` 文件会丢掉这些数据。
+    /// TRUNCATE 顺手把 WAL 文件清空，备份目录里不会留一堆碎片。
+    pub fn checkpoint(&self) -> Result<()> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .context("wal checkpoint")
     }
 
     pub fn init_schema(&self) -> Result<()> {

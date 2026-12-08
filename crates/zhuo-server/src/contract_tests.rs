@@ -120,6 +120,10 @@ const SERVER_ONLY: &[(&str, &str)] = &[
     ("/api/vault/reclassify", "笔记重分类维护入口"),
     ("/api/vault/retag", "笔记重打标维护入口"),
     ("/api/vault/entity-probe", "实体探测调试入口"),
+    (
+        "/api/vault/checkpoint",
+        "WAL 落盘入口，给备份脚本（tools/shutong.ps1）在拷库前调用，界面不调",
+    ),
 ];
 
 /// 前端用动态段拼出来的路径，展开成实际路由后比对。
@@ -278,4 +282,213 @@ fn request_dto_fields_match_frontend_types() {
             "前端 {ts_name} 里的 {ts_only:?} 后端 {rust_name} 并不接收，属于无效字段"
         );
     }
+}
+
+/// 备份脚本必须把装着长期记忆的全局库带上。
+///
+/// 长期记忆只存在 `data/global/zhuo-global.db` 里（Markdown 只存原文与实体笔记），
+/// 备份漏了这个目录 = 备份出来的数据恢复不出记忆。以前脚本只拷源码，
+/// 数据一删就真没了，所以在这里钉住。
+#[test]
+fn backup_script_covers_the_memory_database() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("data/global"),
+        "备份脚本要包含 data/global（长期记忆 + 会话索引所在的全局库）"
+    );
+    assert!(
+        src.contains("data/chats"),
+        "备份脚本要包含 data/chats（每个会话的独立库）"
+    );
+}
+
+/// 备份脚本必须**先**把 WAL 落回主库，再拷库。
+/// 库里开着 WAL，最近写的数据还躺在 `zhuo-global.db-wal` 里。
+/// 只拷 `.db` 文件 = 备份里少掉这些数据，回滚之后记忆缺一截。
+/// 顺序也不能反：先拷后 checkpoint 等于白 checkpoint。
+#[test]
+fn backup_script_checkpoints_before_copying_the_database() {
+    let src = repo_file("tools/shutong.ps1");
+    let checkpoint = src.find("/api/vault/checkpoint").unwrap_or_else(|| {
+        panic!(
+            "备份脚本要在拷库前调 /api/vault/checkpoint，把 WAL 里的数据落回主库\
+             （检索层的长期记忆与世界书条目都写在全局库里，漏了就丢）"
+        )
+    });
+    let copy = src
+        .find("Copy-Item")
+        .unwrap_or_else(|| panic!("备份脚本要有拷贝动作，否则断言的先后没意义"));
+    assert!(
+        checkpoint < copy,
+        "要先 checkpoint 再拷库：checkpoint 在第 {checkpoint} 字节，拷贝在第 {copy} 字节"
+    );
+}
+
+/// 全局库删了以后，记忆能从 Markdown 重建：重建入口必须挂在路由上。
+#[test]
+fn memory_rebuild_entry_point_is_exposed() {
+    let src = repo_file("crates/zhuo-server/src/main.rs");
+    assert!(
+        src.contains("/api/vault/rebuild"),
+        "要有从 Markdown 重建索引与记忆的接口，否则删库就恢复不了"
+    );
+    let src = repo_file("crates/zhuo-server/src/routes/memory.rs");
+    assert!(
+        src.contains("export_memories"),
+        "要有导出长期记忆的入口，这是记忆唯一的第二条路"
+    );
+}
+
+/// 备份范围里必须有 `data/vault`：它是 Markdown 真相源（正文与设定笔记）。
+///
+/// 漏了这个目录 = 备份出来的数据里没有原文，只有索引，删库后恢复不出东西。
+#[test]
+fn backup_scope_includes_the_vault() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("'data/vault'"),
+        "备份范围要包含 data/vault（Markdown 真相源）"
+    );
+}
+
+/// 备份必须按 mtime 做增量，不能每次全量复制。
+///
+/// 全量复制会把盘写满：源码 + 三个数据目录每轮全拷，几份就撑爆。
+#[test]
+fn backup_is_incremental_by_mtime() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("$KeepSnapshots"),
+        "脚本里要有「只留最近几份」的开关"
+    );
+    assert!(
+        src.contains("LastWriteTimeUtc") || src.contains("MTime"),
+        "增量判断要靠文件的 mtime"
+    );
+    assert!(
+        src.contains("Test-NeedsCopy"),
+        "要有「这个文件要不要拷」的判断，别每轮全量复制"
+    );
+}
+
+/// 只留最近 7 份快照：再多就把盘写满了。
+#[test]
+fn backup_keeps_at_most_seven_snapshots() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("$KeepSnapshots = 7"),
+        "快照保留数要钉在 7 份，脚本里改了这里也要跟着改断言"
+    );
+}
+
+/// 快照要能自己恢复：每份带清单，删老快照时把子快照提升成完整快照。
+///
+/// 只留一堆散文件不算备份——没有清单就不知道哪份新哪份旧，
+/// 基座被删了就恢复不出来。
+#[test]
+fn snapshots_carry_a_manifest_and_a_restore_path() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("manifest.json"),
+        "每份快照要带 manifest.json（哪些文件、mtime、是不是拷过来的）"
+    );
+    assert!(
+        src.contains("Promote-ToFull"),
+        "删掉基座之前要把依赖它的子快照提升成完整快照，链不能断"
+    );
+    assert!(
+        src.contains("Show-Restore"),
+        "要有恢复入口，能顺着清单的 base 链把快照还原出来"
+    );
+}
+
+/// 脚本必须是 **UTF-8 带 BOM**。
+///
+/// Windows PowerShell 5.1 读没有 BOM 的 .ps1 时按系统 ANSI 代码页（这台机器是
+/// GBK）解码：UTF-8 的中文字节会被拆成乱码，个别字节还会把源码里的 `{` `}`
+/// 吃掉，直接变成 ParserError。带 BOM 就按 UTF-8 读，中文也不会花。
+#[test]
+fn backup_script_is_utf8_with_bom() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tools/shutong.ps1");
+    let bytes = std::fs::read(&path).expect("读得到备份脚本");
+    assert!(
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "tools/shutong.ps1 开头要有 UTF-8 BOM，否则 PowerShell 5.1 会按 GBK 解码并解析失败"
+    );
+}
+
+/// 备份根要和源根分开：`-BackupRoot` 传了写那儿，不传还是 `<源根>\.backups`。
+///
+/// 演练时必须能把备份写到别处：否则备份快照会落在源仓库里，
+/// 一轮备份就把源目录搅了，谈不上「源一寸不动」。
+#[test]
+fn backup_script_has_a_separate_backup_root() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("[string]$BackupRoot"),
+        "脚本要有 -BackupRoot 参数"
+    );
+    assert!(
+        src.contains("Join-Path $Root '.backups'"),
+        "不传 -BackupRoot 时的默认位置必须还是 <源根>\\.backups"
+    );
+    assert!(
+        src.contains("$BackupRootPath"),
+        "备份根要算成一个变量，源根和备份根分开用"
+    );
+}
+
+/// 备份范围：迁移期留下的旧目录要留，`_vault_snapshots` 明确排除。
+///
+/// `_vault_snapshots` 是 vault 自己的快照，备份套备份会指数级膨胀。
+#[test]
+fn backup_scope_covers_legacy_dirs_and_excludes_vault_snapshots() {
+    let src = repo_file("tools/shutong.ps1");
+    for dir in ["data/_legacy", "data/_link_backup", "data/_review"] {
+        assert!(
+            src.contains(dir),
+            "备份范围要包含 {dir}（迁移期留下的旧数据，丢了回不来）"
+        );
+    }
+    assert!(
+        src.contains("$BackupExclude"),
+        "要有一份明确的排除表，别只靠「没写进范围」这种隐式排除"
+    );
+    assert!(
+        src.contains("data/_vault_snapshots"),
+        "排除表里要写明 _vault_snapshots（备份套备份会膨胀）"
+    );
+}
+
+/// 清单要记目录项，空目录才能恢复回来。
+///
+/// 只记文件的话，恢复出来会缺一堆空目录骨架（vault 的分类目录、用户手工建的空文件夹）。
+#[test]
+fn manifest_records_directories() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(src.contains("Get-ScopeDirs"), "要有收集目录项的函数");
+    assert!(src.contains("dirs"), "清单里要有 dirs 字段记目录项");
+}
+
+/// restore 只能在**目标目录**里清 `-wal`/`-shm`，源目录永远不碰。
+///
+/// 伴生文件是运行时残留：带着旧副本去开库不如让 SQLite 自己重建。
+/// 但源目录（仓库、快照）删了就真丢数据了。
+#[test]
+fn restore_cleans_sidecars_only_in_the_target() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("*-wal") && src.contains("*-shm"),
+        "要认得 SQLite 的伴生文件"
+    );
+    assert!(
+        src.contains("Get-ChildItem -LiteralPath $target -Recurse -File -Force -Filter $pattern"),
+        "伴生文件的搜索范围必须限定在目标目录 $target 里"
+    );
+    assert!(
+        src.contains("Remove-Item -LiteralPath $f.FullName"),
+        "只删搜出来的那几份"
+    );
 }

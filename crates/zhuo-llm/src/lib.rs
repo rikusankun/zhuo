@@ -16,6 +16,8 @@ mod types;
 mod wire;
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 pub use sse::SseParser;

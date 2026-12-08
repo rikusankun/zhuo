@@ -26,6 +26,7 @@ export function useCharacter(): HookReturn<UseCharacterData, UseCharacterActions
   const [cardId, setCardId] = useState<string>('');
   const [newRole, setNewRole] = useState<{ name: string; description: string; first_mes: string; system_prompt: string }>({ name: '', description: '', first_mes: '', system_prompt: '' });
   const charRequest = useRef(0);
+  const [charError, setCharError] = useState<string | null>(null);
 
   const createCard = useCallback(async () => {
     const version = ++charRequest.current;
@@ -69,21 +70,37 @@ export function useCharacter(): HookReturn<UseCharacterData, UseCharacterActions
   const importCard = useCallback(async (file?: File) => {
     if (!file) return;
     const version = ++charRequest.current;
-    const data = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-    const x = await api.cards.import(file.name, data);
-    if (version !== charRequest.current) return;
-    if (isApiError(x)) {
-      addToast('error', String(x.error));
-      return;
+    setCharError(null);
+    // FileReader 与上传整体包 try/catch：读文件失败（磁盘、权限、文件被占用）
+    // 和上传失败走同一条提示路径，之前这里抛出后没人接，界面上一声不吭。
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+        reader.onerror = () => {
+          // reader.error 有时是 null，或是个没有 message 的 DOMException，兜个底
+          const err = reader.error;
+          reject(err && err.message ? err : new Error('读取文件失败'));
+        };
+        reader.readAsDataURL(file);
+      });
+      const x = await api.cards.import(file.name, data);
+      if (version !== charRequest.current) return;
+      if (isApiError(x)) {
+        setCharError(String(x.error));
+        addToast('error', String(x.error));
+        return;
+      }
+      setCards(a => (a.some(v => v.id === x.card.id) ? a : [...a, x.card]));
+      setCardId(x.card.id);
+      addToast('success', `已导入角色：${x.card.name}`);
+    } catch (e) {
+      if (version === charRequest.current) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setCharError(msg);
+        addToast('error', `导入角色失败：${msg}`);
+      }
     }
-    setCards(a => (a.some(v => v.id === x.card.id) ? a : [...a, x.card]));
-    setCardId(x.card.id);
-    addToast('success', `已导入角色：${x.card.name}`);
   }, [addToast]);
 
   const updateCardField = useCallback((field: keyof UseCharacterData['newRole'], value: string) => {
@@ -97,6 +114,6 @@ export function useCharacter(): HookReturn<UseCharacterData, UseCharacterActions
   return {
     data: { cards, cardId, newRole },
     actions: { setCards, setCardId, setNewRole, updateCardField, resetNewRole, createCard, deleteCard, importCard },
-    status: { isLoading: false, error: null, success: null },
+    status: { isLoading: false, error: charError, success: null },
   };
 }

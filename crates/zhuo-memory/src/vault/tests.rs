@@ -127,7 +127,7 @@ fn round_trip_preserves_messages() {
         row(2, "assistant", "记得。\n\n那本你不该碰的书。"),
     ];
     let path = vault
-        .write_chat("苏菲", "chat-1794867732162-1", "苏菲18", &rows)
+        .write_chat("苏菲", "sophie", "chat-1794867732162-1", "苏菲18", &rows)
         .unwrap();
     assert!(path.exists());
     assert!(path.to_string_lossy().contains("苏菲18"));
@@ -143,6 +143,7 @@ fn round_trip_preserves_messages() {
     vault
         .append_rows(
             "苏菲",
+            "sophie",
             "chat-1794867732162-1",
             "苏菲18",
             &[row(3, "user", "晚安")],
@@ -156,7 +157,11 @@ fn round_trip_preserves_messages() {
     let text = fs::read_to_string(&path).unwrap();
     let (front, _) = split_front(&text);
     assert_eq!(front_field(front, "type"), Some("chat"));
-    assert_eq!(front_field(front, "book"), Some("苏菲18"));
+    // book 写目录键（标题_会话id），chat 保留会话 id
+    assert_eq!(
+        front_field(front, "book"),
+        Some("苏菲18_chat-1794867732162-1")
+    );
     assert_eq!(front_field(front, "chat"), Some("chat-1794867732162-1"));
     assert_eq!(front_field(front, "volume"), Some("1"));
     assert_eq!(front_field(front, "start"), Some("2026-12-03T21:14:00"));
@@ -232,7 +237,7 @@ fn recap_lands_in_summary_dir() {
     let text = fs::read_to_string(&path).unwrap();
     let (front, body) = split_front(&text);
     assert_eq!(front_field(front, "type"), Some("recap"));
-    assert_eq!(front_field(front, "book"), Some("苏菲18"));
+    assert_eq!(front_field(front, "book"), Some("苏菲18_chat-1"));
     assert_eq!(front_field(front, "up_to_message"), Some("42"));
     assert_eq!(front_field(front, "updated"), Some("2026-12-03T21:14:00"));
     assert!(body.contains("冬堡"));
@@ -899,12 +904,12 @@ fn appending_the_same_rows_twice_leaves_one_copy() {
 
     let batch = vec![row(1, "user", "第一句"), row(2, "assistant", "第二句")];
     let path = vault
-        .append_rows("苏菲", "chat-1", "苏菲18", &batch)
+        .append_rows("苏菲", "sophie", "chat-1", "苏菲18", &batch)
         .unwrap();
 
     // 原样再追加一遍（模拟失败后重放）
     vault
-        .append_rows("苏菲", "chat-1", "苏菲18", &batch)
+        .append_rows("苏菲", "sophie", "chat-1", "苏菲18", &batch)
         .unwrap();
     let parsed = Vault::parse_file(&path).unwrap();
     assert_eq!(parsed.len(), 2, "同一个 id 只能有一份正文");
@@ -922,11 +927,318 @@ fn appending_the_same_rows_twice_leaves_one_copy() {
     // 夹着新消息一起重放：只补新的那条
     let mixed = vec![row(2, "assistant", "第二句"), row(3, "user", "第三句")];
     vault
-        .append_rows("苏菲", "chat-1", "苏菲18", &mixed)
+        .append_rows("苏菲", "sophie", "chat-1", "苏菲18", &mixed)
         .unwrap();
     let parsed = Vault::parse_file(&path).unwrap();
     assert_eq!(parsed.len(), 3);
     assert_eq!(parsed[2].content, "第三句");
 
     let _ = fs::remove_dir_all(&p);
+}
+
+// ---------- 书名冲突：同名会话各自成书 ----------
+
+/// 临时库目录（每个用例一个自己的，避免并行跑时互相踩）。
+fn temp_vault(tag: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_vaultkey_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    p
+}
+
+/// 同名会话（用户重开了一个同名对话）必须落在不同的书目录里。
+///
+/// 旧结构目录名只有标题，两条同名会话挤在一本书里，后写的直接盖掉先写的——
+/// 剧情凭空消失。现在目录键带会话 id，各写各的。
+#[test]
+fn same_title_sessions_get_separate_books() {
+    let p = temp_vault("same_title");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let a = vault
+        .write_chat(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲的台词")],
+        )
+        .unwrap();
+    let b = vault
+        .write_chat(
+            "苏菲",
+            "sophie",
+            "chat-b",
+            "苏菲18",
+            &[row(1, "user", "乙的台词")],
+        )
+        .unwrap();
+
+    assert_ne!(a, b, "同名会话必须落在不同的书目录里");
+    assert!(
+        a.starts_with(p.join("苏菲18_chat-a")),
+        "目录键要带会话 id：{}",
+        a.display()
+    );
+    assert!(
+        b.starts_with(p.join("苏菲18_chat-b")),
+        "目录键要带会话 id：{}",
+        b.display()
+    );
+    assert_eq!(Vault::parse_file(&a).unwrap()[0].content, "甲的台词");
+    assert_eq!(Vault::parse_file(&b).unwrap()[0].content, "乙的台词");
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 跨会话的消息 id 可以重号，两条都得留着。
+///
+/// 去重只在**自己那本书**里做：不同会话的消息 id 重号不是重复，是两条剧情。
+#[test]
+fn identical_message_ids_in_two_sessions_both_survive() {
+    let p = temp_vault("same_id");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    vault
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲")],
+        )
+        .unwrap();
+    let b = vault
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-b",
+            "苏菲18",
+            &[row(1, "user", "乙")],
+        )
+        .unwrap();
+
+    // 各自的去重只看自己那本
+    let a = vault
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲"), row(2, "user", "甲的第二句")],
+        )
+        .unwrap();
+    assert_eq!(Vault::parse_file(&a).unwrap().len(), 2);
+    let parsed_b = Vault::parse_file(&b).unwrap();
+    assert_eq!(parsed_b.len(), 1, "另一条会话的消息不能被当成重复删掉");
+    assert_eq!(parsed_b[0].content, "乙");
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 别人的书不写：frontmatter 里的会话 id 对不上就报错，正文一个字不动。
+#[test]
+fn append_refuses_to_write_into_another_sessions_book() {
+    let p = temp_vault("foreign");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let path = vault
+        .write_chat(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲")],
+        )
+        .unwrap();
+    // 把文件里的会话标记改成别的会话（模拟文件被挪走、手工改过）
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.replace("chat: \"chat-a\"", "chat: \"chat-b\"");
+    fs::write(&path, text).unwrap();
+
+    let err = vault
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(2, "user", "乙")],
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("chat-b"),
+        "错误要说明这本书是谁的：{err}"
+    );
+    assert_eq!(
+        Vault::parse_file(&path).unwrap().len(),
+        1,
+        "被拒绝的写入不能改动别人的正文"
+    );
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+// ---------- 目录迁移 ----------
+
+/// 造一个旧结构的目录：目录名是纯标题，正文 frontmatter 里有会话 id。
+fn make_legacy_book(root: &Path, name: &str, chat: Option<&str>) {
+    let dir = root.join(name).join(BODY_DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let chat_line = chat.map(|c| format!("chat: \"{c}\"\n")).unwrap_or_default();
+    fs::write(
+        dir.join("卷1.md"),
+        format!(
+            "---\ntype: chat\nbook: \"{name}\"\n{chat_line}title: \"{name}\"\n---\n\n# {name}\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// 旧目录（纯标题）迁到新键（标题_会话id），文件里的 book 字段也跟着改。
+#[test]
+fn legacy_book_dir_migrates_to_session_key() {
+    let p = temp_vault("migrate");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    make_legacy_book(&p, "苏菲18", Some("chat-a"));
+
+    let report = vault
+        .migrate_book_dirs(&[("chat-a".to_string(), "苏菲18".to_string())])
+        .unwrap();
+    assert_eq!(
+        report.migrated,
+        vec![("苏菲18".to_string(), "苏菲18_chat-a".to_string())]
+    );
+    assert!(report.kept.is_empty());
+
+    let moved = p.join("苏菲18_chat-a").join(BODY_DIR).join("卷1.md");
+    assert!(moved.is_file(), "旧目录要搬到新键上");
+    assert!(!p.join("苏菲18").exists(), "旧目录名不该留在原地");
+
+    let text = fs::read_to_string(&moved).unwrap();
+    let (front, _) = split_front(&text);
+    assert_eq!(
+        front_field(front, "book"),
+        Some("苏菲18_chat-a"),
+        "book 字段写的是目录键"
+    );
+    assert_eq!(front_field(front, "chat"), Some("chat-a"), "会话 id 不能变");
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 老文件没有会话标记，但这条标题下只有一条会话 → 认领。
+#[test]
+fn legacy_dir_without_owner_is_claimed_when_unambiguous() {
+    let p = temp_vault("migrate_ownerless");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    make_legacy_book(&p, "苏菲18", None);
+
+    let report = vault
+        .migrate_book_dirs(&[("chat-a".to_string(), "苏菲18".to_string())])
+        .unwrap();
+    assert_eq!(report.migrated.len(), 1);
+    assert!(p.join("苏菲18_chat-a").join(BODY_DIR).is_dir());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 归属不明就不认领：目录没有会话标记，又有两条同名会话 → 留在原处并报告。
+#[test]
+fn ambiguous_legacy_dir_is_left_alone() {
+    let p = temp_vault("migrate_ambiguous");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    make_legacy_book(&p, "苏菲18", None);
+
+    let chats = vec![
+        ("chat-a".to_string(), "苏菲18".to_string()),
+        ("chat-b".to_string(), "苏菲18".to_string()),
+    ];
+    let report = vault.migrate_book_dirs(&chats).unwrap();
+    assert!(report.migrated.is_empty(), "认不准就不能搬");
+    assert_eq!(report.kept, vec!["苏菲18".to_string()]);
+    assert!(p.join("苏菲18").is_dir(), "认不准的目录要留在原处");
+    assert!(!p.join("苏菲18_chat-a").exists());
+    assert!(!p.join("苏菲18_chat-b").exists());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 目录里混着两条会话的正文 → 拆不开，留在原处。
+#[test]
+fn legacy_dir_with_two_owners_is_left_alone() {
+    let p = temp_vault("migrate_two_owners");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    make_legacy_book(&p, "苏菲18", Some("chat-a"));
+    let other = p.join("苏菲18").join(BODY_DIR).join("卷2.md");
+    fs::write(
+        &other,
+        "---\ntype: chat\nbook: \"苏菲18\"\nchat: \"chat-b\"\ntitle: \"苏菲18\"\n---\n\n# 苏菲18\n",
+    )
+    .unwrap();
+
+    let chats = vec![
+        ("chat-a".to_string(), "苏菲18".to_string()),
+        ("chat-b".to_string(), "苏菲18".to_string()),
+    ];
+    let report = vault.migrate_book_dirs(&chats).unwrap();
+    assert!(report.migrated.is_empty(), "混着两个会话的目录不能乱搬");
+    assert_eq!(report.kept, vec!["苏菲18".to_string()]);
+    assert!(p.join("苏菲18").is_dir());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// frontmatter 的会话 id 指向别的会话 → 不认领（那是别人的书）。
+#[test]
+fn legacy_dir_owned_by_another_session_is_left_alone() {
+    let p = temp_vault("migrate_other_owner");
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    make_legacy_book(&p, "苏菲18", Some("chat-z"));
+
+    let report = vault
+        .migrate_book_dirs(&[("chat-a".to_string(), "苏菲18".to_string())])
+        .unwrap();
+    assert!(report.migrated.is_empty());
+    assert_eq!(report.kept, vec!["苏菲18".to_string()]);
+    assert!(p.join("苏菲18").is_dir());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 书键必须就是目录名：目录名会再过一遍文件名清洗，两边对不上就会认错书。
+#[test]
+fn book_key_is_a_stable_directory_name() {
+    let vault = Vault::new(".");
+    for (title, chat) in [
+        ("苏菲18", "chat-1794867732162-1"),
+        ("苏菲18", "chat-abc-"),
+        ("带/斜杠的标题", "chat-1"),
+        ("   ", "chat-1"),
+        (
+            "很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长的标题",
+            "chat-1794867732162-1",
+        ),
+    ] {
+        let key = Vault::book_key(title, chat);
+        assert!(
+            key.chars().count() <= 120,
+            "键不能超过 120 字：{}",
+            key.chars().count()
+        );
+        let dir_name = vault
+            .book_dir(&key)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(dir_name, key, "键必须就是目录名：{title} / {chat}");
+    }
 }

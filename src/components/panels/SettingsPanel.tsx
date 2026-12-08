@@ -93,6 +93,7 @@ export function SettingsPanel({
   const [vaultNote, setVaultNote] = React.useState('');
   const [exporting, setExporting] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
+  const [rebuilding, setRebuilding] = React.useState(false);
   const [vaultPath, setVaultPath] = React.useState('');
   const [vaultSaving, setVaultSaving] = React.useState(false);
 
@@ -168,6 +169,31 @@ export function SettingsPanel({
       setVaultNote('回灌失败');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const rebuildVault = async () => {
+    if (rebuilding) return;
+    setRebuilding(true);
+    setVaultNote('按 Markdown 重建索引与记忆…');
+    try {
+      const r = await api.vault.rebuild();
+      const info = await api.vault.get().catch(() => null);
+      if (info && !('error' in info)) setVault(info);
+      if ('error' in r) {
+        setVaultNote(r.error ?? '重建失败');
+      } else {
+        const chats = r.index?.chats ?? 0;
+        const msgs = r.import?.inserted ?? 0;
+        const facts = r.memories?.inserted ?? 0;
+        const failed = (r.import?.failed ?? 0) + (r.memories?.failed ?? 0);
+        const tail = failed ? `，${failed} 个文件读不了` : '';
+        setVaultNote(`重建完成：${chats} 个会话、补回 ${msgs} 条消息、${facts} 条记忆${tail}`);
+      }
+    } catch {
+      setVaultNote('重建失败');
+    } finally {
+      setRebuilding(false);
     }
   };
 
@@ -320,6 +346,9 @@ export function SettingsPanel({
         </button>
         <button onClick={() => void importVault()} disabled={importing}>
           <FileDown size={16} />{importing ? '读取中…' : '从 Markdown 补回'}
+        </button>
+        <button onClick={() => void rebuildVault()} disabled={rebuilding}>
+          <RefreshCw size={16} />{rebuilding ? '重建中…' : '重建索引与记忆'}
         </button>
       </div>
       {vaultNote && <small className="settings-help">{vaultNote}</small>}

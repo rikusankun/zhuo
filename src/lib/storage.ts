@@ -5,13 +5,6 @@ function read(key: string): unknown {
   catch { return null; }
 }
 
-export function readPersona(): { name: string; description: string } {
-  const value = read('zhuo.persona');
-  if (value && typeof value === 'object' && 'name' in value && 'description' in value &&
-      typeof value.name === 'string' && typeof value.description === 'string') return { name: value.name, description: value.description };
-  return { name: '旅人', description: '' };
-}
-
 export function readLore(): Lore[] {
   const value = read('zhuo.lore');
   if (!Array.isArray(value)) return [];

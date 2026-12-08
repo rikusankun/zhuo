@@ -7,4 +7,4 @@ export { useMemory } from './useMemory';
 export { useConversation } from './useConversation';
 export { useToast } from './useToast';
 export { ToastProvider } from './useToast';
-export { PersonaProvider, ConnectionProvider } from './useConnectionContext';
+export { PersonaProvider, ConnectionProvider, usePersona } from './useConnectionContext';

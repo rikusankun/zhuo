@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Brain, Check, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Brain, Check, Download, RefreshCw, Search, Trash2 } from 'lucide-react';
 import type { EntityNote, Memory } from '../../api/client';
 
 export type MemoryPanelProps = {
@@ -23,6 +23,8 @@ export type MemoryPanelProps = {
   /** 手动触发一次搬运 */
   onSummarize?: () => Promise<void>;
   summarizing?: boolean;
+  /** 导出这个角色的长期记忆 */
+  onExport?: () => Promise<boolean>;
 };
 
 type Filter = 'all' | 'high' | 'mid';
@@ -41,7 +43,7 @@ const dayLabel = (created: string) => {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
 
-export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false }: MemoryPanelProps) {
+export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onExport }: MemoryPanelProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [busyLine, setBusyLine] = useState('');
@@ -127,6 +129,7 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
       <div className="panel-section-title split">
         <span><Brain size={14} />记忆库{memoryTotal > memories.length ? `（已显示 ${memories.length} 条）` : ''}</span>
         <button onClick={loadMemory}><RefreshCw size={14} />刷新</button>
+        {onExport && <button onClick={() => void onExport()} title="把这条角色的长期记忆存成 JSON"><Download size={14} />导出</button>}
       </div>
       <div className="memory-tools">
         <label className="memory-search">

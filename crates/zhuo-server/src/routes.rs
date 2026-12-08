@@ -22,8 +22,8 @@ pub use connection::{connection_models, get_connection, ollama_tags, set_connect
 pub use history::{clear_history, history, reset};
 pub use state::{get_state, set_state};
 pub use vault::{
-    export_vault, get_vault, import_vault, list_notes, probe_entities, promote_note,
-    reclassify_vault, retag_vault, set_vault,
+    checkpoint_vault, export_vault, get_vault, import_vault, list_notes, probe_entities,
+    promote_note, rebuild_vault, reclassify_vault, retag_vault, set_vault,
 };
 
 use axum::http::StatusCode;

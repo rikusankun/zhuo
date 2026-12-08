@@ -779,8 +779,21 @@ async fn first_token_deadline_returns_a_distinct_timeout_error() {
     assert_eq!(error.to_string(), FIRST_TOKEN_TIMEOUT_ERROR);
 }
 
-#[tokio::test]
+/// 首字截止时刻到了，也不影响后面的生成。
+///
+/// 这条以前靠墙钟赌：mock 服务端写完第一段睡 80ms 再写第二段，客户端首字预算 40ms。
+/// 并行跑的时候客户端偶尔抢不到线程，40ms 自己先耗光 → 偶发红（断言变成了
+/// 「这台机器当时有多闲」）。现在「截止到了」由测试手动喊
+/// （`crate::test_support` 的假时钟），与服务端调度、机器负载都无关。
+///
+/// 场景没变：第一个 token 在截止时刻之前到，第二个 token 在截止时刻之后到，
+/// 后者必须照样读出来。
+#[tokio::test(flavor = "current_thread")]
 async fn first_token_deadline_does_not_limit_later_generation() {
+    // 假时钟：截止时刻由测试推进（生产路径走真计时器，见 crate::test_support）。
+    let deadline = crate::test_support::install_deadline_signal();
+    // 服务端的「放行」信号：客户端收到第一个 token 才放第二段。
+    let release = crate::test_support::Signal::new();
     let body = sse(&[&delta("首"), &delta("尾")]);
     let split = body
         .windows(4)
@@ -789,6 +802,7 @@ async fn first_token_deadline_does_not_limit_later_generation() {
         + 4;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let release_server = release.clone();
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let _ = read_request(&mut socket).await;
@@ -798,7 +812,8 @@ async fn first_token_deadline_does_not_limit_later_generation() {
             );
         let _ = socket.write_all(header.as_bytes()).await;
         let _ = socket.write_all(&body[..split]).await;
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // 等测试放行：放行时首字预算已经耗尽，第二段是「截止之后」才到的。
+        release_server.wait().await;
         let _ = socket.write_all(&body[split..]).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             let mut sink = [0u8; 1024];
@@ -832,15 +847,72 @@ async fn first_token_deadline_does_not_limit_later_generation() {
         keep_alive: None,
         stop: None,
     };
+    let deadline_cb = deadline.clone();
+    let release_cb = release.clone();
     let result = stream_chat_ex_with_first_token_timeout(
+        &cfg,
+        &[Msg::user("hi")],
+        Some(Duration::from_millis(40)),
+        move |text| {
+            if text.contains("首") {
+                // 首字到了：此刻宣布「预算耗尽」，同时放行服务端写第二段。
+                deadline_cb.fire();
+                release_cb.fire();
+            }
+            true
+        },
+    )
+    .await
+    .unwrap();
+    assert!(deadline.is_fired(), "首字到了就该宣布预算耗尽");
+    assert_eq!(result.content, "首尾");
+}
+
+/// 假时钟也得能复现「首字超时报错」：不然上面那条可能变成空断言。
+#[tokio::test(flavor = "current_thread")]
+async fn manual_deadline_signal_reports_the_first_token_timeout() {
+    let deadline = crate::test_support::install_deadline_signal();
+    // 服务端收下请求就不吭声：上游一直没吐字。
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = read_request(&mut socket).await;
+        let mut sink = [0u8; 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut sink)).await;
+    });
+    let base = format!("http://{addr}");
+    let cfg = StreamConfig {
+        base_url: &base,
+        api_key: "test-key",
+        model: "mock-model",
+        include_usage: false,
+        dump_path: None,
+        response_format: None,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        frequency_penalty: None,
+        presence_penalty: None,
+        repetition_penalty: None,
+        num_gpu: None,
+        num_ctx: None,
+        think: None,
+        ollama_native: false,
+        keep_alive: None,
+        stop: None,
+    };
+    // 截止信号先点着：等价于「首字到达之前预算就耗尽了」。
+    deadline.fire();
+    let error = stream_chat_ex_with_first_token_timeout(
         &cfg,
         &[Msg::user("hi")],
         Some(Duration::from_millis(40)),
         |_| true,
     )
     .await
-    .unwrap();
-    assert_eq!(result.content, "首尾");
+    .unwrap_err();
+    assert_eq!(error.to_string(), FIRST_TOKEN_TIMEOUT_ERROR);
 }
 
 /// 兼容通道发送 stop strings：请求体 options.stop 等于传入数组

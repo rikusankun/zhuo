@@ -17,7 +17,23 @@ pub struct ServerState {
     /// 存储入口：全局库 + 会话库连接池
     pub hub: Arc<StoreHub>,
     /// 全局库句柄（设置、世界书、长期记忆、角色状态）
+    ///
+    /// 全局库是**单连接 + 单锁**：`rusqlite::Connection` 是 `Send` 不是 `Sync`，
+    /// `RwLock` 用不上，并发读只能靠第二条连接（见 `memory_reader`）。
+    /// 这里不做连接池：SQLite 本来就只允许一个写者，连接池加不出写并发，
+    /// 而全局库上的操作都是短读（取设置、列记忆、FTS 检索），
+    /// 临界区都在毫秒级；真正会卡住的是**阻塞 IO**（SQLite busy_timeout 5 秒
+    /// 加 Markdown 落盘），那部分已经挪进 `spawn_blocking` 了
+    /// （见 `services::context::persist::commit_turn_blocking`）。
+    ///
+    /// 使用约束：锁只在一次读写里持有，不跨 `hub.*` 调用、不跨 prompt 组装、
+    /// 不跨 `await`。`services::context::view::with_memory` 是这条约束的落点。
     pub memory: Arc<Mutex<MemoryStore>>,
+    /// 全局库的只读连接：读路径走它，写路径走 `memory`。
+    ///
+    /// 有了它，后台提取写记忆时，聊天请求读设置/读记忆不用排队。
+    /// 开不出来时（比如内存测试库）退回到 `memory`，行为不变。
+    pub memory_reader: Option<Arc<Mutex<MemoryStore>>>,
     /// 触发提取的未处理消息条数阈值（ZHUO_SUMMARY_ROUNDS，默认 20）
     ///
     /// 20 条消息约等于 10 轮一问一答。调低会让搬运频繁抢占模型（每次 30 秒起），
@@ -172,6 +188,15 @@ impl ServerState {
             .unwrap_or_default();
 
         let memory = hub.global_store();
+        // 读路径的第二条连接：后台提取写记忆时，聊天读设置不用排在写后面。
+        // 开不出来也不影响功能（读路径退回主连接）。
+        let memory_reader = match MemoryStore::open_reader(layout.global_db()) {
+            Ok(reader) => Some(Arc::new(Mutex::new(reader))),
+            Err(e) => {
+                tracing::warn!("[store] 全局库只读连接开不出来(读路径退回主连接): {e:#}");
+                None
+            }
+        };
 
         Ok(Self {
             cards_dir: Arc::new(cards_dir),
@@ -180,6 +205,7 @@ impl ServerState {
             layout: Arc::new(layout),
             hub,
             memory,
+            memory_reader,
             summary_rounds: std::env::var("ZHUO_SUMMARY_ROUNDS")
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -394,6 +420,31 @@ impl ServerState {
             memory: Arc::new(Mutex::new(
                 MemoryStore::open_in_memory().expect("in-memory store"),
             )),
+            memory_reader: None,
+            summary_rounds: 20,
+            extracting: Arc::new(Mutex::new(HashSet::new())),
+            inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_chat_end: Arc::new(Mutex::new(None)),
+            ollama_native: true,
+            env_api_key: false,
+            cards_cache: Arc::new(Mutex::new(CardCache::default())),
+            book_cache: Arc::new(Mutex::new(BookCache::default())),
+            lore_fp: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            prompt_anchor: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// 指定 hub 的测试实例：库落在磁盘上时用得上（内存库测不了落盘那几步）。
+    pub fn for_test_with_hub(hub: Arc<StoreHub>) -> Self {
+        let memory = hub.global_store();
+        Self {
+            cards_dir: Arc::new(PathBuf::from("examples")),
+            world: Arc::new(String::new()),
+            include_usage: true,
+            layout: Arc::new(hub.layout().clone()),
+            hub,
+            memory,
+            memory_reader: None,
             summary_rounds: 20,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -435,6 +486,7 @@ mod tests {
             layout: Arc::new(Layout::new("data")),
             hub: Arc::new(hub),
             memory: Arc::new(Mutex::new(memory)),
+            memory_reader: None,
             summary_rounds: 4,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -468,6 +520,7 @@ mod tests {
             layout: Arc::new(Layout::new("data")),
             hub: Arc::new(StoreHub::in_memory().unwrap()),
             memory: Arc::new(Mutex::new(memory)),
+            memory_reader: None,
             summary_rounds: 4,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -502,6 +555,7 @@ mod tests {
             layout: Arc::new(Layout::new("data")),
             hub: Arc::new(StoreHub::in_memory().unwrap()),
             memory: Arc::new(Mutex::new(memory)),
+            memory_reader: None,
             summary_rounds: 4,
             extracting: Arc::new(Mutex::new(HashSet::new())),
             inflight_chat: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

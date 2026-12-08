@@ -5,20 +5,38 @@
 //! - 所有方法都是同步的，服务端在短临界区内调用，不跨 await 持锁。
 
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::chat_store::ChatStore;
 use crate::layout::Layout;
 use crate::migrate;
 use crate::store::MemoryStore;
 use crate::types::ChatRecord;
+use crate::vault::{chunk_chat_markdown, VaultChunk};
+
+/// 同时缓存的会话库上限。
+///
+/// 每个 chat.db 是一条 SQLite 连接，聊天多了（几十个会话、多个角色）
+/// 全部常驻会把文件句柄和内存吃满。这里定一个硬上限。
+const MAX_CACHED_CHATS: usize = 32;
+
+/// 空闲多久后回收句柄（秒）。
+const CHAT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 缓存里的一条会话库句柄。
+struct CachedChat {
+    handle: Arc<Mutex<ChatStore>>,
+    /// 最后一次被取用的时刻，用于 LRU 淘汰与空闲回收。
+    last_used: Instant,
+}
 
 pub struct StoreHub {
     layout: Layout,
     global: Arc<Mutex<MemoryStore>>,
-    chats: Mutex<HashMap<String, Arc<Mutex<ChatStore>>>>,
+    chats: Mutex<HashMap<String, CachedChat>>,
 }
 
 impl StoreHub {
@@ -31,11 +49,17 @@ impl StoreHub {
         }
         let global = MemoryStore::open(layout.global_db())
             .with_context(|| format!("open global db: {}", layout.global_db().display()))?;
-        Ok(Self {
+        let hub = Self {
             layout,
             global: Arc::new(Mutex::new(global)),
             chats: Mutex::new(HashMap::new()),
-        })
+        };
+        // 书目录结构升级：旧结构按标题分目录，同名会话会互相覆盖，
+        // 这里把旧目录搬到「标题_会话id」的新键上。失败只记日志，不阻断启动。
+        if let Err(e) = hub.migrate_book_dirs() {
+            tracing::warn!("[vault] 书目录迁移失败(已跳过): {e:#}");
+        }
+        Ok(hub)
     }
 
     /// 测试/内存模式：不碰磁盘布局。
@@ -59,26 +83,61 @@ impl StoreHub {
         self.global.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn cached(&self, chat_id: &str) -> Option<Arc<Mutex<ChatStore>>> {
-        self.chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(chat_id)
-            .cloned()
-    }
-
     /// 取会话库句柄（不存在则按布局打开/新建对应 chat.db）。
+    ///
+    /// 缓存有上限：超了按 LRU 淘汰，空闲超过 10 分钟的也会回收。
+    /// 只回收**没有外部持有者**的句柄 —— 别人还攥着 Arc 的连接不能从底下抽走。
     pub fn chat(&self, chat_id: &str) -> Result<Arc<Mutex<ChatStore>>> {
-        if let Some(handle) = self.cached(chat_id) {
-            return Ok(handle);
+        let now = Instant::now();
+        {
+            let mut map = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = map.get_mut(chat_id) {
+                entry.last_used = now;
+                return Ok(entry.handle.clone());
+            }
         }
         let store = ChatStore::open(self.layout.chat_db(chat_id))?;
         let handle = Arc::new(Mutex::new(store));
-        self.chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(chat_id.to_string(), handle.clone());
+        {
+            let mut map = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(
+                chat_id.to_string(),
+                CachedChat {
+                    handle: handle.clone(),
+                    last_used: now,
+                },
+            );
+        }
+        self.prune_chats();
         Ok(handle)
+    }
+
+    /// 回收多余的句柄：先清空闲的，再按 LRU 砍到上限。
+    ///
+    /// 有外部 Arc 持有的条目一律跳过 —— 强行抽走会让正在跑的对话失去连接。
+    fn prune_chats(&self) {
+        let mut map = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        map.retain(|_, entry| {
+            let idle = now.duration_since(entry.last_used) < CHAT_IDLE_TIMEOUT;
+            let held = Arc::strong_count(&entry.handle) > 1;
+            idle || held
+        });
+        while map.len() > MAX_CACHED_CHATS {
+            // 找最久没用、且没有外部持有者的那一条
+            let victim = map
+                .iter()
+                .filter(|(_, entry)| Arc::strong_count(&entry.handle) == 1)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(id, _)| id.clone());
+            let Some(id) = victim else { break };
+            map.remove(&id);
+        }
+    }
+
+    /// 当前缓存里的会话库数量（诊断/测试用）。
+    pub fn cached_chat_count(&self) -> usize {
+        self.chats.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn with_chat<T>(
@@ -126,7 +185,7 @@ impl StoreHub {
         if let Some(old) = &old {
             if old != title {
                 self.vault()
-                    .rename_book(old, title)
+                    .rename_book(old, title, id)
                     .context("重命名 Markdown 书目录失败，标题未修改")?;
             }
         }
@@ -150,11 +209,37 @@ impl StoreHub {
                 .with_context(|| format!("remove chat dir: {}", dir.display()))?;
         }
         if let Some(title) = title {
-            if let Err(e) = self.vault().trash_book(&title) {
+            if let Err(e) = self.trash_books_of(id, &title) {
                 tracing::warn!("[vault] 会话已删，但 Markdown 书没移进回收站：{e:#}");
             }
         }
         Ok(n)
+    }
+
+    /// 把一条会话对应的 Markdown 书移进回收站。
+    ///
+    /// 新键目录（`标题_会话id`）是该删就删；迁移前的纯标题目录里可能还压着
+    /// 同名会话的正文，只有确认没有别的同名会话时才敢一起收走。
+    fn trash_books_of(&self, id: &str, title: &str) -> Result<()> {
+        let vault = self.vault();
+        let key = crate::vault::Vault::book_key(title, id);
+        vault.trash_book(&key)?;
+        let legacy = crate::vault::Vault::legacy_book_name(title);
+        if legacy == key {
+            return Ok(());
+        }
+        let others = self
+            .global()
+            .list_chats(None)?
+            .iter()
+            .filter(|c| c.id != id && crate::vault::Vault::legacy_book_name(&c.title) == legacy)
+            .count();
+        if others == 0 {
+            vault.trash_book(&legacy)?;
+        } else {
+            tracing::warn!("[hub] 旧目录 {legacy} 里可能还有 {others} 条同名会话的正文，保留原处");
+        }
+        Ok(())
     }
 
     /// 角色被删：连同该角色所有会话库目录。
@@ -176,7 +261,7 @@ impl StoreHub {
                     );
                 }
             }
-            if let Err(e) = self.vault().trash_book(&chat.title) {
+            if let Err(e) = self.trash_books_of(&chat.id, &chat.title) {
                 tracing::warn!("[hub] 会话已删，但 Markdown 书没移进回收站: {e:#}");
             }
             removed += 1;
@@ -233,6 +318,89 @@ impl StoreHub {
         crate::vault::Vault::new(self.vault_root())
     }
 
+    /// 书目录结构迁移：把旧的纯标题目录搬到「标题_会话id」的新键上。
+    ///
+    /// 旧结构按标题分目录，同名会话会互相覆盖；新结构每条会话一本。
+    /// 归属不明的目录不认领，留在原处并告警。
+    pub fn migrate_book_dirs(&self) -> Result<()> {
+        let chats = self.global().list_chats(None)?;
+        let list: Vec<(String, String)> = chats
+            .iter()
+            .map(|c| (c.id.clone(), c.title.clone()))
+            .collect();
+        let vault = self.vault();
+        let report = vault.migrate_book_dirs(&list)?;
+        for (old, new) in &report.migrated {
+            tracing::info!("[vault] 书目录 {old} → {new}");
+        }
+        Ok(())
+    }
+
+    /// 清理孤儿书：会话已经不在了，库里的目录移进回收站。
+    ///
+    /// 只清**能证明属于已删会话**的书。三种情况分开处理：
+    /// - 目录名对得上某条会话（新键或旧标题）→ 留着；
+    /// - 目录里有会话标记，但那些会话都不在索引里了 → 移进 `_回收站`；
+    /// - 目录里没有任何会话标记（用户在 Obsidian 里手写的书）→ **一律不删**，
+    ///   只在目录里留一份说明（`.zhuo-kept.json`），路径原样保留。
+    ///
+    /// 手写的书被当成孤儿清掉过一次：程序只认目录名，不认内容，用户在
+    /// Obsidian 里新建的目录当场消失。现在没有归属证据就不动它。
+    ///
+    /// 会话索引为空时（数据库刚被删/重建）什么也不清：这时候「不在索引里」
+    /// 说明不了任何事，宁可留着垃圾也不能把用户的书删了。
+    pub fn prune_orphan_books(&self) -> Result<PruneReport> {
+        let mut report = PruneReport::default();
+        let vault = self.vault();
+        let chats = self.list_chats(None)?;
+        if chats.is_empty() {
+            // 索引空了：分不清「书是孤儿」和「索引丢了」，全部保留并标记
+            for (name, _) in vault.list_books().unwrap_or_default() {
+                if let Err(e) = vault.mark_kept(&name, "no-index") {
+                    tracing::warn!("[vault] 给 {name} 写保留标记失败: {e:#}");
+                }
+                report.kept.push(name);
+            }
+            return Ok(report);
+        }
+        let live: HashSet<String> = chats.iter().map(|c| c.id.clone()).collect();
+        let mut expected: Vec<String> = Vec::new();
+        for c in &chats {
+            expected.push(crate::vault::Vault::book_key(&c.title, &c.id));
+            // 迁移前的纯标题目录也算数：还没迁移完的书不该被当成孤儿收走
+            expected.push(crate::vault::Vault::legacy_book_name(&c.title));
+        }
+        for (name, _) in vault.list_books().unwrap_or_default() {
+            if expected.iter().any(|e| e == &name) {
+                continue;
+            }
+            let owners = vault.book_owners(&name);
+            if owners.is_empty() {
+                // 无主 = 手写：不动它，只留个标记说明为什么还在
+                if let Err(e) = vault.mark_kept(&name, "no-owner") {
+                    tracing::warn!("[vault] 给 {name} 写保留标记失败: {e:#}");
+                }
+                report.kept.push(name);
+                continue;
+            }
+            if owners.iter().all(|o| !live.contains(o)) {
+                // 属于已删会话：移进回收站，随时能翻回去
+                match vault.trash_book(&name) {
+                    Ok(true) => report.trashed.push(name),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!("[vault] 旧书 {name} 没能移进 _回收站：{e:#}"),
+                }
+                continue;
+            }
+            // 会话还在，只是目录名对不上（用户自己改过目录名）：保留 + 标记
+            if let Err(e) = vault.mark_kept(&name, "renamed") {
+                tracing::warn!("[vault] 给 {name} 写保留标记失败: {e:#}");
+            }
+            report.kept.push(name);
+        }
+        Ok(report)
+    }
+
     /// 角色显示名：优先记录在设置里的卡名，缺失时回落 id（保证目录名可读）。
     pub fn card_label(&self, card: &str) -> String {
         self.global()
@@ -260,14 +428,20 @@ impl StoreHub {
             let rows = c.messages_with_ids(i64::MAX as usize)?;
             Ok((meta.chat_title, meta.character_id, rows))
         })?;
+        // 导出前先把 WAL 落回主库文件：备份脚本拷的是 .db，WAL 里没落盘的数据不在里面
+        if let Err(e) = self.global().checkpoint() {
+            tracing::warn!("[vault] 导出前 checkpoint 失败(继续导出): {e:#}");
+        }
         let label = self.card_label(&card);
         let vault = self.vault();
         vault.ensure()?;
-        let path = vault.write_chat(&label, chat_id, &title, &rows)?;
+        let path = vault.write_chat(&label, &card, chat_id, &title, &rows)?;
         // 提要跟着书一起走，全量导出不会把它漏掉
         if let Err(e) = self.sync_vault_recap(chat_id) {
             tracing::warn!("[vault] 提要落盘失败(已跳过): {e:#}");
         }
+        // 正文改了，正文分块索引跟着更新
+        self.refresh_book_index_of(&path);
         Ok((path, rows.len()))
     }
 
@@ -284,8 +458,26 @@ impl StoreHub {
         let label = self.card_label(card);
         let vault = self.vault();
         vault.ensure()?;
-        vault.append_rows(&label, chat_id, &title, &rows)?;
+        let path = vault.append_rows(&label, card, chat_id, &title, &rows)?;
+        // 正文追加了，正文分块索引跟着更新
+        self.refresh_book_index_of(&path);
         Ok(())
+    }
+
+    /// 按正文文件所在的书重建分块索引（失败只记日志：检索是增强，不是前置条件）。
+    fn refresh_book_index_of(&self, path: &Path) {
+        let Some(book) = path
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+        else {
+            return;
+        };
+        if let Err(e) = self.refresh_vault_book_index(&book) {
+            tracing::warn!("[vault] 正文分块索引更新失败(已跳过): {e:#}");
+        }
     }
 
     /// 前情提要落进 Markdown：`<书>/摘要/提要.md`。失败只记日志，不影响聊天。
@@ -338,14 +530,28 @@ impl StoreHub {
         let mut report = ImportReport::default();
         let mut touched_books: Vec<String> = Vec::new();
         for file in files {
+            // 两级兜底：先按 frontmatter 里的会话 id 认（最准），
+            // 认不到再按新目录键认，最后才按旧目录名（纯标题）认。
             let target = records
                 .iter()
                 .find(|c| !file.chat_id.is_empty() && c.id == file.chat_id)
                 .or_else(|| {
-                    let book = crate::vault::Vault::book_name(&file.title);
                     records
                         .iter()
-                        .find(|c| crate::vault::Vault::book_name(&c.title) == book)
+                        .find(|c| crate::vault::Vault::book_key(&c.title, &c.id) == file.book)
+                })
+                .or_else(|| {
+                    // 旧目录（纯标题）：只有唯一一条同名会话时才认，
+                    // 否则宁可报「认不出来」，也不把剧情塞进别人的会话。
+                    let mut same = records
+                        .iter()
+                        .filter(|c| crate::vault::Vault::legacy_book_name(&c.title) == file.book);
+                    let first = same.next()?;
+                    if same.next().is_some() {
+                        None
+                    } else {
+                        Some(first)
+                    }
                 });
             let Some(chat) = target else {
                 report.unmatched.push(if file.book.is_empty() {
@@ -369,7 +575,7 @@ impl StoreHub {
                 }
                 Err(e) => report.failed.push(format!("{}: {e:#}", file.book)),
             }
-            let book = crate::vault::Vault::book_name(&chat.title);
+            let book = crate::vault::Vault::book_key(&chat.title, &chat.id);
             if !book.is_empty() && !touched_books.contains(&book) {
                 touched_books.push(book);
             }
@@ -394,6 +600,254 @@ impl StoreHub {
             }
         }
         Ok(report)
+    }
+
+    // ---------- 从 Markdown 重建（库被删掉时的恢复路径） ----------
+
+    /// 从 Markdown 重建会话索引：库里没有的会话按 frontmatter 补回来。
+    ///
+    /// 长期记忆和会话索引都只存在 `zhuo-global.db` 里，库没了就一起没了。
+    /// Markdown 是唯一真相，所以恢复路径只能是「按盘上的文件把索引重搭一遍」。
+    /// frontmatter 里的 `chat` / `title` / `card_id` 就是为此准备的。
+    ///
+    /// 已经存在的会话不碰：重建是补缺，不是覆盖用户在库里改过的东西。
+    pub fn rebuild_chat_index_from_vault(&self) -> Result<IndexRebuildReport> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let mut report = IndexRebuildReport::default();
+        for file in files {
+            let chat_id = file.chat_id.trim().to_string();
+            if chat_id.is_empty() {
+                continue;
+            }
+            if self.global().get_chat(&chat_id)?.is_some() {
+                continue;
+            }
+            // 卡 id 优先；老书只有显示名，先按显示名记下，交给上层翻译成 id
+            let card = if file.card_id.trim().is_empty() {
+                file.card.trim().to_string()
+            } else {
+                file.card_id.trim().to_string()
+            };
+            if card.is_empty() {
+                report.skipped.push(chat_id);
+                continue;
+            }
+            let title = if file.title.trim().is_empty() {
+                file.book.clone()
+            } else {
+                file.title.trim().to_string()
+            };
+            // 会话库也要补：没有 chat.db 的话正文回灌无处可落
+            self.with_chat(&chat_id, |c| c.ensure_meta(&chat_id, &card, &title))?;
+            self.global().create_chat(&chat_id, &card, &title)?;
+            report.created += 1;
+            report.chats.push(chat_id);
+        }
+        Ok(report)
+    }
+
+    /// 从 Markdown 重建长期记忆表。
+    ///
+    /// 记忆的事实本体在实体笔记里（`## 记忆` / `## 待确认` 两区），
+    /// 提要在 `摘要/提要.md`。这两处合起来就是记忆表的全部内容。
+    ///
+    /// 写入用 `source_message_id = 0`：唯一索引 (卡, 会话, 消息, 事实) 仍然成立，
+    /// 所以重建跑第二遍不会写出重复行。
+    pub fn rebuild_memories_from_vault(&self) -> Result<MemoryRebuildReport> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let chats = self.list_chats(None)?;
+        let chat_card: HashMap<String, String> = chats
+            .iter()
+            .map(|c| (c.id.clone(), c.card.clone()))
+            .collect();
+        // 书 → (会话 id, 卡 id)
+        let mut book_owner: HashMap<String, (String, String)> = HashMap::new();
+        for file in &files {
+            let card = if file.card_id.trim().is_empty() {
+                chat_card.get(&file.chat_id).cloned().unwrap_or_default()
+            } else {
+                file.card_id.trim().to_string()
+            };
+            book_owner
+                .entry(file.book.clone())
+                .or_insert((file.chat_id.trim().to_string(), card));
+        }
+        let mut report = MemoryRebuildReport::default();
+        for (book, _) in vault.list_books().unwrap_or_default() {
+            report.books += 1;
+            let (mut chat_id, mut card) = book_owner
+                .get(&book)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), String::new()));
+            if chat_id.is_empty() {
+                // 没有正文文件时，书键尾部的会话 id 还能认出来
+                chat_id = chat_id_of_book(&book);
+            }
+            if card.is_empty() && !chat_id.is_empty() {
+                card = chat_card.get(&chat_id).cloned().unwrap_or_default();
+            }
+            if card.is_empty() {
+                report.unmatched.push(book);
+                continue;
+            }
+            let mut rows: Vec<crate::types::MemoryRow> = Vec::new();
+            for note in vault.list_entity_notes(&book) {
+                for line in note.memory {
+                    if !crate::vault::is_fact_line(&line) {
+                        continue;
+                    }
+                    rows.push(crate::types::MemoryRow::fact(
+                        crate::vault::fact_summary(&line),
+                        true,
+                        note.name.clone(),
+                    ));
+                }
+                for line in note.pending {
+                    if !crate::vault::is_fact_line(&line) {
+                        continue;
+                    }
+                    rows.push(crate::types::MemoryRow::fact(
+                        format!(
+                            "{} {}",
+                            crate::vault::fact_summary(&line),
+                            crate::types::UNCERTAIN_TAG
+                        ),
+                        false,
+                        note.name.clone(),
+                    ));
+                }
+            }
+            if let Some(recap) = vault.read_summary(&book) {
+                rows.push(crate::types::MemoryRow::batch_summary(format!(
+                    "提要：{recap}"
+                )));
+            }
+            if rows.is_empty() {
+                continue;
+            }
+            match self
+                .global()
+                .commit_memory_batch_in(&card, &chat_id, &rows, 0)
+            {
+                Ok(n) => report.inserted += n,
+                Err(e) => report.failed.push(format!("{book}: {e:#}")),
+            }
+        }
+        Ok(report)
+    }
+
+    /// 全量重建：会话索引 → 正文回灌 → 长期记忆 → 正文分块索引。
+    ///
+    /// 顺序有讲究：先把索引搭起来，回灌才有会话可认；正文回灌完，
+    /// 记忆才有「消息 id」可挂。少一步都会留下半截状态。
+    pub fn rebuild_from_vault(&self) -> Result<RebuildReport> {
+        let index = self.rebuild_chat_index_from_vault()?;
+        let import = self.import_from_vault()?;
+        let memories = self.rebuild_memories_from_vault()?;
+        let chunks = self.rebuild_vault_index()?;
+        Ok(RebuildReport {
+            index,
+            import,
+            memories,
+            chunks,
+        })
+    }
+
+    // ---------- 正文分块索引（检索层的第三个通道） ----------
+
+    /// 正文分块索引重建：把 vault 里的正文（`type: chat`）切块写进全局库。
+    ///
+    /// 索引是缓存，Markdown 是唯一真相：全局库被删了，用这个接口重建。
+    ///
+    /// 只索引正文。设定已经在 `lore_entries` 表里，实体事实已经是长期记忆，
+    /// 再索引一遍就是同一个东西在两个通道里各算一次分，RRF 会把这个偏差
+    /// 当成「更相关」。
+    pub fn rebuild_vault_index(&self) -> Result<VaultIndexReport> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let mut report = VaultIndexReport::default();
+        let mut by_card: std::collections::BTreeMap<String, Vec<VaultChunk>> = Default::default();
+        for file in &files {
+            report.files += 1;
+            let Some(card) = self.card_of_body(file)? else {
+                report
+                    .unmatched
+                    .push(file.path.to_string_lossy().to_string());
+                continue;
+            };
+            let rel = relative_path(vault.root(), &file.path);
+            let text = std::fs::read_to_string(&file.path)
+                .with_context(|| format!("read vault body: {}", file.path.display()))?;
+            let chunks = chunk_chat_markdown(&text, &card, &file.book, &rel);
+            report.chunks += chunks.len();
+            by_card.entry(card).or_default().extend(chunks);
+        }
+        for (card, chunks) in &by_card {
+            self.global().replace_vault_chunks(card, chunks)?;
+            report.cards += 1;
+        }
+        // 已经没有正文来源的角色，旧分块要清掉：留着就是召不回源的幽灵条目
+        for card in self.stale_chunk_cards(&by_card)? {
+            self.global().replace_vault_chunks(&card, &[])?;
+        }
+        Ok(report)
+    }
+
+    /// 重建一本书的正文分块（每轮追加正文后调用）。
+    ///
+    /// 整库重建太重：一轮对话只多了一段正文，重建这一本就够了。
+    pub fn refresh_vault_book_index(&self, book: &str) -> Result<usize> {
+        let vault = self.vault();
+        let files = vault.read_body_files()?;
+        let mut chunks: Vec<VaultChunk> = Vec::new();
+        for file in files.iter().filter(|f| f.book == book) {
+            let Some(card) = self.card_of_body(file)? else {
+                continue;
+            };
+            let rel = relative_path(vault.root(), &file.path);
+            let text = std::fs::read_to_string(&file.path)
+                .with_context(|| format!("read vault body: {}", file.path.display()))?;
+            chunks.extend(chunk_chat_markdown(&text, &card, &file.book, &rel));
+        }
+        self.global().replace_vault_book_chunks(book, &chunks)?;
+        Ok(chunks.len())
+    }
+
+    /// 一条正文归属哪个角色：frontmatter 的卡 id → 会话 id → 会话标题。
+    ///
+    /// 三条都认不出来就不猜：宁可这一段不参与检索，也不要算到别人头上。
+    fn card_of_body(&self, file: &crate::vault::BodyFile) -> Result<Option<String>> {
+        let card_id = file.card_id.trim();
+        if !card_id.is_empty() {
+            return Ok(Some(card_id.to_string()));
+        }
+        if !file.chat_id.trim().is_empty() {
+            if let Some(chat) = self.global().get_chat(file.chat_id.trim())? {
+                return Ok(Some(chat.card));
+            }
+        }
+        let records = self.list_chats(None)?;
+        let matched = records
+            .iter()
+            .find(|c| c.title == file.title)
+            .or_else(|| records.iter().find(|c| c.title == file.book));
+        Ok(matched.map(|c| c.card.clone()))
+    }
+
+    /// 索引里还留着、但已经没有正文来源的角色。
+    fn stale_chunk_cards(
+        &self,
+        by_card: &std::collections::BTreeMap<String, Vec<VaultChunk>>,
+    ) -> Result<Vec<String>> {
+        let mut stale = Vec::new();
+        for card in self.global().vault_chunk_cards()? {
+            if !by_card.contains_key(&card) {
+                stale.push(card);
+            }
+        }
+        Ok(stale)
     }
 
     // ---------- 提取游标（跨会话聚合到角色） ----------
@@ -481,6 +935,88 @@ impl StoreHub {
     }
 }
 
+/// 清理孤儿书的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    /// 移进 `_回收站` 的书（能证明属于已删会话）
+    pub trashed: Vec<String>,
+    /// 留在原处的书（无主的手写书 / 目录名和会话对不上）
+    pub kept: Vec<String>,
+}
+
+impl PruneReport {
+    /// 这次有没有动过盘上的书。
+    pub fn changed(&self) -> bool {
+        !self.trashed.is_empty() || !self.kept.is_empty()
+    }
+}
+
+/// 从 Markdown 重建会话索引的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexRebuildReport {
+    /// 补回索引的会话数
+    pub created: usize,
+    /// 补回的会话 id
+    pub chats: Vec<String>,
+    /// 认不出卡归属、没补的会话
+    pub skipped: Vec<String>,
+}
+
+/// 从 Markdown 重建长期记忆的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryRebuildReport {
+    /// 写回记忆表的事实条数
+    pub inserted: usize,
+    /// 扫过的书数
+    pub books: usize,
+    /// 认不出归属的书（既没有卡 id，也没有对应会话）
+    pub unmatched: Vec<String>,
+    /// 写失败的书
+    pub failed: Vec<String>,
+}
+
+/// 全量重建的结果。
+#[derive(Debug, Clone, Default)]
+pub struct RebuildReport {
+    pub index: IndexRebuildReport,
+    pub import: ImportReport,
+    pub memories: MemoryRebuildReport,
+    pub chunks: VaultIndexReport,
+}
+
+/// 正文分块索引重建的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultIndexReport {
+    /// 扫过的正文文件数
+    pub files: usize,
+    /// 写进索引的分块数
+    pub chunks: usize,
+    /// 写进索引的角色数
+    pub cards: usize,
+    /// 认不出归属的正文（既没有会话 id，也认不到卡）
+    pub unmatched: Vec<String>,
+}
+
+/// 书键尾部的会话 id：`标题_会话id` → `会话id`。
+///
+/// 认不出就返回空串：宁可少认一条，也不要把别的会话的消息算到自己头上。
+fn chat_id_of_book(book: &str) -> String {
+    match book.rsplit_once('_') {
+        Some((_, tail)) => tail.to_string(),
+        None => String::new(),
+    }
+}
+
+/// 相对 vault 根的路径，统一用 `/` 分隔：跨平台比对同一份分块标识时才不会打架。
+fn relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
     /// 成功回灌的文件数
@@ -513,6 +1049,266 @@ mod tests {
         p.push(format!("zhuo_hub_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         Layout::new(p)
+    }
+
+    /// 在库里放一本书：正文 frontmatter 声明它属于哪个会话。
+    fn write_book(hub: &StoreHub, book: &str, chat: &str, title: &str) -> std::path::PathBuf {
+        let vault = hub.vault();
+        let dir = vault.book_dir(book);
+        std::fs::create_dir_all(dir.join("正文")).unwrap();
+        let path = dir.join("正文").join("卷1.md");
+        let text = format!(
+            "---\ntype: chat\nbook: \"{book}\"\nchat: \"{chat}\"\ntitle: \"{title}\"\ncard: \"卡\"\n---\n\n# {title}\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// 造一份「库里的记忆」：事实进实体笔记，提要进摘要文件。
+    ///
+    /// 这就是提取流程落到盘上的样子——重建要能从这些文件把记忆还原回来。
+    fn seed_vault_memories(hub: &StoreHub, book: &str, title: &str, chat: &str) {
+        let vault = hub.vault();
+        vault
+            .append_entity_fact(book, "角色", "苏菲", "[关系] 苏菲 效力于 主角 #角色")
+            .unwrap();
+        vault
+            .append_entity_pending(book, "角色", "苏菲", "[身份] 苏菲 是 学生 #角色")
+            .unwrap();
+        vault
+            .write_summary(title, chat, 1, "2026-12-08T10:00:00", "苏菲刚登场")
+            .unwrap();
+    }
+
+    /// 库被删掉以后，长期记忆要能从 Markdown 还原。
+    ///
+    /// 记忆只存在 `zhuo-global.db` 里，库没了就一起没了。现在实体笔记与摘要文件
+    /// 就是备份：重跑一次重建，事实、待确认事实、提要都要回到记忆表里。
+    #[test]
+    fn memories_are_rebuilt_from_markdown() {
+        let layout = temp_layout("rebuild_mem");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        hub.add_chat_message("chat-a", "card-1", "user", "第一句")
+            .unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-a");
+        seed_vault_memories(&hub, &book, "甲", "chat-a");
+
+        // 模拟「库被删掉」：记忆表清空、会话索引清空，Markdown 不动
+        hub.global().clear_memories("card-1").unwrap();
+        hub.global().delete_chat("chat-a").unwrap();
+        assert_eq!(hub.global().count_memories("card-1").unwrap(), 0);
+
+        let report = hub.rebuild_from_vault().unwrap();
+        assert_eq!(
+            report.index.created, 1,
+            "会话索引要补回来：{:?}",
+            report.index
+        );
+        assert!(
+            hub.list_chats(None)
+                .unwrap()
+                .iter()
+                .any(|c| c.id == "chat-a"),
+            "重建后会话要重新出现在索引里"
+        );
+
+        let memories = hub.global().list_memories("card-1", 50).unwrap();
+        assert_eq!(memories.len(), 3, "两条事实 + 一条提要：{memories:?}");
+        let texts: Vec<String> = memories.iter().map(|m| m.summary.clone()).collect();
+        assert!(
+            texts.iter().any(|t| t == "[关系] 苏菲 效力于 主角"),
+            "确认过的事实要还原：{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("[身份] 苏菲 是 学生")
+                    && t.contains(crate::types::UNCERTAIN_TAG)),
+            "待确认的事实也要还原（带待确认标记）：{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "提要：苏菲刚登场"),
+            "提要要从摘要文件还原：{texts:?}"
+        );
+
+        // 再跑一遍不会写出重复行（唯一索引兜着）
+        hub.rebuild_from_vault().unwrap();
+        assert_eq!(
+            hub.global().count_memories("card-1").unwrap(),
+            3,
+            "重建要幂等"
+        );
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 索引空了也能从 Markdown 把会话找回来。
+    #[test]
+    fn chat_index_is_rebuilt_from_markdown() {
+        let layout = temp_layout("rebuild_idx");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        hub.add_chat_message("chat-a", "card-1", "user", "你好")
+            .unwrap();
+        hub.global().delete_chat("chat-a").unwrap();
+        assert!(hub.list_chats(None).unwrap().is_empty());
+
+        let report = hub.rebuild_chat_index_from_vault().unwrap();
+        assert_eq!(report.created, 1);
+        let chats = hub.list_chats(None).unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].id, "chat-a");
+        assert_eq!(chats[0].card, "card-1", "卡要认回来，不能靠显示名猜");
+        assert_eq!(chats[0].title, "甲");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 在库里放一本**带消息**的正文：分块器要认得 `<!-- id:… -->` 标记。
+    fn write_body_with_messages(hub: &StoreHub, book: &str, chat: &str, title: &str) {
+        let vault = hub.vault();
+        let dir = vault.book_dir(book);
+        std::fs::create_dir_all(dir.join("正文")).unwrap();
+        let text = format!(
+            "---\ntype: chat\nbook: \"{book}\"\nchat: \"{chat}\"\ntitle: \"{title}\"\ncard: \"card-1\"\n---\n\n# {title}\n\n<!-- id:1 role:assistant time:2026-12-08 10:00:00 -->\n**苏菲**\n\n黄昏时我打算去买糖葫芦。\n"
+        );
+        std::fs::write(dir.join("正文").join("卷1.md"), text).unwrap();
+    }
+
+    /// 正文分块索引住在**全局库**里，而且能从 Markdown 重建。
+    ///
+    /// 备份清单里有 `data/global`（全局库）与 `data/chats`（会话库），
+    /// 检索层的第三个通道（正文分块）跟着全局库走——所以它必须在全局库里，
+    /// 否则备份漏了它，回滚之后正文就召不回了。
+    ///
+    /// 分块是缓存、Markdown 是唯一真相：全局库被清空后，
+    /// `rebuild_vault_index()` 要能把分块重新切出来。
+    #[test]
+    fn chunk_index_lives_in_the_global_database_and_is_rebuildable() {
+        let layout = temp_layout("chunk_global");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-a");
+        write_body_with_messages(&hub, &book, "chat-a", "甲");
+
+        let report = hub.rebuild_vault_index().unwrap();
+        assert_eq!(report.chunks, 1, "一条消息切一块：{report:?}");
+        assert!(
+            layout.global_db().is_file(),
+            "全局库文件要落在 data/global 下（备份清单指的就是它）"
+        );
+
+        let count = |hub: &StoreHub| -> i64 {
+            hub.global()
+                .conn()
+                .query_row("SELECT COUNT(*) FROM vault_chunks", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            count(&hub),
+            1,
+            "分块要写进全局库：备份只带 data/global，分块不在那儿就漏了"
+        );
+
+        // 回滚路径：全局库被清空后，重建要把分块一起切回来
+        hub.global().replace_vault_chunks("card-1", &[]).unwrap();
+        assert_eq!(count(&hub), 0, "清空后不该还剩分块");
+        hub.rebuild_vault_index().unwrap();
+        assert_eq!(
+            count(&hub),
+            1,
+            "重建要把分块一起重建（/api/vault/rebuild 走的就是这条路径）"
+        );
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn hand_written_books_are_never_deleted() {
+        let layout = temp_layout("orphan");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+
+        // 用户在 Obsidian 里手写的书：目录里有笔记，但没有会话标记
+        let hand = hub.vault().book_dir("手写书");
+        std::fs::create_dir_all(hand.join("角色")).unwrap();
+        std::fs::write(
+            hand.join("角色").join("苏菲.md"),
+            "---\ntype: entity\nbook: \"手写书\"\ncategory: \"角色\"\nname: \"苏菲\"\n---\n\n# 苏菲\n\n## 记忆\n\n- [关系] 苏菲 喜欢 咖啡 #角色\n",
+        )
+        .unwrap();
+
+        let report = hub.prune_orphan_books().unwrap();
+        assert!(
+            hand.join("角色").join("苏菲.md").is_file(),
+            "手写的书不能被当成孤儿删掉"
+        );
+        assert!(
+            report.kept.iter().any(|k| k == "手写书"),
+            "手写的书要留在报告的保留名单里：{:?}",
+            report.kept
+        );
+        assert!(
+            report.trashed.is_empty(),
+            "没有任何书该被移进回收站：{:?}",
+            report.trashed
+        );
+        // 保留要有痕迹：目录里留一份说明，路径原样不动
+        assert!(
+            hand.join(".zhuo-kept.json").is_file(),
+            "保留的书要留下标记，说明为什么没删"
+        );
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn books_of_deleted_chats_are_trashed() {
+        let layout = temp_layout("deadchat");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+        // 一本属于已经不在索引里的会话的书（会话被删，书没被移走）
+        write_book(&hub, "旧书_chat-gone", "chat-gone", "旧书");
+
+        let report = hub.prune_orphan_books().unwrap();
+        assert!(
+            report.trashed.iter().any(|t| t == "旧书_chat-gone"),
+            "已删会话的书要移进回收站：{:?}",
+            report.trashed
+        );
+        assert!(
+            !hub.vault().book_dir("旧书_chat-gone").is_dir(),
+            "书目录应该已经不在原处"
+        );
+        assert!(
+            hub.vault().root().join("_回收站").is_dir(),
+            "回收站里应该找得到这本书"
+        );
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn empty_chat_index_keeps_every_book() {
+        let layout = temp_layout("noindex");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        // 索引空 = 数据库可能刚被删掉：这时候「不在索引里」说明不了任何事
+        write_book(&hub, "某书_chat-x", "chat-x", "某书");
+
+        let report = hub.prune_orphan_books().unwrap();
+        assert!(
+            hub.vault().book_dir("某书_chat-x").is_dir(),
+            "索引为空时一本书都不能删"
+        );
+        assert!(report.trashed.is_empty(), "不该有书被清掉");
+        assert!(
+            report.kept.iter().any(|k| k == "某书_chat-x"),
+            "书要留在保留名单里：{:?}",
+            report.kept
+        );
+
+        let _ = std::fs::remove_dir_all(layout.root());
     }
 
     #[test]
@@ -601,6 +1397,94 @@ mod tests {
         // 推进一条的游标只影响它自己那本书
         hub.mark_processed("chat-a", 1).unwrap();
         assert_eq!(hub.card_unprocessed_count("card").unwrap(), 1);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn chat_cache_is_bounded_and_evicted_chats_reopen() {
+        let layout = temp_layout("lru");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        for i in 0..40 {
+            hub.create_chat(&format!("chat-{i}"), "card", &format!("标题{i}"))
+                .unwrap();
+        }
+        assert!(
+            hub.cached_chat_count() <= 32,
+            "会话库缓存不能无上限增长：{}",
+            hub.cached_chat_count()
+        );
+        assert!(
+            hub.cached_chat_count() < 40,
+            "40 个会话必须有淘汰发生：{}",
+            hub.cached_chat_count()
+        );
+
+        // 被淘汰的会话要能重新打开，数据还在（淘汰只丢连接，不丢文件）
+        let meta = hub.with_chat("chat-0", |c| c.meta()).unwrap().unwrap();
+        assert_eq!(meta.chat_id, "chat-0");
+        assert_eq!(meta.chat_title, "标题0");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn idle_chat_handles_are_reclaimed() {
+        let layout = temp_layout("idle");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+        assert_eq!(hub.cached_chat_count(), 1);
+
+        // 假装这条已经闲置超过 10 分钟
+        {
+            let mut map = hub.chats.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.get_mut("chat-a").expect("刚建的会话应在缓存里");
+            entry.last_used = Instant::now() - CHAT_IDLE_TIMEOUT - Duration::from_secs(1);
+        }
+        // 触发一次回收
+        hub.with_chat("chat-b", |_| Ok(())).unwrap();
+        assert_eq!(hub.cached_chat_count(), 1, "闲置的句柄要被回收掉");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn same_title_chats_keep_their_own_vault_books() {
+        let layout = temp_layout("sametitle");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "苏菲18").unwrap();
+        hub.create_chat("chat-b", "card", "苏菲18").unwrap();
+        hub.add_chat_message("chat-a", "card", "user", "甲的台词")
+            .unwrap();
+        hub.add_chat_message("chat-b", "card", "user", "乙的台词")
+            .unwrap();
+
+        let vault = hub.vault();
+        let a = vault.book_dir(&crate::vault::Vault::book_key("苏菲18", "chat-a"));
+        let b = vault.book_dir(&crate::vault::Vault::book_key("苏菲18", "chat-b"));
+        assert_ne!(a, b, "同名会话必须是两本不同的书");
+        assert!(a.is_dir() && b.is_dir());
+
+        // 反向导入：两份正文都要回到各自的会话里。
+        // 先改一本书的正文：改过的内容必须回到原来那条会话，不能串到同名的另一条。
+        let body_a = a.join("正文").join("卷1.md");
+        let text = std::fs::read_to_string(&body_a).unwrap();
+        std::fs::write(&body_a, text.replace("甲的台词", "甲改过的台词")).unwrap();
+
+        let report = hub.import_from_vault().unwrap();
+        assert_eq!(report.files, 2);
+        assert_eq!(report.updated, 1, "改过的正文要覆盖回原来那条会话");
+        assert!(
+            report.unmatched.is_empty(),
+            "两份正文都要认得回家：{:?}",
+            report.unmatched
+        );
+        let rows_a = hub.chat_messages("chat-a", 10).unwrap();
+        let rows_b = hub.chat_messages("chat-b", 10).unwrap();
+        assert_eq!(rows_a.len(), 1);
+        assert_eq!(rows_b.len(), 1);
+        assert_eq!(rows_a[0].content, "甲改过的台词");
+        assert_eq!(rows_b[0].content, "乙的台词");
+
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

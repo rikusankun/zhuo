@@ -127,93 +127,50 @@ impl LoreRepo {
         Ok(activated_entries_internal(&entries, &history_text))
     }
 
+    /// 检索通道：世界书条目。
+    ///
+    /// `constant`（常驻）与 `selective`（触发）条目都在这张表里，一视同仁：
+    /// 靠内容匹配决定要不要进提示词。以前是「无条件塞前 3 条常驻」，那 3 条
+    /// 会把整块注入预算吃光，真正的相关条目一条都挤不进来。
+    pub fn search_prompt_hits(
+        conn: &Connection,
+        card_name: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<PromptHit>> {
+        let q = crate::jieba::fts5_query(query);
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT l.title, l.content, l.source_key, bm25(lore_entries_fts)
+             FROM lore_entries_fts
+             JOIN lore_entries l ON l.id = lore_entries_fts.lore_id
+             WHERE lore_entries_fts.card_name = ?2 AND lore_entries_fts MATCH ?1 AND l.enabled = 1
+             ORDER BY bm25(lore_entries_fts)
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![q, card_name, limit as i64], |row| {
+            Ok(PromptHit {
+                kind: "设定",
+                title: row.get(0)?,
+                content: row.get(1)?,
+                score: row.get(3)?,
+                key: Some(row.get::<_, String>(2)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 检索入口：记忆 / 世界书 / 正文三通道融合后返回候选。
+    ///
+    /// 融合与配额在 [`crate::retrieval`] 里做，这里只做转发。
     pub fn search_prompt_context(
         conn: &Connection,
         card_name: &str,
         query: &str,
     ) -> Result<Vec<PromptHit>> {
-        let q = crate::jieba::fts5_query(query);
-        let mut hits = Vec::new();
-
-        if !q.is_empty() {
-            let mut stmt = conn.prepare(
-                "SELECT m.summary, bm25(memories_fts)
-                 FROM memories_fts
-                 JOIN memories m ON m.id = memories_fts.mem_id
-                 WHERE memories_fts.card_name = ?2 AND memories_fts MATCH ?1
-                 ORDER BY bm25(memories_fts)
-                 LIMIT 3",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![q, card_name], |row| {
-                Ok(PromptHit {
-                    kind: "记忆",
-                    title: "长期记忆".to_string(),
-                    content: row.get(0)?,
-                    score: row.get(1)?,
-                })
-            })?;
-            hits.extend(rows.collect::<std::result::Result<Vec<_>, _>>()?);
-
-            let mut stmt = conn.prepare(
-                "SELECT l.title, l.content, bm25(lore_entries_fts)
-                 FROM lore_entries_fts
-                 JOIN lore_entries l ON l.id = lore_entries_fts.lore_id
-                 WHERE lore_entries_fts.card_name = ?2 AND lore_entries_fts MATCH ?1
-                 ORDER BY bm25(lore_entries_fts)
-                 LIMIT 3",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![q, card_name], |row| {
-                Ok(PromptHit {
-                    kind: "设定",
-                    title: row.get(0)?,
-                    content: row.get(1)?,
-                    score: row.get(2)?,
-                })
-            })?;
-            hits.extend(rows.collect::<std::result::Result<Vec<_>, _>>()?);
-        }
-
-        let mut stmt = conn.prepare(
-            "SELECT title, content
-             FROM lore_entries
-             WHERE card_name = ?1 AND constant = 1
-             ORDER BY id
-             LIMIT 3",
-        )?;
-        let rows = stmt.query_map([card_name], |row| {
-            Ok(PromptHit {
-                kind: "设定",
-                title: row.get(0)?,
-                content: row.get(1)?,
-                score: f64::NEG_INFINITY,
-            })
-        })?;
-        for constant in rows.collect::<std::result::Result<Vec<_>, _>>()? {
-            if let Some(existing) = hits.iter_mut().find(|hit| {
-                hit.kind == "设定" && hit.title == constant.title && hit.content == constant.content
-            }) {
-                existing.score = f64::NEG_INFINITY;
-            } else {
-                hits.push(constant);
-            }
-        }
-
-        hits.sort_by(|a, b| a.score.total_cmp(&b.score));
-        let mut memory_count = 0;
-        let mut lore_count = 0;
-        hits.retain(|hit| {
-            let count = if hit.kind == "记忆" {
-                &mut memory_count
-            } else {
-                &mut lore_count
-            };
-            if *count >= 3 {
-                return false;
-            }
-            *count += 1;
-            true
-        });
-        Ok(hits)
+        crate::retrieval::search_prompt_context(conn, card_name, query)
     }
 
     pub fn memory_block(

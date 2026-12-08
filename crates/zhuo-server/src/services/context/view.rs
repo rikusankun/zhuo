@@ -113,9 +113,10 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     // ⚠️ 必须在拿 memory 锁之前做完：hub.vault() / with_chat() 内部会再读全局设置，
     // 而 std::sync::Mutex 不可重入，持锁调用会把自己锁死、连着整个 worker 卡住。
     let meta = st.hub.with_chat(&chat_id, |c| c.meta()).ok().flatten();
+    // 书键（标题_会话id）：同名会话各自成书，目录名要带会话 id
     let book_title = meta
         .as_ref()
-        .map(|m| m.chat_title.clone())
+        .map(|m| zhuo_memory::vault::Vault::book_key(&m.chat_title, &chat_id))
         .unwrap_or_default();
     let book_entries = if book_title.trim().is_empty() {
         Vec::new()
@@ -214,7 +215,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     // 检索失败只降级、不中断：检索是增强，不是这一轮的前置条件。
     // 宁可这轮少带一点背景，也不能让用户点发送后直接收到报错。
     let hits = match with_memory(st, |mem| mem.search_prompt_context(&card.id, &req.message)) {
-        Ok(hits) if hits.iter().any(|h| h.score.is_finite()) => hits,
+        Ok(hits) if !hits.is_empty() => hits,
         Ok(_) => {
             let query = retrieval_query(&history, &req.message, RETRIEVAL_WINDOW);
             match with_memory(st, |mem| mem.search_prompt_context(&card.id, &query)) {
@@ -461,10 +462,7 @@ mod tests {
         with_memory(&st, |mem| mem.replace_lore_entries("苏菲18", &entries)).expect("写索引");
 
         let bare = with_memory(&st, |mem| mem.search_prompt_context("苏菲18", "她呢？")).unwrap();
-        assert!(
-            !bare.iter().any(|h| h.score.is_finite()),
-            "本句「她呢？」不该召回任何东西：{bare:?}"
-        );
+        assert!(bare.is_empty(), "本句「她呢？」不该召回任何东西：{bare:?}");
 
         let history: Vec<Msg> = ["苏菲的师父是谁？"]
             .iter()

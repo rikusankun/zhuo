@@ -18,6 +18,7 @@ use crate::wire::{VendorParser, Wire};
 use crate::FIRST_TOKEN_TIMEOUT_ERROR;
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
+use std::future::Future;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -42,6 +43,39 @@ trait Frame: Send {
     fn push(&mut self, bytes: &[u8]) -> Result<Vec<SseEvent>>;
     fn finish(&mut self) -> Result<Vec<SseEvent>>;
     fn done(&self) -> bool;
+}
+
+/// 首字截止时刻到了。
+struct DeadlinePassed;
+
+/// 等到「首字截止」或者 future 先出结果。
+///
+/// 生产路径：`tokio::time::timeout_at`，真计时器。
+/// 测试路径（`#[cfg(test)]` 且当前线程装了假时钟）：由测试手动喊「到了」
+/// ——见 [`crate::test_support`]。真实计时器碰上真实调度就是赌运气：
+/// 首字预算几十毫秒，并行跑的时候客户端自己就能把预算耗光。
+///
+/// 两种路径的判定语义一致：先出结果算数，点名截止时刻还没出结果就是超时。
+async fn wait_until_deadline<T>(
+    deadline: Option<tokio::time::Instant>,
+    fut: impl Future<Output = T>,
+) -> Result<T, DeadlinePassed> {
+    let Some(deadline) = deadline else {
+        return Ok(fut.await);
+    };
+    #[cfg(test)]
+    {
+        if let Some(signal) = crate::test_support::current_deadline_signal() {
+            use futures_util::future::{select, Either};
+            return match select(Box::pin(fut), Box::pin(signal.wait())).await {
+                Either::Left((value, _)) => Ok(value),
+                Either::Right(((), _)) => Err(DeadlinePassed),
+            };
+        }
+    }
+    tokio::time::timeout_at(deadline, fut)
+        .await
+        .map_err(|_| DeadlinePassed)
 }
 
 /// OpenAI SSE（原生通道时先经 NDJSON → SSE 桥）
@@ -197,23 +231,15 @@ async fn run(
     for (k, v) in &req.headers {
         builder = builder.header(k, v);
     }
-    let resp = if let Some(deadline) = first_token_deadline {
-        tokio::time::timeout_at(deadline, builder.send())
-            .await
-            .map_err(|_| anyhow!(FIRST_TOKEN_TIMEOUT_ERROR))??
-    } else {
-        builder.send().await?
-    };
+    let resp = wait_until_deadline(first_token_deadline, builder.send())
+        .await
+        .map_err(|_| anyhow!(FIRST_TOKEN_TIMEOUT_ERROR))??;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = if let Some(deadline) = first_token_deadline {
-            tokio::time::timeout_at(deadline, resp.text())
-                .await
-                .map_err(|_| anyhow!(FIRST_TOKEN_TIMEOUT_ERROR))?
-                .context("read upstream error response")?
-        } else {
-            resp.text().await.context("read upstream error response")?
-        };
+        let body = wait_until_deadline(first_token_deadline, resp.text())
+            .await
+            .map_err(|_| anyhow!(FIRST_TOKEN_TIMEOUT_ERROR))?
+            .context("read upstream error response")?;
         let detail: String = body.trim().chars().take(2048).collect();
         let truncated = body.trim().chars().count() > 2048;
         let detail = if truncated {
@@ -246,13 +272,9 @@ async fn run(
     let mut stream = resp.bytes_stream();
     loop {
         let next = if !first_token_received {
-            if let Some(deadline) = first_token_deadline {
-                tokio::time::timeout_at(deadline, stream.next())
-                    .await
-                    .map_err(|_| anyhow!(FIRST_TOKEN_TIMEOUT_ERROR))?
-            } else {
-                stream.next().await
-            }
+            wait_until_deadline(first_token_deadline, stream.next())
+                .await
+                .map_err(|_| anyhow!(FIRST_TOKEN_TIMEOUT_ERROR))?
         } else {
             stream.next().await
         };

@@ -8,7 +8,9 @@ pub mod layout;
 pub mod lore_engine;
 pub mod migrate;
 pub mod repositories;
+pub mod retrieval;
 pub mod store;
+pub mod tokens;
 pub mod types;
 pub mod vault;
 
@@ -17,14 +19,20 @@ pub use config::{
     CHAT_DB, CHAT_SCHEMA_SQL, DEFAULT_DATA_DIR, DEFAULT_DB, GLOBAL_DB, INDEX_MIGRATIONS,
     MIGRATIONS, SCHEMA_SQL, STOPWORDS,
 };
-pub use hub::{ImportReport, StoreHub};
+pub use hub::{
+    ImportReport, IndexRebuildReport, MemoryRebuildReport, PruneReport, RebuildReport, StoreHub,
+    VaultIndexReport,
+};
 pub use jieba::{fts5_query, seg};
 pub use layout::{chat_dir_name, Layout};
 pub use lore_engine::activated_entries_internal;
 pub use repositories::{
     chat_repo::ChatRepo, lore_repo::LoreRepo, memory_repo::MemoryRepo, message_repo::MessageRepo,
-    settings_repo::SettingsRepo, state_repo::StateRepo,
+    settings_repo::SettingsRepo, state_repo::StateRepo, vault_repo::VaultRepo,
 };
+pub use retrieval::{fuse_lanes, search_prompt_context, LANE_TOP_K, MAX_HITS, RRF_K};
 pub use store::MemoryStore;
-pub use types::{ChatRecord, LoreEntry, MemoryHit, MemoryRow, PromptHit, UNCERTAIN_TAG};
-pub use vault::{strip_wikilinks, Vault};
+pub use types::{
+    normalized_key, ChatRecord, LoreEntry, MemoryHit, MemoryRow, PromptHit, UNCERTAIN_TAG,
+};
+pub use vault::{strip_wikilinks, Vault, VaultChunk};
