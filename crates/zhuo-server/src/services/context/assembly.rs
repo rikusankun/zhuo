@@ -21,6 +21,12 @@ pub struct AssembledPrompt {
     pub history_count: usize,
     /// few-shot 示例条数
     pub examples: usize,
+    /// 检索块实际进 prompt 的字符数，0 = 这一轮没注入。
+    ///
+    /// 检索命中数（`view.hits.len()`）不等于注入：默认节奏下只有 `needs_context`
+    /// 命中的轮次才带检索块。日志里两个数分开记，免得「检索有结果但提示词里没有」
+    /// 被当成「记忆没生效」。
+    pub retrieval_chars: usize,
 }
 
 /// 组装本轮 prompt。超出预算返回给前端看的错误。
@@ -110,6 +116,11 @@ pub fn build_with(
         RetrievalInjection::Cadence if !inject => None,
         _ => retrieval_block(&view.hits),
     };
+    // 在 merge_context 吃掉之前量一下：日志要分开记「命中几条」与「真进了几个字」。
+    let retrieval_chars = hits_block
+        .as_deref()
+        .map(|b| b.chars().count())
+        .unwrap_or(0);
     let (recap, entity, state) = if inject {
         (
             view.recap.as_deref(),
@@ -171,6 +182,7 @@ pub fn build_with(
         chars,
         history_count,
         examples: examples.len(),
+        retrieval_chars,
     })
 }
 
@@ -460,6 +472,34 @@ mod tests {
         );
         assert!(context.ends_with("在吗"), "本轮输入必须原样留在最后");
         assert_eq!(built.history_count, 0, "空历史时历史条数为 0");
+    }
+
+    #[test]
+    fn prompt_budget_stays_inside_the_server_window() {
+        // 这条钉住的是一个曾经真实存在的越界：硬顶 3400 > `-c 3072` 的池子，
+        // 靠字符→token 的保守折算才没撞上。以后调常数必须三边一起动。
+        let cap = crate::prompt::MAX_PROMPT_TOKENS;
+        let reserve = crate::prompt::GENERATION_RESERVE_TOKENS;
+        let window = crate::prompt::SERVER_CONTEXT_TOKENS;
+        assert!(
+            cap + reserve <= window,
+            "输入硬顶 {cap} + 生成预留 {reserve} 超过了推理窗口 {window}"
+        );
+        for ctx in [
+            None,
+            Some(2048u32),
+            Some(3072),
+            Some(4096),
+            Some(8192),
+            Some(16384),
+        ] {
+            let chars = budget_chars(ctx);
+            let tokens = chars * 145 / 100;
+            assert!(
+                tokens <= cap,
+                "上下文 {ctx:?} 的预算 {chars} 字 ≈ {tokens} token，超过硬顶 {cap}"
+            );
+        }
     }
 
     #[test]

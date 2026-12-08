@@ -65,6 +65,8 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         chars = assembled.chars,
         estimated_tokens = assembled.estimated_tokens,
         retrieved = view.hits.len(),
+        injection = ?assembly::RetrievalInjection::from_env(),
+        retrieval_chars = assembled.retrieval_chars,
         recap_chars = view.recap_chars(),
         history = assembled.history_count,
         examples = assembled.examples,
