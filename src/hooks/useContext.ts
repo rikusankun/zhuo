@@ -1,26 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Lore } from '../api/client';
-import { readPersona, readLore, saveLocal } from '../lib/storage';
+import { readLore, saveLocal } from '../lib/storage';
 import type { HookReturn } from './types';
 
 export type UseContextData = {
-  persona: { name: string; description: string };
   lore: Lore[];
   loreHits: (text: string) => Lore[];
 };
 
 export type UseContextActions = {
-  setPersona: (next: { name: string; description: string }) => void;
   setLore: (next: Lore[] | ((prev: Lore[]) => Lore[])) => void;
 };
 
+/// 只管世界书（lore）。人设不在这里：它归 `PersonaProvider` + `lib/personaStore`，
+/// 以前这里另存一份 `zhuo.persona` 发给模型，面板改的是另一份，所以改了永不生效。
 export function useContext(): HookReturn<UseContextData, UseContextActions> {
-  const [persona, setPersona] = useState<{ name: string; description: string }>(readPersona);
   const [lore, setLore] = useState<Lore[]>(readLore);
 
   useEffect(() => {
-    saveLocal('zhuo.persona', persona);
-  }, [persona]);
+    saveLocal('zhuo.lore', lore);
+  }, [lore]);
 
   useEffect(() => {
     saveLocal('zhuo.lore', lore);
@@ -32,8 +31,8 @@ export function useContext(): HookReturn<UseContextData, UseContextActions> {
   }, [lore]);
 
   return {
-    data: { persona, lore, loreHits },
-    actions: { setPersona, setLore },
+    data: { lore, loreHits },
+    actions: { setLore },
     status: { isLoading: false, error: null, success: null },
   };
 }

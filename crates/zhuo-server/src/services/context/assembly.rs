@@ -65,6 +65,28 @@ pub fn build(
         max_history,
     );
 
+    // 硬截断兜底：内部的按比例裁剪偶尔会被「单条特别长」顶穿（比如一条几百字的
+    // 回忆、一段塞满设定的示例）。这里逐条丢掉最老的历史再拼一次，直到装得下。
+    // 丢的是历史、不是本轮输入：用户刚说的话被截掉，比少记几轮更容易出错。
+    let mut messages = messages;
+    let mut history_budget = history_with_examples;
+    while prompt_chars(&messages) > budget {
+        // 示例（few-shot）在人设里，属稳定前缀，只丢真正的历史
+        if history_budget.len() <= examples.len() + 1 {
+            break;
+        }
+        history_budget.remove(examples.len());
+        messages = assemble_rag_messages_with_budget(
+            &system,
+            retrieval.as_deref(),
+            state,
+            &history_budget,
+            message,
+            budget,
+            max_history,
+        );
+    }
+
     let history_count = messages
         .iter()
         .filter(|m| m.role == "user" || m.role == "assistant")
@@ -372,6 +394,21 @@ mod tests {
         );
         assert!(context.ends_with("在吗"), "本轮输入必须原样留在最后");
         assert_eq!(built.history_count, 0, "空历史时历史条数为 0");
+    }
+
+    #[test]
+    fn budget_never_exceeds_hard_token_cap() {
+        // 上下文调多大都不许超过 3400 token：8192/16384 曾经能放到 4500/9000 字，
+        // 中文按 1.45 token/字折算就是 6500/13000 token，llama-server 直接拒。
+        for ctx in [None, Some(2048u32), Some(4096), Some(8192), Some(16384)] {
+            let chars = budget_chars(ctx);
+            let tokens = chars * 145 / 100;
+            let cap = crate::prompt::MAX_PROMPT_TOKENS;
+            assert!(
+                tokens <= cap,
+                "上下文 {ctx:?} 的预算 {chars} 字 ≈ {tokens} token，超过硬顶 {cap}"
+            );
+        }
     }
 
     #[test]

@@ -1,11 +1,15 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
-import { readPersona, saveLocal } from '../lib/storage';
+import {
+  activePersona,
+  readPersonaState,
+  writePersonaState,
+  type PersonaState,
+} from '../lib/personaStore';
 import type { Connection } from '../api/client';
 
 // 1. 空白默认值：首启不预填任何厂商、端点或模型，由用户在设置面板手动连接
 export type Persona = { id: string; name: string; description: string };
 
-const DEFAULT_PERSONA: Persona = { id: 'p-default', name: '用户', description: '' };
 const DEFAULT_CONNECTION: Connection = { 
   provider: 'openai_compatible',
   base_url: '', 
@@ -23,29 +27,8 @@ const DEFAULT_CONNECTION: Connection = {
   repetition_penalty: 1.0
 };
 
-const PERSONAS_KEY = 'zhuo.personas';
-const ACTIVE_PERSONA_KEY = 'zhuo.persona.active';
-
-function loadPersonas(): Persona[] {
-  try {
-    const raw = localStorage.getItem(PERSONAS_KEY);
-    if (raw) {
-      const arr = JSON.parse(raw) as Persona[];
-      if (Array.isArray(arr) && arr.length) {
-        return arr.map((p, i) => ({
-          id: p.id || `p-${i}`,
-          name: p.name || '用户',
-          description: p.description || '',
-        }));
-      }
-    }
-    const legacy = readPersona();
-    if (legacy && (legacy.name || legacy.description)) {
-      return [{ id: 'p-default', name: legacy.name, description: legacy.description }];
-    }
-  } catch { /* 存储损坏就回默认 */ }
-  return [DEFAULT_PERSONA];
-}
+// 人设的读写只在 `lib/personaStore` 一处：以前「面板改的列表」和「发给模型的单个人设」
+// 是两套 key，各写各的，所以面板里改完永远不生效。
 
 // 2. 创建 Context（注意：这里必须定义，否则 Provider 无法工作）
 const PersonaContext = createContext<{ 
@@ -63,46 +46,42 @@ const ConnectionContext = createContext<{
 } | null>(null);
 
 // 3. 自包含型 PersonaProvider（支持多身份切换）
+// 状态来自 personaStore：读的时候顺带把旧的两套 key 迁移成规范格式。
 export function PersonaProvider({ children }: { children: ReactNode }) {
-  const [personas, setPersonas] = useState<Persona[]>(loadPersonas);
-  const [activeId, setActiveId] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem(ACTIVE_PERSONA_KEY);
-      if (saved) return saved;
-    } catch { /* ignore */ }
-    return personas[0]?.id || 'p-default';
-  });
-
-  const persona = personas.find(p => p.id === activeId) || personas[0] || DEFAULT_PERSONA;
+  const [state, setState] = useState<PersonaState>(readPersonaState);
+  const { personas } = state;
+  const persona = activePersona(state);
 
   useEffect(() => {
-    saveLocal(PERSONAS_KEY, personas);
-  }, [personas]);
-
-  useEffect(() => {
-    saveLocal(ACTIVE_PERSONA_KEY, activeId);
-  }, [activeId]);
+    writePersonaState(state);
+  }, [state]);
 
   const setPersona = (p: { name: string; description: string }) => {
-    setPersonas(list => list.map(x => x.id === persona.id ? { ...x, name: p.name, description: p.description } : x));
+    setState(s => ({
+      ...s,
+      personas: s.personas.map(x => x.id === activePersona(s).id ? { ...x, name: p.name, description: p.description } : x),
+    }));
   };
 
   const selectPersona = (id: string) => {
-    if (personas.some(p => p.id === id)) setActiveId(id);
+    setState(s => (s.personas.some(p => p.id === id) ? { ...s, activeId: id } : s));
   };
 
   const createPersona = (name?: string) => {
     const id = `p-${Date.now()}`;
-    setPersonas(list => [...list, { id, name: name || '新身份', description: '' }]);
-    setActiveId(id);
+    setState(s => ({
+      activeId: id,
+      personas: [...s.personas, { id, name: name || '新身份', description: '' }],
+    }));
   };
 
   const deletePersona = (id: string) => {
-    setPersonas(list => {
-      if (list.length <= 1) return list;
-      const next = list.filter(x => x.id !== id);
-      if (id === activeId) setActiveId(next[0].id);
-      return next;
+    setState(s => {
+      if (s.personas.length <= 1) return s;
+      const next = s.personas.filter(x => x.id !== id);
+      // 删掉的正好是当前项：落到剩下的第一项，别留一个指向空处的指针
+      const active = next.some(p => p.id === s.activeId) ? s.activeId : next[0].id;
+      return { activeId: active, personas: next };
     });
   };
 

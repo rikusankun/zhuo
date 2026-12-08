@@ -230,6 +230,16 @@ export const api = {
       }>(`/api/vault/notes?chat=${encodeURIComponent(chat)}`),
     promote: (payload: { chat: string; category: string; name: string; line: string }) =>
       requestJson<{ ok?: boolean; error?: string }>('/api/vault/promote', jsonBody('POST', payload)),
+    // 长期记忆只存在全局库里。库被删了、换机器了，就靠 Markdown 现场重搭一遍：
+    // 会话索引、正文、长期记忆都能重建，幂等（同一条事实不会写出两行）。
+    rebuild: () =>
+      requestJson<{
+        ok?: boolean;
+        index?: { created?: number; chats?: number; skipped?: number };
+        import?: { files?: number; inserted?: number; updated?: number; unmatched?: number; failed?: number };
+        memories?: { books?: number; inserted?: number; unmatched?: number; failed?: number };
+        error?: string;
+      }>('/api/vault/rebuild', jsonBody('POST', {})),
   },
   compatibility: {
     get: () => requestJson<{
@@ -282,6 +292,12 @@ export const api = {
       requestJson<{ ok?: boolean }>(
         `/api/memories/${id}?card=${encodeURIComponent(card)}`,
         { method: 'DELETE' },
+      ),
+    // 导出一条角色的全部长期记忆，交给浏览器存成 JSON：
+    // 库坏了、换机器了，这是唯一一份能带走的备份。
+    exportAll: (card: string) =>
+      requestJson<{ ok?: boolean; card?: string; total?: number; memories?: Memory[]; error?: string }>(
+        `/api/memories/export?card=${encodeURIComponent(card)}`,
       ),
   },
   state: {

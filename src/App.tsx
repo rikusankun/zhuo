@@ -4,7 +4,7 @@ import { api, isApiError, type Card } from './api/client';
 // 注意：这里只导入 Hook，不要在这里调用
 import { 
   useConversation, useConnectionConfig, useModelManager, 
-  useAssetManager, useCharacter, useContext, useMemory, 
+  useAssetManager, useCharacter, useContext, useMemory, usePersona,
   ToastProvider, useToast, PersonaProvider, ConnectionProvider 
 } from './hooks';
 import { Sidebar } from './components/Sidebar';
@@ -40,11 +40,16 @@ function AppContent() {
   const { data: { connection, saved }, actions: { normalizeBaseUrl, saveConnection, changeNumGpu } } = useConnectionConfig();
   const { data: { connectionStatus, modelFilter, visibleModels }, actions: { setModelFilter, testConnection, refreshModels }, status: { isLoading: modelsLoading } } = useModelManager(connection);
   const { data: { cards, cardId, newRole }, actions: { setCards, setCardId, setNewRole, createCard, deleteCard: characterDeleteCard, importCard } } = useCharacter();
-  const { data: { persona, lore, loreHits: contextLoreHits }, actions: { setLore } } = useContext();
+  const { data: { lore, loreHits: contextLoreHits }, actions: { setLore } } = useContext();
+  // 人设只认 PersonaProvider 的当前身份：面板里改的就是发给模型的，不再有两份存储
+  const { persona: activePersona } = usePersona();
   const { data: { compat, regexScripts }, actions: { importAsset, exportCard } } = useAssetManager({ connection, cardId });
-  const context = useMemo(() => ({ persona, lore_entries: lore }), [persona, lore]);
+  const context = useMemo(() => ({
+    persona: { name: activePersona.name, description: activePersona.description },
+    lore_entries: lore,
+  }), [activePersona.name, activePersona.description, lore]);
   const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
-  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact } } = useMemory(cardId, chatId);
+  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, exportMemory } } = useMemory(cardId, chatId);
 
   const [summarizing, setSummarizing] = useState(false);
   const handleSummarize = useCallback(async () => {
@@ -214,6 +219,7 @@ function AppContent() {
               memories={memories} memoryTotal={memoryTotal} memoryUncertain={memoryUncertain} messagesLength={messages.length} 
               entityNotes={entityNotes} pendingCount={pendingCount} unprocessed={unprocessed}
               onSummarize={handleSummarize} summarizing={summarizing}
+              onExport={exportMemory}
               promoteFact={(note, line) => promoteFact(note, line).then(ok => { addToast(ok ? 'success' : 'error', ok ? '这条已确认' : '确认失败，请重试'); return ok; })}
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
               removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}
