@@ -33,6 +33,9 @@ mod system_prompt;
 mod contract_tests;
 
 #[cfg(test)]
+mod injection_measure;
+
+#[cfg(test)]
 mod prompt_tests;
 
 use axum::body::Body;

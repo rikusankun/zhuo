@@ -63,6 +63,11 @@ fn collect(v: &Value, out: &mut Vec<String>) {
 /// 单条 ≤ 120 字。典型结果是 3 条记忆 + 2 条设定，但那是预算裁出来的结果，
 /// 不是配额：世界观问题可能挤掉记忆，记忆让位。
 pub fn retrieval_block(hits: &[PromptHit]) -> Option<String> {
+    render_block(hits).map(|(text, _, _)| text)
+}
+
+/// 渲染结果：块正文 + 用掉的条数 + 被预算丢掉的条数。
+fn render_block(hits: &[PromptHit]) -> Option<(String, usize, usize)> {
     if hits.is_empty() {
         return None;
     }
@@ -71,7 +76,9 @@ pub fn retrieval_block(hits: &[PromptHit]) -> Option<String> {
     let mut ordered: Vec<&PromptHit> = hits.iter().collect();
     ordered.sort_by(|a, b| b.score.total_cmp(&a.score));
 
-    for hit in ordered {
+    let mut dropped = 0usize;
+    let mut used = 0usize;
+    for hit in &ordered {
         let title: String = hit.title.chars().take(40).collect();
         let prefix = format!("- [{}] {}：", hit.kind, title);
         // 双链只服务于 Obsidian 关系图，进提示词时还原成纯文字
@@ -81,11 +88,42 @@ pub fn retrieval_block(hits: &[PromptHit]) -> Option<String> {
         let line = format!("{prefix}{body}\n");
         if !fits(&block, &line) {
             // 这条放不下：后面更短的也许放得下，所以跳过而不是直接收工
+            dropped += 1;
             continue;
         }
         block.push_str(&line);
+        used += 1;
     }
-    (block.chars().count() > BLOCK_HEADER.chars().count()).then_some(block)
+    if block.chars().count() > BLOCK_HEADER.chars().count() {
+        Some((block, used, dropped))
+    } else {
+        None
+    }
+}
+
+/// 注入块，外加这次**被预算挤掉了几条**。
+///
+/// 光看块长不知道是「本来就这么短」还是「预算把剩下的挤掉了」：
+/// token 估算偏高一点就可能少塞一条，用户看到的差别是「模型少知道一件事」。
+/// 自检和实测（`injection_measure`）都要这个数。
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub struct RetrievalBlock {
+    /// 块正文
+    pub text: String,
+    /// 参与装配的命中条数
+    pub hits: usize,
+    /// 因超预算被丢掉的条数
+    pub dropped: usize,
+}
+
+#[cfg(test)]
+pub fn retrieval_block_with_stats(hits: &[PromptHit]) -> Option<RetrievalBlock> {
+    render_block(hits).map(|(text, hits, dropped)| RetrievalBlock {
+        text,
+        hits,
+        dropped,
+    })
 }
 
 /// 这一行加进来还守得住预算吗。
@@ -194,6 +232,26 @@ mod tests {
             "token 也要守住硬顶：{}",
             estimate_tokens(&block)
         );
+    }
+
+    #[test]
+    fn budget_drops_the_least_relevant_entries_and_says_how_many() {
+        // 六条各 120 字：装不下 6 条，得丢。丢的必须是最不相关的。
+        let hits = (0..6)
+            .map(|i| hit("设定", &format!("条目{i}"), &"长设定".repeat(100), i as f64))
+            .collect::<Vec<_>>();
+        let b = retrieval_block_with_stats(&hits).expect("应有注入块");
+        assert!(b.dropped > 0, "装不下就得丢：{b:?}");
+        assert_eq!(b.hits + b.dropped, 6, "用掉的和丢掉的加起来是命中总数");
+        assert!(b.text.contains("条目5"), "最相关的那条必须留着：{}", b.text);
+    }
+
+    #[test]
+    fn a_block_that_fits_drops_nothing() {
+        let hits = vec![hit("记忆", "一条", "很短的正文", 1.0)];
+        let b = retrieval_block_with_stats(&hits).expect("应有注入块");
+        assert_eq!(b.dropped, 0, "装得下就不该丢");
+        assert_eq!(b.hits, 1);
     }
 
     #[test]

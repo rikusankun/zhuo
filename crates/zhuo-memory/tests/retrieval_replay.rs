@@ -229,7 +229,10 @@ fn positive_recall_at_6_meets_gate() {
     let mut failed: Vec<String> = Vec::new();
     let mut hit_total = 0usize;
     let mut hit_first20 = 0usize;
-    let mut by_category: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    // 两个口径分开记：前 20 子集和 30 全集。混在一起看会得出
+    // 「12+4+2+2=20」和「18+6+3+3=30」两套数，报告时容易串。
+    let mut by_category_all: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut by_category_first20: BTreeMap<String, (usize, usize)> = BTreeMap::new();
 
     for (i, p) in fx.positives.iter().enumerate() {
         let (ok, keys) = recalled(&corpus, &fx.card_name, p);
@@ -254,19 +257,33 @@ fn positive_recall_at_6_meets_gate() {
                 keys
             ));
         }
-        let entry = by_category.entry(p.category.clone()).or_insert((0, 0));
+        let entry = by_category_all.entry(p.category.clone()).or_insert((0, 0));
         entry.0 += 1;
         if ok {
             entry.1 += 1;
         }
+        if i < 20 {
+            let entry = by_category_first20
+                .entry(p.category.clone())
+                .or_insert((0, 0));
+            entry.0 += 1;
+            if ok {
+                entry.1 += 1;
+            }
+        }
     }
 
     println!("\n=== 检索回放：正例召回 ===");
-    for (cat, (total, ok)) in &by_category {
+    println!("  -- 前 20 子集（12 事实 / 4 提要 / 2 同义 / 2 正文回指）--");
+    for (cat, (total, ok)) in &by_category_first20 {
+        println!("  {cat}: {ok}/{total}");
+    }
+    println!("  Recall@6 前 20：{hit_first20}/20");
+    println!("  -- 30 全集（18 事实 / 6 提要 / 3 同义 / 3 正文回指）--");
+    for (cat, (total, ok)) in &by_category_all {
         println!("  {cat}: {ok}/{total}");
     }
     println!("  Recall@6 全量：{hit_total}/{}", fx.positives.len());
-    println!("  Recall@6 前 20：{hit_first20}/20");
     if !failed.is_empty() {
         println!("\n未召回：");
         for f in &failed {
@@ -505,6 +522,15 @@ fn full_library_index_build_time() {
     let _ = std::fs::remove_dir_all(&tmp);
     copy_dir(&data, &tmp).expect("拷贝数据目录");
 
+    // 先说清「全库」到底包含什么：拷贝的是整个 data/ 目录，
+    // vault 里的 md 一个不少，只是回收站（TRASH_DIR）按设计不参与索引。
+    let vault = tmp.join("vault");
+    let (all_md, body_md, trash_md) = inventory_vault(&vault);
+    println!("\n=== 全库建索引耗时 ===");
+    println!("  拷贝：整个 data/ 目录（含 vault 全部 md）");
+    println!("  vault md 总数：{all_md} 个");
+    println!("  其中 type=chat 正文：{body_md} 个（回收站 {trash_md} 个按设计不索引）");
+
     let layout = zhuo_memory::Layout::new(&tmp);
     let hub = zhuo_memory::StoreHub::open(layout, &tmp.join("zhuo.db")).expect("打开数据目录");
 
@@ -512,12 +538,108 @@ fn full_library_index_build_time() {
     let report = hub.rebuild_vault_index().expect("重建正文索引");
     let elapsed = t.elapsed();
 
-    println!("\n=== 全库建索引耗时 ===");
-    println!("  正文文件：{} 个", report.files);
+    println!("  参与索引的正文文件：{} 个", report.files);
     println!("  分块：{} 块", report.chunks);
     println!("  角色：{} 个", report.cards);
     println!("  耗时：{} ms", elapsed.as_millis());
+
+    // 每个文件切了多少块、覆盖了多少条消息：块数少不代表漏了内容
+    let conn = Connection::open_with_flags(
+        tmp.join("global").join("zhuo-global.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("只读打开拷贝出来的全局库");
+    let mut stmt = conn
+        .prepare("SELECT path, chunk_key FROM vault_chunks ORDER BY path, chunk_key")
+        .expect("读分块");
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .expect("遍历分块");
+    let mut per_file: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    for row in rows {
+        let (path, key) = row.expect("分块行");
+        let range = key
+            .rsplit('#')
+            .next()
+            .and_then(|r| r.split_once('-'))
+            .and_then(|(a, b)| {
+                let a: u64 = a.parse().ok()?;
+                let b: u64 = b.parse().ok()?;
+                Some((a, b))
+            })
+            .unwrap_or((0, 0));
+        per_file.entry(path).or_default().push(range);
+    }
+    for (path, ranges) in &per_file {
+        // 源文件里真实的消息条数（数 id 标记），和块覆盖的消息逐条对照
+        let src = tmp.join("vault").join(path);
+        let ids = message_ids(&src);
+        let mut missing = 0usize;
+        let mut duplicated = 0usize;
+        for id in &ids {
+            let hits = ranges.iter().filter(|(a, b)| id >= a && id <= b).count();
+            if hits == 0 {
+                missing += 1;
+            } else if hits > 1 {
+                duplicated += 1;
+            }
+        }
+        println!(
+            "    {path}: {} 块 / 文件里 {} 条消息 / 覆盖 {} 条（漏 {}，重叠 {}）",
+            ranges.len(),
+            ids.len(),
+            ids.len() - missing - duplicated,
+            missing,
+            duplicated
+        );
+        assert_eq!(missing, 0, "{path} 有消息没进任何块");
+        assert_eq!(duplicated, 0, "{path} 有消息进了多个块");
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// 源文件里的消息 id（按出现顺序）。
+fn message_ids(file: &std::path::Path) -> Vec<u64> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(pos) = rest.find("<!-- id:") {
+        rest = &rest[pos + "<!-- id:".len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        match digits.parse::<u64>() {
+            Ok(id) => out.push(id),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// 数一下 vault 里有多少 md、其中多少是正文（`type: chat`）、多少在回收站。
+fn inventory_vault(vault: &std::path::Path) -> (usize, usize, usize) {
+    let mut all = 0usize;
+    let mut body = 0usize;
+    let mut trash = 0usize;
+    for f in walk(vault) {
+        if f.extension().is_some_and(|x| x == "md") {
+            all += 1;
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let is_body = text.starts_with("---")
+                && text
+                    .split("---")
+                    .nth(1)
+                    .is_some_and(|f| f.contains("type: chat"));
+            let in_trash = f
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy() == "_回收站");
+            if in_trash {
+                trash += 1;
+            } else if is_body {
+                body += 1;
+            }
+        }
+    }
+    (all, body, trash)
 }
 
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
