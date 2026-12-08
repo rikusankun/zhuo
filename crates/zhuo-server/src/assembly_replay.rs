@@ -289,10 +289,12 @@ fn expected_keys(corpus: &Corpus, p: &Positive) -> Vec<String> {
     keys
 }
 
-/// 命中在注入块里的样子：`- [通道] 标题：`（标题在渲染时截到 40 字）。
+/// 命中在注入块里的样子。
+///
+/// 直接用生产代码的标签规则（`lore_injector::entry_prefix`），
+/// 不要在这里抄一份格式：抄的那份跟真实渲染对不上，回放就会误判「没进块」。
 fn rendered_prefix(hit: &PromptHit) -> String {
-    let title: String = hit.title.chars().take(40).collect();
-    format!("- [{}] {}：", hit.kind, title)
+    crate::lore_injector::entry_prefix(hit)
 }
 
 /// 跑一道题：真检索 → 真组装 → 把实际注入块切出来。
