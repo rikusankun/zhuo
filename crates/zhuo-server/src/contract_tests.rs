@@ -302,6 +302,29 @@ fn backup_script_covers_the_memory_database() {
     );
 }
 
+/// 备份脚本必须**先**把 WAL 落回主库，再拷库。
+///
+/// 库里开着 WAL，最近写的数据还躺在 `zhuo-global.db-wal` 里。
+/// 只拷 `.db` 文件 = 备份里少掉这些数据，回滚之后记忆缺一截。
+/// 顺序也不能反：先拷后 checkpoint 等于白 checkpoint。
+#[test]
+fn backup_script_checkpoints_before_copying_the_database() {
+    let src = repo_file("tools/shutong.ps1");
+    let checkpoint = src.find("/api/vault/checkpoint").unwrap_or_else(|| {
+        panic!(
+            "备份脚本要在拷库前调 /api/vault/checkpoint，把 WAL 里的数据落回主库\
+             （检索层的长期记忆与世界书条目都写在全局库里，漏了就丢）"
+        )
+    });
+    let copy = src
+        .find("Copy-Item")
+        .unwrap_or_else(|| panic!("备份脚本要有拷贝动作，否则断言的先后没意义"));
+    assert!(
+        checkpoint < copy,
+        "要先 checkpoint 再拷库：checkpoint 在第 {checkpoint} 字节，拷贝在第 {copy} 字节"
+    );
+}
+
 /// 全局库删了以后，记忆能从 Markdown 重建：重建入口必须挂在路由上。
 #[test]
 fn memory_rebuild_entry_point_is_exposed() {

@@ -22,6 +22,19 @@
 //! 注入块里中文为主，实际风险更低。实测 60 个真实注入块：0 块低估，
 //! 整体 +11.8%，最坏的一块也是高估 +5.2%（见 docs/M2-检索回放-20261208.md）。
 //!
+//! # 门禁口径（`crates/zhuo-server/src/injection_measure.rs`）
+//!
+//! 注入块的校准门禁只判两条：**低估块数 = 0**、**整体偏差 ≤ +15%**。
+//! p95 降级成诊断项（打印出来给人看，不参与判定）——过估是这条估算器
+//! 摆脱不掉的性质，硬顶宁可估多，所以「低估为零」优先于「压低偏差」。
+//!
+//! # 一个已知的口径差
+//!
+//! 校准脚本 `grid.py` 的 `classify()` 把 **ASCII 空白算 ASCII（0.20）**，
+//! 而生产侧的 [`class_of`] 把空白算**符号（0.75）**。两边不是同一个函数：
+//! 脚本侧的语料偏差（+7.6%）比生产侧的注入块偏差（+11.8%）低约 4 个点，
+//! 差的就是每块几十个空白字符。这轮没改（口径已定稿），先记在这里。
+//!
 //! 字符分类与校准脚本保持一致：
 //! - CJK：CJK 统一表意文字、扩展 A、全角标点与全角字符
 //! - ASCII：ASCII 字母与空白
@@ -38,6 +51,48 @@ pub const DIGIT_WEIGHT: f64 = 0.90;
 /// ASCII 标点等符号的 token 权重。
 pub const SYMBOL_WEIGHT: f64 = 0.75;
 
+/// 一段文本里四类字符各有多少个。
+///
+/// 估算值只取决于这四个数：同一个计数表配同一组权重，估出来的 token 数
+/// 一模一样。注入块的门禁快照存的就是这个（外加真 token 数）——
+/// **不存块正文**：一半的块来自用户自己的库，正文不该进版本库，
+/// 但凭计数表能精确重算估算值，换系数时门禁立刻按新系数重新判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct CharCounts {
+    /// CJK 与非 ASCII 字符
+    pub cjk: usize,
+    /// ASCII 字母
+    pub ascii: usize,
+    /// ASCII 数字
+    pub digit: usize,
+    /// 其余 ASCII 字符（含空白与标点）
+    pub symbol: usize,
+}
+
+/// 数一段文本里四类字符各有多少个（分桶与 `estimate_tokens` 完全一致）。
+pub fn char_counts(text: &str) -> CharCounts {
+    let mut c = CharCounts::default();
+    for ch in text.chars() {
+        match class_of(ch) {
+            CharClass::Cjk => c.cjk += 1,
+            CharClass::Ascii => c.ascii += 1,
+            CharClass::Digit => c.digit += 1,
+            CharClass::Symbol => c.symbol += 1,
+        }
+    }
+    c
+}
+
+/// 按四类字符的数量算 token 估算（与 `estimate_tokens` 等价）。
+pub fn estimate_tokens_from_counts(c: &CharCounts) -> usize {
+    let total = CJK_WEIGHT * c.cjk as f64
+        + ASCII_WEIGHT * c.ascii as f64
+        + DIGIT_WEIGHT * c.digit as f64
+        + SYMBOL_WEIGHT * c.symbol as f64;
+    // 与 estimate_tokens 一样先修到 1e-6 再取整
+    ((total * 1e6).round() / 1e6).ceil() as usize
+}
+
 /// 估算一段文本的 token 数（向上取整）。
 ///
 /// 这是**估算**，不是真分词器：真值以模型返回的 usage 为准。
@@ -53,26 +108,51 @@ pub fn estimate_tokens(text: &str) -> usize {
     total.ceil() as usize
 }
 
-/// 单个字符折算多少 token。
-fn weight_of(ch: char) -> f64 {
+/// 字符分桶。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Cjk,
+    Ascii,
+    Digit,
+    Symbol,
+}
+
+/// 一个字符属于哪一桶。
+///
+/// 分桶只有这一处定义：`estimate_tokens`、`char_counts` 都按它对齐。
+/// 注意 **ASCII 空白算符号**（0.75），不是 ASCII（0.20）——
+/// 校准脚本 `grid.py` 的 `classify()` 把空白算 ASCII（0.20），
+/// 两边差着一截：这就是脚本侧语料偏差（+7.6%）与生产侧注入块偏差（+11.8%）
+/// 差出 4 个点的原因。见 `docs/M2-检索回放-20261208.md`。
+fn class_of(ch: char) -> CharClass {
     let c = ch as u32;
     if (0x4E00..=0x9FFF).contains(&c)
         || (0x3400..=0x4DBF).contains(&c)
         || (0x3000..=0x303F).contains(&c)
         || (0xFF00..=0xFFEF).contains(&c)
     {
-        return CJK_WEIGHT;
+        return CharClass::Cjk;
     }
     if !ch.is_ascii() {
         // 校准脚本把非 ASCII、非 CJK 的字符（希腊字母、emoji）并进 CJK 桶
-        return CJK_WEIGHT;
+        return CharClass::Cjk;
     }
     if ch.is_ascii_digit() {
-        DIGIT_WEIGHT
+        CharClass::Digit
     } else if ch.is_alphanumeric() {
-        ASCII_WEIGHT
+        CharClass::Ascii
     } else {
-        SYMBOL_WEIGHT
+        CharClass::Symbol
+    }
+}
+
+/// 单个字符折算多少 token。
+fn weight_of(ch: char) -> f64 {
+    match class_of(ch) {
+        CharClass::Cjk => CJK_WEIGHT,
+        CharClass::Ascii => ASCII_WEIGHT,
+        CharClass::Digit => DIGIT_WEIGHT,
+        CharClass::Symbol => SYMBOL_WEIGHT,
     }
 }
 
@@ -111,5 +191,30 @@ mod tests {
     fn full_width_punctuation_counts_as_cjk() {
         // 全角括号属于 CJK 桶
         assert_eq!(estimate_tokens("（"), 1);
+    }
+
+    #[test]
+    fn counts_reproduce_the_estimate() {
+        let text = "苏菲喜欢在黄昏时去集市买糖葫芦\n- [记忆] 买糖葫芦：很甜\n";
+        let c = char_counts(text);
+        assert_eq!(
+            c.cjk + c.ascii + c.digit + c.symbol,
+            text.chars().count(),
+            "四类字符要盖住全文"
+        );
+        assert_eq!(
+            estimate_tokens_from_counts(&c),
+            estimate_tokens(text),
+            "凭计数表重算的估算要和直接估算一致（门禁快照靠这个成立）"
+        );
+    }
+
+    #[test]
+    fn ascii_whitespace_counts_as_symbol_not_ascii() {
+        // 空白按符号记（0.75）：校准脚本那边把空白算 ASCII（0.20），
+        // 差的这截就是脚本侧与生产侧偏差口径不一致的来源。
+        let c = char_counts("a b");
+        assert_eq!(c.ascii, 2);
+        assert_eq!(c.symbol, 1);
     }
 }

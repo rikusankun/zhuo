@@ -1165,6 +1165,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
+    /// 在库里放一本**带消息**的正文：分块器要认得 `<!-- id:… -->` 标记。
+    fn write_body_with_messages(hub: &StoreHub, book: &str, chat: &str, title: &str) {
+        let vault = hub.vault();
+        let dir = vault.book_dir(book);
+        std::fs::create_dir_all(dir.join("正文")).unwrap();
+        let text = format!(
+            "---\ntype: chat\nbook: \"{book}\"\nchat: \"{chat}\"\ntitle: \"{title}\"\ncard: \"card-1\"\n---\n\n# {title}\n\n<!-- id:1 role:assistant time:2026-12-08 10:00:00 -->\n**苏菲**\n\n黄昏时我打算去买糖葫芦。\n"
+        );
+        std::fs::write(dir.join("正文").join("卷1.md"), text).unwrap();
+    }
+
+    /// 正文分块索引住在**全局库**里，而且能从 Markdown 重建。
+    ///
+    /// 备份清单里有 `data/global`（全局库）与 `data/chats`（会话库），
+    /// 检索层的第三个通道（正文分块）跟着全局库走——所以它必须在全局库里，
+    /// 否则备份漏了它，回滚之后正文就召不回了。
+    ///
+    /// 分块是缓存、Markdown 是唯一真相：全局库被清空后，
+    /// `rebuild_vault_index()` 要能把分块重新切出来。
+    #[test]
+    fn chunk_index_lives_in_the_global_database_and_is_rebuildable() {
+        let layout = temp_layout("chunk_global");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-a");
+        write_body_with_messages(&hub, &book, "chat-a", "甲");
+
+        let report = hub.rebuild_vault_index().unwrap();
+        assert_eq!(report.chunks, 1, "一条消息切一块：{report:?}");
+        assert!(
+            layout.global_db().is_file(),
+            "全局库文件要落在 data/global 下（备份清单指的就是它）"
+        );
+
+        let count = |hub: &StoreHub| -> i64 {
+            hub.global()
+                .conn()
+                .query_row("SELECT COUNT(*) FROM vault_chunks", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            count(&hub),
+            1,
+            "分块要写进全局库：备份只带 data/global，分块不在那儿就漏了"
+        );
+
+        // 回滚路径：全局库被清空后，重建要把分块一起切回来
+        hub.global().replace_vault_chunks("card-1", &[]).unwrap();
+        assert_eq!(count(&hub), 0, "清空后不该还剩分块");
+        hub.rebuild_vault_index().unwrap();
+        assert_eq!(
+            count(&hub),
+            1,
+            "重建要把分块一起重建（/api/vault/rebuild 走的就是这条路径）"
+        );
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
     #[test]
     fn hand_written_books_are_never_deleted() {
         let layout = temp_layout("orphan");

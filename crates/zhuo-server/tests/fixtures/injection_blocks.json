@@ -1,0 +1,727 @@
+{
+  "generated_at": "2026-12-08 10:28",
+  "endpoint": "http://127.0.0.1:8080/tokenize",
+  "note": "注入块固定语料的门禁快照：每块存四类字符的数量与真实 token 数，不存正文（正文是用户自己的数据）；凭计数表可精确重算估算值。",
+  "blocks": [
+    {
+      "id": "p01",
+      "source": "fixture",
+      "chars": 550,
+      "counts": {
+        "cjk": 390,
+        "ascii": 11,
+        "digit": 13,
+        "symbol": 136
+      },
+      "real_tokens": 409
+    },
+    {
+      "id": "p02",
+      "source": "fixture",
+      "chars": 277,
+      "counts": {
+        "cjk": 155,
+        "ascii": 23,
+        "digit": 2,
+        "symbol": 97
+      },
+      "real_tokens": 167
+    },
+    {
+      "id": "p03",
+      "source": "fixture",
+      "chars": 243,
+      "counts": {
+        "cjk": 120,
+        "ascii": 23,
+        "digit": 1,
+        "symbol": 99
+      },
+      "real_tokens": 147
+    },
+    {
+      "id": "p04",
+      "source": "fixture",
+      "chars": 233,
+      "counts": {
+        "cjk": 112,
+        "ascii": 23,
+        "digit": 3,
+        "symbol": 95
+      },
+      "real_tokens": 128
+    },
+    {
+      "id": "p05",
+      "source": "fixture",
+      "chars": 365,
+      "counts": {
+        "cjk": 279,
+        "ascii": 14,
+        "digit": 10,
+        "symbol": 62
+      },
+      "real_tokens": 270
+    },
+    {
+      "id": "p06",
+      "source": "fixture",
+      "chars": 330,
+      "counts": {
+        "cjk": 263,
+        "ascii": 0,
+        "digit": 9,
+        "symbol": 58
+      },
+      "real_tokens": 247
+    },
+    {
+      "id": "p07",
+      "source": "fixture",
+      "chars": 418,
+      "counts": {
+        "cjk": 333,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 67
+      },
+      "real_tokens": 323
+    },
+    {
+      "id": "p08",
+      "source": "fixture",
+      "chars": 501,
+      "counts": {
+        "cjk": 325,
+        "ascii": 30,
+        "digit": 19,
+        "symbol": 127
+      },
+      "real_tokens": 351
+    },
+    {
+      "id": "p09",
+      "source": "fixture",
+      "chars": 378,
+      "counts": {
+        "cjk": 298,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 294
+    },
+    {
+      "id": "p10",
+      "source": "fixture",
+      "chars": 378,
+      "counts": {
+        "cjk": 298,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 295
+    },
+    {
+      "id": "p11",
+      "source": "fixture",
+      "chars": 88,
+      "counts": {
+        "cjk": 61,
+        "ascii": 0,
+        "digit": 0,
+        "symbol": 27
+      },
+      "real_tokens": 69
+    },
+    {
+      "id": "p12",
+      "source": "fixture",
+      "chars": 377,
+      "counts": {
+        "cjk": 297,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 294
+    },
+    {
+      "id": "p13",
+      "source": "fixture",
+      "chars": 418,
+      "counts": {
+        "cjk": 333,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 67
+      },
+      "real_tokens": 323
+    },
+    {
+      "id": "p14",
+      "source": "fixture",
+      "chars": 378,
+      "counts": {
+        "cjk": 298,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 297
+    },
+    {
+      "id": "p15",
+      "source": "fixture",
+      "chars": 450,
+      "counts": {
+        "cjk": 369,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 63
+      },
+      "real_tokens": 350
+    },
+    {
+      "id": "p16",
+      "source": "fixture",
+      "chars": 619,
+      "counts": {
+        "cjk": 480,
+        "ascii": 11,
+        "digit": 20,
+        "symbol": 108
+      },
+      "real_tokens": 462
+    },
+    {
+      "id": "p17",
+      "source": "fixture",
+      "chars": 547,
+      "counts": {
+        "cjk": 437,
+        "ascii": 7,
+        "digit": 20,
+        "symbol": 83
+      },
+      "real_tokens": 412
+    },
+    {
+      "id": "p18",
+      "source": "fixture",
+      "chars": 498,
+      "counts": {
+        "cjk": 398,
+        "ascii": 0,
+        "digit": 19,
+        "symbol": 81
+      },
+      "real_tokens": 379
+    },
+    {
+      "id": "p19",
+      "source": "fixture",
+      "chars": 586,
+      "counts": {
+        "cjk": 445,
+        "ascii": 11,
+        "digit": 20,
+        "symbol": 110
+      },
+      "real_tokens": 441
+    },
+    {
+      "id": "p20",
+      "source": "fixture",
+      "chars": 435,
+      "counts": {
+        "cjk": 357,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 61
+      },
+      "real_tokens": 339
+    },
+    {
+      "id": "p21",
+      "source": "fixture",
+      "chars": 446,
+      "counts": {
+        "cjk": 344,
+        "ascii": 14,
+        "digit": 19,
+        "symbol": 69
+      },
+      "real_tokens": 340
+    },
+    {
+      "id": "p22",
+      "source": "fixture",
+      "chars": 381,
+      "counts": {
+        "cjk": 301,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 297
+    },
+    {
+      "id": "p23",
+      "source": "fixture",
+      "chars": 135,
+      "counts": {
+        "cjk": 112,
+        "ascii": 0,
+        "digit": 0,
+        "symbol": 23
+      },
+      "real_tokens": 107
+    },
+    {
+      "id": "p24",
+      "source": "fixture",
+      "chars": 378,
+      "counts": {
+        "cjk": 298,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 294
+    },
+    {
+      "id": "p25",
+      "source": "fixture",
+      "chars": 378,
+      "counts": {
+        "cjk": 298,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 294
+    },
+    {
+      "id": "p26",
+      "source": "fixture",
+      "chars": 270,
+      "counts": {
+        "cjk": 162,
+        "ascii": 11,
+        "digit": 4,
+        "symbol": 93
+      },
+      "real_tokens": 197
+    },
+    {
+      "id": "p27",
+      "source": "fixture",
+      "chars": 376,
+      "counts": {
+        "cjk": 298,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 61
+      },
+      "real_tokens": 293
+    },
+    {
+      "id": "p28",
+      "source": "fixture",
+      "chars": 392,
+      "counts": {
+        "cjk": 314,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 61
+      },
+      "real_tokens": 307
+    },
+    {
+      "id": "p29",
+      "source": "fixture",
+      "chars": 468,
+      "counts": {
+        "cjk": 366,
+        "ascii": 0,
+        "digit": 19,
+        "symbol": 83
+      },
+      "real_tokens": 353
+    },
+    {
+      "id": "p30",
+      "source": "fixture",
+      "chars": 409,
+      "counts": {
+        "cjk": 331,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 61
+      },
+      "real_tokens": 321
+    },
+    {
+      "id": "p01",
+      "source": "real",
+      "chars": 636,
+      "counts": {
+        "cjk": 428,
+        "ascii": 34,
+        "digit": 20,
+        "symbol": 154
+      },
+      "real_tokens": 426
+    },
+    {
+      "id": "p02",
+      "source": "real",
+      "chars": 625,
+      "counts": {
+        "cjk": 448,
+        "ascii": 15,
+        "digit": 21,
+        "symbol": 141
+      },
+      "real_tokens": 413
+    },
+    {
+      "id": "p03",
+      "source": "real",
+      "chars": 580,
+      "counts": {
+        "cjk": 334,
+        "ascii": 49,
+        "digit": 20,
+        "symbol": 177
+      },
+      "real_tokens": 370
+    },
+    {
+      "id": "p04",
+      "source": "real",
+      "chars": 473,
+      "counts": {
+        "cjk": 248,
+        "ascii": 50,
+        "digit": 8,
+        "symbol": 167
+      },
+      "real_tokens": 284
+    },
+    {
+      "id": "p05",
+      "source": "real",
+      "chars": 464,
+      "counts": {
+        "cjk": 363,
+        "ascii": 14,
+        "digit": 20,
+        "symbol": 67
+      },
+      "real_tokens": 318
+    },
+    {
+      "id": "p06",
+      "source": "real",
+      "chars": 424,
+      "counts": {
+        "cjk": 341,
+        "ascii": 0,
+        "digit": 16,
+        "symbol": 67
+      },
+      "real_tokens": 333
+    },
+    {
+      "id": "p07",
+      "source": "real",
+      "chars": 433,
+      "counts": {
+        "cjk": 336,
+        "ascii": 0,
+        "digit": 12,
+        "symbol": 85
+      },
+      "real_tokens": 333
+    },
+    {
+      "id": "p08",
+      "source": "real",
+      "chars": 524,
+      "counts": {
+        "cjk": 350,
+        "ascii": 33,
+        "digit": 20,
+        "symbol": 121
+      },
+      "real_tokens": 359
+    },
+    {
+      "id": "p09",
+      "source": "real",
+      "chars": 450,
+      "counts": {
+        "cjk": 368,
+        "ascii": 0,
+        "digit": 22,
+        "symbol": 60
+      },
+      "real_tokens": 314
+    },
+    {
+      "id": "p10",
+      "source": "real",
+      "chars": 402,
+      "counts": {
+        "cjk": 322,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 63
+      },
+      "real_tokens": 314
+    },
+    {
+      "id": "p11",
+      "source": "real",
+      "chars": 555,
+      "counts": {
+        "cjk": 321,
+        "ascii": 52,
+        "digit": 19,
+        "symbol": 163
+      },
+      "real_tokens": 373
+    },
+    {
+      "id": "p12",
+      "source": "real",
+      "chars": 493,
+      "counts": {
+        "cjk": 331,
+        "ascii": 26,
+        "digit": 19,
+        "symbol": 117
+      },
+      "real_tokens": 348
+    },
+    {
+      "id": "p13",
+      "source": "real",
+      "chars": 433,
+      "counts": {
+        "cjk": 336,
+        "ascii": 0,
+        "digit": 12,
+        "symbol": 85
+      },
+      "real_tokens": 333
+    },
+    {
+      "id": "p14",
+      "source": "real",
+      "chars": 377,
+      "counts": {
+        "cjk": 301,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 58
+      },
+      "real_tokens": 298
+    },
+    {
+      "id": "p15",
+      "source": "real",
+      "chars": 465,
+      "counts": {
+        "cjk": 372,
+        "ascii": 0,
+        "digit": 12,
+        "symbol": 81
+      },
+      "real_tokens": 360
+    },
+    {
+      "id": "p16",
+      "source": "real",
+      "chars": 537,
+      "counts": {
+        "cjk": 379,
+        "ascii": 26,
+        "digit": 19,
+        "symbol": 113
+      },
+      "real_tokens": 368
+    },
+    {
+      "id": "p17",
+      "source": "real",
+      "chars": 468,
+      "counts": {
+        "cjk": 374,
+        "ascii": 7,
+        "digit": 8,
+        "symbol": 79
+      },
+      "real_tokens": 364
+    },
+    {
+      "id": "p18",
+      "source": "real",
+      "chars": 410,
+      "counts": {
+        "cjk": 321,
+        "ascii": 0,
+        "digit": 12,
+        "symbol": 77
+      },
+      "real_tokens": 325
+    },
+    {
+      "id": "p19",
+      "source": "real",
+      "chars": 624,
+      "counts": {
+        "cjk": 491,
+        "ascii": 14,
+        "digit": 16,
+        "symbol": 103
+      },
+      "real_tokens": 439
+    },
+    {
+      "id": "p20",
+      "source": "real",
+      "chars": 414,
+      "counts": {
+        "cjk": 338,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 58
+      },
+      "real_tokens": 325
+    },
+    {
+      "id": "p21",
+      "source": "real",
+      "chars": 456,
+      "counts": {
+        "cjk": 359,
+        "ascii": 14,
+        "digit": 18,
+        "symbol": 65
+      },
+      "real_tokens": 343
+    },
+    {
+      "id": "p22",
+      "source": "real",
+      "chars": 439,
+      "counts": {
+        "cjk": 361,
+        "ascii": 0,
+        "digit": 17,
+        "symbol": 61
+      },
+      "real_tokens": 335
+    },
+    {
+      "id": "p23",
+      "source": "real",
+      "chars": 565,
+      "counts": {
+        "cjk": 368,
+        "ascii": 39,
+        "digit": 10,
+        "symbol": 148
+      },
+      "real_tokens": 396
+    },
+    {
+      "id": "p24",
+      "source": "real",
+      "chars": 509,
+      "counts": {
+        "cjk": 393,
+        "ascii": 14,
+        "digit": 19,
+        "symbol": 83
+      },
+      "real_tokens": 345
+    },
+    {
+      "id": "p25",
+      "source": "real",
+      "chars": 377,
+      "counts": {
+        "cjk": 300,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 59
+      },
+      "real_tokens": 267
+    },
+    {
+      "id": "p26",
+      "source": "real",
+      "chars": 398,
+      "counts": {
+        "cjk": 243,
+        "ascii": 25,
+        "digit": 5,
+        "symbol": 125
+      },
+      "real_tokens": 279
+    },
+    {
+      "id": "p27",
+      "source": "real",
+      "chars": 376,
+      "counts": {
+        "cjk": 301,
+        "ascii": 0,
+        "digit": 18,
+        "symbol": 57
+      },
+      "real_tokens": 266
+    },
+    {
+      "id": "p28",
+      "source": "real",
+      "chars": 577,
+      "counts": {
+        "cjk": 393,
+        "ascii": 38,
+        "digit": 15,
+        "symbol": 131
+      },
+      "real_tokens": 409
+    },
+    {
+      "id": "p29",
+      "source": "real",
+      "chars": 453,
+      "counts": {
+        "cjk": 297,
+        "ascii": 15,
+        "digit": 19,
+        "symbol": 122
+      },
+      "real_tokens": 304
+    },
+    {
+      "id": "p30",
+      "source": "real",
+      "chars": 610,
+      "counts": {
+        "cjk": 418,
+        "ascii": 35,
+        "digit": 16,
+        "symbol": 141
+      },
+      "real_tokens": 410
+    }
+  ]
+}
