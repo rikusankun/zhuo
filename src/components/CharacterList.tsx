@@ -36,7 +36,7 @@ export function CharacterList({
         <Search size={16} />
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索角色" />
       </div>
-      <input ref={fileInput} hidden type="file" accept=".json,.png,application/json,image/png" onChange={e => { importCard(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+      <input ref={fileInput} hidden type="file" accept=".json,.png,application/json,image/png" onChange={e => { void importCard(e.target.files?.[0]); e.currentTarget.value = ''; }} />
       <div className="section-label">
         <span>角色</span>
         <div className="section-actions">

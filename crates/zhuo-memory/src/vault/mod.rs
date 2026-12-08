@@ -41,6 +41,16 @@ const VOLUME_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 /// 放在书目录里随库一起走，Obsidian 默认不显示点开头的文件。
 const STATE_FILE: &str = ".zhuo-state.json";
 
+/// 书目录键的最大长度（字符）。
+///
+/// 键的组成是「标题 slug + 会话 id」，标题那截留 80 字、会话 id 那截留 39 字，
+/// 加起来正好 120。超长标题会被截断——目录名太长在 Windows 上本来也建不出来。
+const BOOK_KEY_MAX: usize = 120;
+/// 键里标题部分占的长度。
+const BOOK_KEY_TITLE_MAX: usize = 80;
+/// 键里会话 id 部分占的长度。
+const BOOK_KEY_ID_MAX: usize = 39;
+
 /// 一本书的笔记账本。
 ///
 /// `notes` 是程序写过（或收编过）的实体笔记，`deleted` 是用户删掉、
@@ -64,6 +74,15 @@ pub struct NoteSync {
     pub restored: Vec<String>,
     /// 用户自己建、被程序收编进账本的笔记条数。
     pub adopted: usize,
+}
+
+/// 书目录迁移的结果。
+#[derive(Debug, Default, Clone)]
+pub struct BookMigration {
+    /// 已迁移的目录：旧目录名 → 新目录键。
+    pub migrated: Vec<(String, String)>,
+    /// 归属不明、留在原处的目录。
+    pub kept: Vec<String>,
 }
 
 /// 一条世界书条目在 Markdown 里的样子（对应 SillyTavern 的一条 entry）。
@@ -755,24 +774,58 @@ impl Vault {
         Ok(Some(target))
     }
 
-    /// 一本书的目录：vault/<标题>
+    /// 一本书的目录：vault/<书键>
+    ///
+    /// 入参是**书键**（`标题_会话id`），不是裸标题。
     pub fn book_dir(&self, book: &str) -> PathBuf {
         let book = if book.trim().is_empty() {
             "未命名"
         } else {
             book
         };
-        self.root.join(safe_name(book, 40))
+        self.root.join(safe_name(book, BOOK_KEY_MAX))
     }
 
-    /// 会话标题 → 目录名（供上层比对孤儿目录）。
-    pub fn book_name(book: &str) -> String {
-        let book = if book.trim().is_empty() {
+    /// 书目录键：标题 slug + 会话 id。
+    ///
+    /// 旧结构只用标题当目录名，同名会话（用户重开一个同名对话）会挤进同一个目录，
+    /// 后写的会话直接覆盖先写的消息——剧情凭空消失。现在键里带上会话 id，
+    /// 每条会话各自成书，互不干扰。
+    ///
+    /// 没有会话 id 时（还没落库的草稿）退回纯标题。
+    pub fn book_key(title: &str, chat_id: &str) -> String {
+        let title = if title.trim().is_empty() {
             "未命名"
         } else {
-            book
+            title.trim()
         };
-        safe_name(book, 40)
+        let chat = chat_id.trim();
+        if chat.is_empty() {
+            return safe_name(title, BOOK_KEY_MAX);
+        }
+        let head = safe_name(title, BOOK_KEY_TITLE_MAX);
+        let mut tail = safe_name(chat, BOOK_KEY_ID_MAX);
+        // 键尾不能是 '-'：目录名会再过一次 safe_name，尾部的 '-' 会被削掉，
+        // 键和目录名就对不上了。
+        while tail.ends_with('-') {
+            tail.pop();
+        }
+        if tail.is_empty() {
+            return head;
+        }
+        format!("{head}_{tail}")
+    }
+
+    /// 迁移前的纯标题目录名。
+    ///
+    /// 只在两处用：认领旧目录（`migrate_book_dirs`）、反向导入时的旧键兜底。
+    pub fn legacy_book_name(title: &str) -> String {
+        let title = if title.trim().is_empty() {
+            "未命名"
+        } else {
+            title.trim()
+        };
+        safe_name(title, 40)
     }
 
     /// 建好一本书的内部结构（幂等）。
@@ -814,14 +867,30 @@ impl Vault {
     }
 
     /// 兼容旧签名：会话文件就是该书当前卷的正文。
-    pub fn chat_file(&self, _card: &str, _chat_id: &str, title: &str) -> PathBuf {
-        self.body_file(title)
+    pub fn chat_file(&self, _card: &str, chat_id: &str, title: &str) -> PathBuf {
+        self.body_file(&Self::book_key(title, chat_id))
     }
 
     /// 改名：目录跟着会话标题走。
-    pub fn rename_book(&self, old: &str, new: &str) -> Result<()> {
-        let from = self.book_dir(old);
-        let to = self.book_dir(new);
+    ///
+    /// 目录名里带着会话 id，所以改名只在标题那一截上动：
+    /// `标题_会话id` → `新标题_会话id`。旧结构（纯标题目录）也一并认。
+    pub fn rename_book(&self, old: &str, new: &str, chat_id: &str) -> Result<()> {
+        let to = self.book_dir(&Self::book_key(new, chat_id));
+        // 优先搬新键目录；还没迁移的旧目录（纯标题）也算数
+        let from = {
+            let keyed = self.book_dir(&Self::book_key(old, chat_id));
+            if keyed.is_dir() {
+                keyed
+            } else {
+                let legacy = self.book_dir(&Self::legacy_book_name(old));
+                if legacy.is_dir() {
+                    legacy
+                } else {
+                    keyed
+                }
+            }
+        };
         if !from.is_dir() || from == to || to.exists() {
             return Ok(());
         }
@@ -883,10 +952,15 @@ impl Vault {
         rows: &[MessageRow],
     ) -> Result<PathBuf> {
         self.ensure()?;
-        self.ensure_book(title)?;
-        let path = self.chat_file(card, chat_id, title);
+        let key = Self::book_key(title, chat_id);
+        self.ensure_book(&key)?;
+        let path = self.body_file(&key);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
+        }
+        // 文件已经存在时先问一句归属：这是别人的书，不能整份盖掉
+        if path.exists() {
+            self.ensure_same_chat(&path, chat_id)?;
         }
         let volume = volume_of(&path).unwrap_or(1);
         let start = rows.first().map(|r| r.created_at.as_str()).unwrap_or("");
@@ -918,8 +992,9 @@ impl Vault {
         rows: &[MessageRow],
     ) -> Result<PathBuf> {
         self.ensure()?;
-        self.ensure_book(title)?;
-        let path = self.chat_file(card, chat_id, title);
+        let key = Self::book_key(title, chat_id);
+        self.ensure_book(&key)?;
+        let path = self.body_file(&key);
         if rows.is_empty() {
             return Ok(path);
         }
@@ -929,11 +1004,17 @@ impl Vault {
         // 追加时顺手刷新 frontmatter 的统计字段，Dataview 的数字才不会停在第一次导出。
         let text = fs::read_to_string(&path)
             .with_context(|| format!("read vault file: {}", path.display()))?;
+        // 归属校验：这份正文属于别的会话，不能接着往里写。
+        // 写错了不会丢消息，但会把两条剧情搅进同一本书里，越滚越乱。
+        self.ensure_same_chat_text(&text, chat_id, &path)?;
         let (front, body) = split_front(&text);
         let parsed = parse_markdown(body);
         // 按 id 判重：正文块的 id 就是消息 id，同一个 id 已经在盘上就不再写第二遍。
         // 以前是闭眼追加，一次失败重放就会在 md 里留下重复块，反向导入时又被当成
         // 新消息写回库 —— 越同步越脏。
+        //
+        // 判重只看**这一本书**（= 这一条会话）里的 id：不同会话的消息 id 可以重号，
+        // 各写各的，互不相干。
         let existing: std::collections::HashSet<i64> = parsed
             .iter()
             .map(|row| row.id)
@@ -977,6 +1058,26 @@ impl Vault {
         }
         write_atomic(&path, out.as_bytes())?;
         Ok(path)
+    }
+
+    /// 校验这份正文是不是这条会话的。frontmatter 里的 `chat` 为空视为无主（老文件），
+    /// 有值且不是本会话就拒绝写入。
+    fn ensure_same_chat(&self, path: &Path, chat_id: &str) -> Result<()> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("read vault file: {}", path.display()))?;
+        self.ensure_same_chat_text(&text, chat_id, path)
+    }
+
+    fn ensure_same_chat_text(&self, text: &str, chat_id: &str, path: &Path) -> Result<()> {
+        let (front, _) = split_front(text);
+        let owner = front_field(front, "chat").unwrap_or("").trim();
+        if !owner.is_empty() && owner != chat_id {
+            anyhow::bail!(
+                "Markdown 书 {} 属于会话 {owner}，拒绝把会话 {chat_id} 的消息写进去",
+                path.display()
+            );
+        }
+        Ok(())
     }
 
     /// 解析单个 Markdown 文件为消息块。
@@ -1028,19 +1129,22 @@ impl Vault {
     ///
     /// 提要由主模型滚动生成，这里只负责落盘，让「一本书」在 Obsidian 里
     /// 自己说得出「前面发生了什么」。
+    ///
+    /// 入参是会话标题 + 会话 id：目录键由两者拼出来，和正文目录是同一本。
     pub fn write_summary(
         &self,
-        book: &str,
+        title: &str,
         chat_id: &str,
         upto: i64,
         updated: &str,
         content: &str,
     ) -> Result<PathBuf> {
-        self.ensure_book(book)?;
-        let path = self.book_dir(book).join(SUMMARY_DIR).join("提要.md");
+        let key = Self::book_key(title, chat_id);
+        self.ensure_book(&key)?;
+        let path = self.book_dir(&key).join(SUMMARY_DIR).join("提要.md");
         let text = format!(
             "---\ntype: recap\nbook: \"{}\"\nchat: \"{}\"\nup_to_message: {}\nupdated: \"{}\"\n---\n\n{}\n",
-            escape(&Self::book_name(book)),
+            escape(&key),
             escape(chat_id),
             upto,
             iso_time(updated),
@@ -1051,6 +1155,206 @@ impl Vault {
         }
         write_atomic(&path, text.as_bytes())?;
         Ok(path)
+    }
+
+    // ---------- 目录结构迁移：纯标题目录 → 标题_会话id ----------
+
+    /// 把旧的纯标题目录搬到新键上。
+    ///
+    /// 认领规则（宁可不认，也不能认错）：
+    /// - frontmatter 的 `chat` 正好是这条会话 → 认领；
+    /// - frontmatter 没有 `chat`（老文件）且这条标题下只有一条会话 → 认领；
+    /// - 其余情况（归属不明、多条同名会话、`chat` 指向别的会话）→ 留在原处并告警。
+    ///
+    /// 入参是 `(会话 id, 会话标题)` 列表。
+    pub fn migrate_book_dirs(&self, chats: &[(String, String)]) -> Result<BookMigration> {
+        let mut report = BookMigration::default();
+        if !self.root.is_dir() {
+            return Ok(report);
+        }
+        // 新键 → 会话 id
+        let mut keys: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        // 旧目录名 → 候选会话 id（同名会话会有多个候选）
+        let mut legacy: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (id, title) in chats {
+            keys.insert(Self::book_key(title, id), id.clone());
+            legacy
+                .entry(Self::legacy_book_name(title))
+                .or_default()
+                .push(id.clone());
+        }
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Ok(report);
+        };
+        let dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        for dir in dirs {
+            let Some(name) = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string())
+            else {
+                continue;
+            };
+            if name.starts_with('.') || name == TRASH_DIR {
+                continue;
+            }
+            if keys.contains_key(&name) {
+                continue; // 已经是新键
+            }
+            let Some(candidates) = legacy.get(&name) else {
+                continue; // 不是任何会话的旧目录，不归这里管
+            };
+            let owners = self.book_owners(&dir);
+            let owner = match owners.len() {
+                0 => None,
+                1 => Some(owners[0].clone()),
+                _ => {
+                    tracing::warn!(
+                        "[vault] 目录 {name} 里混着多条会话的正文（{owners:?}），归属不明，保留原处"
+                    );
+                    report.kept.push(name.clone());
+                    continue;
+                }
+            };
+            let target_id = match owner {
+                Some(id) => {
+                    if !candidates.iter().any(|c| c == &id) {
+                        tracing::warn!(
+                            "[vault] 目录 {name} 属于会话 {id}，但和这里的同名会话对不上，保留原处"
+                        );
+                        report.kept.push(name.clone());
+                        continue;
+                    }
+                    id
+                }
+                None => {
+                    if candidates.len() != 1 {
+                        tracing::warn!(
+                            "[vault] 目录 {name} 没有会话标记，又有 {} 条同名会话，归属不明，保留原处",
+                            candidates.len()
+                        );
+                        report.kept.push(name.clone());
+                        continue;
+                    }
+                    candidates[0].clone()
+                }
+            };
+            let Some(title) = chats
+                .iter()
+                .find(|(id, _)| id == &target_id)
+                .map(|(_, t)| t.clone())
+            else {
+                continue;
+            };
+            let new_key = Self::book_key(&title, &target_id);
+            let to = self.book_dir(&new_key);
+            if to == dir {
+                continue;
+            }
+            if to.exists() {
+                tracing::warn!("[vault] 新目录 {new_key} 已存在，目录 {name} 保留原处");
+                report.kept.push(name.clone());
+                continue;
+            }
+            if fs::rename(&dir, &to).is_err() {
+                // 整体改名失败（Obsidian 占着目录）就逐个搬
+                fs::create_dir_all(&to)?;
+                let mut failed = 0usize;
+                move_children(&dir, &to, &mut failed)?;
+                prune_empty_dirs(&dir);
+                if failed > 0 {
+                    tracing::warn!("[vault] 目录 {name} 有 {failed} 个文件搬不动，保留原处");
+                    report.kept.push(name.clone());
+                    continue;
+                }
+            }
+            // 目录改名了，里面的 frontmatter 也要跟着改：book 字段写的就是目录键
+            self.rewrite_book_field(&to, &new_key);
+            report.migrated.push((name.clone(), new_key.clone()));
+            tracing::info!("[vault] 书目录 {name} → {new_key}");
+        }
+        Ok(report)
+    }
+
+    /// 目录里所有 markdown 声明的会话 id（去重）。
+    fn book_owners(&self, dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if name.starts_with('.') || name == TRASH_DIR {
+                        continue;
+                    }
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let (front, _) = split_front(&text);
+                let Some(chat) = front_field(front, "chat") else {
+                    continue;
+                };
+                let chat = chat.trim();
+                if chat.is_empty() || out.iter().any(|c| c == chat) {
+                    continue;
+                }
+                out.push(chat.to_string());
+            }
+        }
+        out
+    }
+
+    /// 把目录里所有 markdown 的 frontmatter `book` 字段改成新的目录键。
+    fn rewrite_book_field(&self, dir: &Path, key: &str) {
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if name.starts_with('.') || name == TRASH_DIR {
+                        continue;
+                    }
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let (front, body) = split_front(&text);
+                if front_field(front, "book").is_none() {
+                    continue;
+                }
+                let next = format!("{}{}", replace_front_field(front, "book", key), body);
+                if next == text {
+                    continue;
+                }
+                if let Err(e) = write_atomic(&path, next.as_bytes()) {
+                    tracing::warn!("[vault] 改写 {} 的 book 字段失败: {e:#}", path.display());
+                }
+            }
+        }
     }
 
     // ---------- 反向同步：Markdown → 索引 ----------

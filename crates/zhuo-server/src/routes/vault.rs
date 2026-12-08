@@ -58,13 +58,15 @@ pub struct PromoteRequest {
     pub line: String,
 }
 
-/// 会话 id → 书名（vault 目录名）。空字符串表示找不到。
+/// 会话 id → 书键（vault 目录名）。空字符串表示找不到。
+///
+/// 书键是「标题_会话id」，同名会话各自成书，所以这里必须带会话 id。
 fn book_of(st: &ServerState, chat: &str) -> String {
     st.hub
         .with_chat(chat, |c| c.meta())
         .ok()
         .flatten()
-        .map(|m| m.chat_title)
+        .map(|m| zhuo_memory::vault::Vault::book_key(&m.chat_title, chat))
         .unwrap_or_default()
 }
 
@@ -151,23 +153,24 @@ pub fn spread_worldbook_to_books(
     // 每张卡挑"正文最厚"的那本书：世界设定落到真正在写的那条剧情里
     let mut best: Vec<(String, String, u64)> = Vec::new();
     for chat in chats {
+        let key = zhuo_memory::vault::Vault::book_key(&chat.title, &chat.id);
         let size = vault
-            .body_file(&chat.title)
+            .body_file(&key)
             .metadata()
             .map(|m| m.len())
             .unwrap_or(0);
         match best.iter_mut().find(|(card, _, _)| card == &chat.card) {
             Some(slot) if size > slot.2 => {
-                slot.1 = chat.title.clone();
+                slot.1 = key;
                 slot.2 = size;
             }
             Some(_) => {}
-            None => best.push((chat.card.clone(), chat.title.clone(), size)),
+            None => best.push((chat.card.clone(), key, size)),
         }
     }
     let mut total = 0;
-    for (_, title, _) in best {
-        total += vault.write_book(&title, entries).unwrap_or_default();
+    for (_, key, _) in best {
+        total += vault.write_book(&key, entries).unwrap_or_default();
     }
     total
 }
@@ -193,10 +196,12 @@ pub fn prune_orphan_books(st: &ServerState) -> usize {
     let Ok(chats) = st.hub.list_chats(None) else {
         return 0;
     };
-    let expected: Vec<String> = chats
-        .iter()
-        .map(|c| zhuo_memory::vault::Vault::book_name(&c.title))
-        .collect();
+    let mut expected: Vec<String> = Vec::new();
+    for c in &chats {
+        expected.push(zhuo_memory::vault::Vault::book_key(&c.title, &c.id));
+        // 迁移前的纯标题目录也算数：还没迁移完的书不该被当成孤儿收走
+        expected.push(zhuo_memory::vault::Vault::legacy_book_name(&c.title));
+    }
     let vault = st.hub.vault();
     let Ok(books) = vault.list_books() else {
         return 0;
@@ -237,7 +242,13 @@ pub async fn set_vault(
         }
     }
     match st.hub.vault().ensure() {
-        Ok(_) => ok_json(json!({"ok": true, "vault": vault_info(&st)})),
+        Ok(_) => {
+            // 换了库位置，新位置上的旧目录也要按新键重排一遍
+            if let Err(e) = st.hub.migrate_book_dirs() {
+                tracing::warn!("[vault] 切换库位置后迁移书目录失败(已跳过): {e:#}");
+            }
+            ok_json(json!({"ok": true, "vault": vault_info(&st)}))
+        }
         Err(e) => internal(format!("{e:#}")),
     }
 }

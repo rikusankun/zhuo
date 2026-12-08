@@ -242,22 +242,35 @@ fn example_messages(card: &zhuo_card::Card, user_name: &str) -> Vec<Msg> {
     out
 }
 
+/// 剥掉行首的说话人，返回剩下的部分（冒号留在里面）。
+///
+/// 小写化会改变字节长度：`İ`（U+0130，2 字节）小写化成 `i` + 组合附加号（3 字节）。
+/// 原实现先小写化、再用 `speaker.len()` 去切**原串**，切点落在多字节字符中间
+/// 就直接 panic（`&line[speaker.len()..]` 越界或不是字符边界）。
+///
+/// 这里改成先整行小写化比对（和原实现语义一致），再逐个字符边界试切：
+/// 只有「切点之前那段的小写化结果」正好等于说话人，才算命中。
+/// 长度对不上（说话人比原串某个前缀长/短）就返回 None，不猜。
 fn strip_speaker<'a>(line: &'a str, speaker: &str) -> Option<&'a str> {
     if speaker.is_empty() {
         return None;
     }
-    let lower = line.to_lowercase();
     let speaker_lower = speaker.to_lowercase();
-    if !lower.starts_with(&speaker_lower) {
+    if !line.to_lowercase().starts_with(&speaker_lower) {
         return None;
     }
-    let rest = &line[speaker.len()..];
-    let rest = rest.trim_start();
-    if rest.starts_with(':') || rest.starts_with('：') {
-        Some(rest)
-    } else {
-        None
+    // 找原串里对应的字符边界：逐个字符边界试，切点必须让切点之前的小写化结果正好等于说话人
+    for (idx, ch) in line.char_indices() {
+        let cut = idx + ch.len_utf8();
+        if line[..cut].to_lowercase() == speaker_lower {
+            let rest = line[cut..].trim_start();
+            if rest.starts_with(':') || rest.starts_with('：') {
+                return Some(rest);
+            }
+            return None;
+        }
     }
+    None
 }
 
 #[cfg(test)]
@@ -464,5 +477,42 @@ mod tests {
     fn empty_example_yields_nothing() {
         assert!(example_messages(&card_with_example(""), "旅人").is_empty());
         assert!(example_messages(&card_with_example("<START>"), "旅人").is_empty());
+    }
+
+    #[test]
+    fn strip_speaker_handles_case_folding_characters() {
+        // `İ` 小写化成 `i` + 组合附加号，字节数从 2 变 3：
+        // 说话人本身就是 `İ` 时仍然要能剥掉（切点落在字符边界上）
+        assert_eq!(strip_speaker("İ: 你好", "İ"), Some(": 你好"));
+        assert_eq!(strip_speaker("İ：你好", "İ"), Some("：你好"));
+        // 说话人是单字节的 `i`，行首却是多字节的 `İ`：切点会落在字符中间，
+        // 旧实现在这里直接 panic。现在认不出来就返回 None，不猜。
+        assert_eq!(strip_speaker("İ: 你好", "i"), None);
+        // 反过来：说话人更长时也不能越界
+        assert_eq!(strip_speaker("İ: 你好", "İİ"), None);
+    }
+
+    #[test]
+    fn strip_speaker_accepts_full_width_colon_and_rejects_empty_speaker() {
+        // 全角冒号照常剥
+        assert_eq!(
+            strip_speaker("苏菲：今天冷吗？", "苏菲"),
+            Some("：今天冷吗？")
+        );
+        assert_eq!(
+            strip_speaker("苏菲: 今天冷吗？", "苏菲"),
+            Some(": 今天冷吗？")
+        );
+        // 冒号之前有空格也行
+        assert_eq!(
+            strip_speaker("苏菲 ：今天冷吗？", "苏菲"),
+            Some("：今天冷吗？")
+        );
+        // 空说话人永远不匹配
+        assert_eq!(strip_speaker("苏菲: 今天冷吗？", ""), None);
+        // 没有冒号不算说话人行
+        assert_eq!(strip_speaker("苏菲今天冷吗？", "苏菲"), None);
+        // 大小写不敏感
+        assert_eq!(strip_speaker("SOPHIE: hi", "sophie"), Some(": hi"));
     }
 }

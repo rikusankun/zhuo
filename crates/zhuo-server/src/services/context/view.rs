@@ -113,9 +113,10 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     // ⚠️ 必须在拿 memory 锁之前做完：hub.vault() / with_chat() 内部会再读全局设置，
     // 而 std::sync::Mutex 不可重入，持锁调用会把自己锁死、连着整个 worker 卡住。
     let meta = st.hub.with_chat(&chat_id, |c| c.meta()).ok().flatten();
+    // 书键（标题_会话id）：同名会话各自成书，目录名要带会话 id
     let book_title = meta
         .as_ref()
-        .map(|m| m.chat_title.clone())
+        .map(|m| zhuo_memory::vault::Vault::book_key(&m.chat_title, &chat_id))
         .unwrap_or_default();
     let book_entries = if book_title.trim().is_empty() {
         Vec::new()

@@ -98,12 +98,12 @@ pub async fn run_extraction(
             transcript = transcript.chars().take(MAX_TRANSCRIPT_CHARS).collect();
             tracing::warn!("[summarize] {card}: 单轮对话超过 {MAX_TRANSCRIPT_CHARS} 字，已截尾");
         }
-        // 书名就是 vault 里的目录名，用来读这本书已有的实体清单
+        // 书键就是 vault 里的目录名，用来读这本书已有的实体清单
         let book = hub
             .with_chat(chat_id, |c| c.meta())
             .ok()
             .flatten()
-            .map(|m| m.chat_title)
+            .map(|m| zhuo_memory::vault::Vault::book_key(&m.chat_title, chat_id))
             .unwrap_or_default();
         (transcript, upto_id, rows, book)
     };
@@ -377,7 +377,7 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
         }
         return;
     };
-    let book = meta.chat_title;
+    let book = zhuo_memory::vault::Vault::book_key(&meta.chat_title, chat_id);
     if book.trim().is_empty() {
         return;
     }

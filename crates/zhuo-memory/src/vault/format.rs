@@ -7,6 +7,9 @@ use super::*;
 
 /// 正文文件的 frontmatter。字段固定下来后，Obsidian 的 Dataview 就能直接
 /// 按 book / volume / start / end / messages / characters 查询和排序。
+///
+/// `book` 写的是**目录键**（`标题_会话id`），`chat` 保留会话 id：
+/// 同名会话各自成书，靠目录键区分；靠 `chat` 认出这条正文属于哪条会话。
 pub(crate) fn header(
     card: &str,
     chat_id: &str,
@@ -16,7 +19,7 @@ pub(crate) fn header(
     end: &str,
     messages: usize,
 ) -> String {
-    let book = Vault::book_name(title);
+    let book = Vault::book_key(title, chat_id);
     let characters = if card.trim().is_empty() {
         "[]".to_string()
     } else {
@@ -77,6 +80,31 @@ pub(crate) fn front_field<'a>(front: &'a str, key: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// 把 frontmatter 里的某个字段换成新值，其余内容原样保留。
+///
+/// 用于目录改名后同步文件里的 `book` 字段：那一行要跟着换成新的目录键，
+/// 其他行（用户手写的字段、顺序、缩进）一个字都不动。
+pub(crate) fn replace_front_field(front: &str, key: &str, value: &str) -> String {
+    let mut out = String::with_capacity(front.len() + value.len());
+    let mut replaced = false;
+    for line in front.lines() {
+        let trimmed = line.trim_start();
+        let is_field =
+            trimmed.starts_with(key) && trimmed[key.len()..].trim_start().starts_with(':');
+        if is_field {
+            if replaced {
+                continue; // 重复字段只留第一个
+            }
+            out.push_str(&format!("{key}: \"{}\"", escape(value)));
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 pub(crate) fn block(row: &MessageRow, card: &str) -> String {

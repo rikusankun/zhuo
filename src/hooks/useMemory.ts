@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isApiError, type EntityNote, type Memory } from '../api/client';
+import { useToast } from './useToast';
 import type { HookReturn } from './types';
 
 export type UseMemoryData = {
@@ -25,6 +26,7 @@ export type UseMemoryActions = {
 };
 
 export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData, UseMemoryActions> {
+  const { addToast } = useToast();
   const [memories, setMemories] = useState<Memory[]>([]);
   const [memoryTotal, setMemoryTotal] = useState(0);
   const [memoryUncertain, setMemoryUncertain] = useState(0);
@@ -53,11 +55,12 @@ export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData
     if (!cardId) return;
     setLoading(true);
     setMemError(null);
-    void Promise.all([
-      api.memory.list(cardId),
-      api.state.get(cardId),
-      chatId ? api.vault.notes(chatId) : Promise.resolve(null),
-    ]).then(([m, s, n]) => {
+    try {
+      const [m, s, n] = await Promise.all([
+        api.memory.list(cardId),
+        api.state.get(cardId),
+        chatId ? api.vault.notes(chatId) : Promise.resolve(null),
+      ]);
       if (version !== memoryRequest.current) return;
       if (isApiError(m)) throw new Error(m.error);
       if (isApiError(s)) throw new Error(s.error);
@@ -73,15 +76,18 @@ export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData
         setEntityNotes([]);
         setPendingCount(0);
       }
-    }).catch(e => {
+    } catch (e) {
+      // 只提示、不外抛：调用方（面板、useEffect）不需要处理异常，
+      // 之前那个 `throw e` 只会变成没人接的 unhandled rejection。
       if (version === memoryRequest.current) {
-        setMemError(String(e));
-        throw e;
+        const msg = e instanceof Error ? e.message : String(e);
+        setMemError(msg);
+        addToast('error', `加载记忆失败：${msg}`);
       }
-    }).finally(() => {
+    } finally {
       if (version === memoryRequest.current) setLoading(false);
-    });
-  }, [cardId, chatId]);
+    }
+  }, [cardId, chatId, addToast]);
 
   const saveState = useCallback(async (text: string): Promise<{ ok: boolean; error?: string }> => {
     setLoading(true);

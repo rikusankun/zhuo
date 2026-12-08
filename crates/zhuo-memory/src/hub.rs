@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::chat_store::ChatStore;
 use crate::layout::Layout;
@@ -15,10 +16,26 @@ use crate::migrate;
 use crate::store::MemoryStore;
 use crate::types::ChatRecord;
 
+/// 同时缓存的会话库上限。
+///
+/// 每个 chat.db 是一条 SQLite 连接，聊天多了（几十个会话、多个角色）
+/// 全部常驻会把文件句柄和内存吃满。这里定一个硬上限。
+const MAX_CACHED_CHATS: usize = 32;
+
+/// 空闲多久后回收句柄（秒）。
+const CHAT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 缓存里的一条会话库句柄。
+struct CachedChat {
+    handle: Arc<Mutex<ChatStore>>,
+    /// 最后一次被取用的时刻，用于 LRU 淘汰与空闲回收。
+    last_used: Instant,
+}
+
 pub struct StoreHub {
     layout: Layout,
     global: Arc<Mutex<MemoryStore>>,
-    chats: Mutex<HashMap<String, Arc<Mutex<ChatStore>>>>,
+    chats: Mutex<HashMap<String, CachedChat>>,
 }
 
 impl StoreHub {
@@ -31,11 +48,17 @@ impl StoreHub {
         }
         let global = MemoryStore::open(layout.global_db())
             .with_context(|| format!("open global db: {}", layout.global_db().display()))?;
-        Ok(Self {
+        let hub = Self {
             layout,
             global: Arc::new(Mutex::new(global)),
             chats: Mutex::new(HashMap::new()),
-        })
+        };
+        // 书目录结构升级：旧结构按标题分目录，同名会话会互相覆盖，
+        // 这里把旧目录搬到「标题_会话id」的新键上。失败只记日志，不阻断启动。
+        if let Err(e) = hub.migrate_book_dirs() {
+            tracing::warn!("[vault] 书目录迁移失败(已跳过): {e:#}");
+        }
+        Ok(hub)
     }
 
     /// 测试/内存模式：不碰磁盘布局。
@@ -59,26 +82,61 @@ impl StoreHub {
         self.global.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn cached(&self, chat_id: &str) -> Option<Arc<Mutex<ChatStore>>> {
-        self.chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(chat_id)
-            .cloned()
-    }
-
     /// 取会话库句柄（不存在则按布局打开/新建对应 chat.db）。
+    ///
+    /// 缓存有上限：超了按 LRU 淘汰，空闲超过 10 分钟的也会回收。
+    /// 只回收**没有外部持有者**的句柄 —— 别人还攥着 Arc 的连接不能从底下抽走。
     pub fn chat(&self, chat_id: &str) -> Result<Arc<Mutex<ChatStore>>> {
-        if let Some(handle) = self.cached(chat_id) {
-            return Ok(handle);
+        let now = Instant::now();
+        {
+            let mut map = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = map.get_mut(chat_id) {
+                entry.last_used = now;
+                return Ok(entry.handle.clone());
+            }
         }
         let store = ChatStore::open(self.layout.chat_db(chat_id))?;
         let handle = Arc::new(Mutex::new(store));
-        self.chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(chat_id.to_string(), handle.clone());
+        {
+            let mut map = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(
+                chat_id.to_string(),
+                CachedChat {
+                    handle: handle.clone(),
+                    last_used: now,
+                },
+            );
+        }
+        self.prune_chats();
         Ok(handle)
+    }
+
+    /// 回收多余的句柄：先清空闲的，再按 LRU 砍到上限。
+    ///
+    /// 有外部 Arc 持有的条目一律跳过 —— 强行抽走会让正在跑的对话失去连接。
+    fn prune_chats(&self) {
+        let mut map = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        map.retain(|_, entry| {
+            let idle = now.duration_since(entry.last_used) < CHAT_IDLE_TIMEOUT;
+            let held = Arc::strong_count(&entry.handle) > 1;
+            idle || held
+        });
+        while map.len() > MAX_CACHED_CHATS {
+            // 找最久没用、且没有外部持有者的那一条
+            let victim = map
+                .iter()
+                .filter(|(_, entry)| Arc::strong_count(&entry.handle) == 1)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(id, _)| id.clone());
+            let Some(id) = victim else { break };
+            map.remove(&id);
+        }
+    }
+
+    /// 当前缓存里的会话库数量（诊断/测试用）。
+    pub fn cached_chat_count(&self) -> usize {
+        self.chats.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn with_chat<T>(
@@ -126,7 +184,7 @@ impl StoreHub {
         if let Some(old) = &old {
             if old != title {
                 self.vault()
-                    .rename_book(old, title)
+                    .rename_book(old, title, id)
                     .context("重命名 Markdown 书目录失败，标题未修改")?;
             }
         }
@@ -150,11 +208,37 @@ impl StoreHub {
                 .with_context(|| format!("remove chat dir: {}", dir.display()))?;
         }
         if let Some(title) = title {
-            if let Err(e) = self.vault().trash_book(&title) {
+            if let Err(e) = self.trash_books_of(id, &title) {
                 tracing::warn!("[vault] 会话已删，但 Markdown 书没移进回收站：{e:#}");
             }
         }
         Ok(n)
+    }
+
+    /// 把一条会话对应的 Markdown 书移进回收站。
+    ///
+    /// 新键目录（`标题_会话id`）是该删就删；迁移前的纯标题目录里可能还压着
+    /// 同名会话的正文，只有确认没有别的同名会话时才敢一起收走。
+    fn trash_books_of(&self, id: &str, title: &str) -> Result<()> {
+        let vault = self.vault();
+        let key = crate::vault::Vault::book_key(title, id);
+        vault.trash_book(&key)?;
+        let legacy = crate::vault::Vault::legacy_book_name(title);
+        if legacy == key {
+            return Ok(());
+        }
+        let others = self
+            .global()
+            .list_chats(None)?
+            .iter()
+            .filter(|c| c.id != id && crate::vault::Vault::legacy_book_name(&c.title) == legacy)
+            .count();
+        if others == 0 {
+            vault.trash_book(&legacy)?;
+        } else {
+            tracing::warn!("[hub] 旧目录 {legacy} 里可能还有 {others} 条同名会话的正文，保留原处");
+        }
+        Ok(())
     }
 
     /// 角色被删：连同该角色所有会话库目录。
@@ -176,7 +260,7 @@ impl StoreHub {
                     );
                 }
             }
-            if let Err(e) = self.vault().trash_book(&chat.title) {
+            if let Err(e) = self.trash_books_of(&chat.id, &chat.title) {
                 tracing::warn!("[hub] 会话已删，但 Markdown 书没移进回收站: {e:#}");
             }
             removed += 1;
@@ -231,6 +315,24 @@ impl StoreHub {
 
     pub fn vault(&self) -> crate::vault::Vault {
         crate::vault::Vault::new(self.vault_root())
+    }
+
+    /// 书目录结构迁移：把旧的纯标题目录搬到「标题_会话id」的新键上。
+    ///
+    /// 旧结构按标题分目录，同名会话会互相覆盖；新结构每条会话一本。
+    /// 归属不明的目录不认领，留在原处并告警。
+    pub fn migrate_book_dirs(&self) -> Result<()> {
+        let chats = self.global().list_chats(None)?;
+        let list: Vec<(String, String)> = chats
+            .iter()
+            .map(|c| (c.id.clone(), c.title.clone()))
+            .collect();
+        let vault = self.vault();
+        let report = vault.migrate_book_dirs(&list)?;
+        for (old, new) in &report.migrated {
+            tracing::info!("[vault] 书目录 {old} → {new}");
+        }
+        Ok(())
     }
 
     /// 角色显示名：优先记录在设置里的卡名，缺失时回落 id（保证目录名可读）。
@@ -338,14 +440,28 @@ impl StoreHub {
         let mut report = ImportReport::default();
         let mut touched_books: Vec<String> = Vec::new();
         for file in files {
+            // 两级兜底：先按 frontmatter 里的会话 id 认（最准），
+            // 认不到再按新目录键认，最后才按旧目录名（纯标题）认。
             let target = records
                 .iter()
                 .find(|c| !file.chat_id.is_empty() && c.id == file.chat_id)
                 .or_else(|| {
-                    let book = crate::vault::Vault::book_name(&file.title);
                     records
                         .iter()
-                        .find(|c| crate::vault::Vault::book_name(&c.title) == book)
+                        .find(|c| crate::vault::Vault::book_key(&c.title, &c.id) == file.book)
+                })
+                .or_else(|| {
+                    // 旧目录（纯标题）：只有唯一一条同名会话时才认，
+                    // 否则宁可报「认不出来」，也不把剧情塞进别人的会话。
+                    let mut same = records
+                        .iter()
+                        .filter(|c| crate::vault::Vault::legacy_book_name(&c.title) == file.book);
+                    let first = same.next()?;
+                    if same.next().is_some() {
+                        None
+                    } else {
+                        Some(first)
+                    }
                 });
             let Some(chat) = target else {
                 report.unmatched.push(if file.book.is_empty() {
@@ -369,7 +485,7 @@ impl StoreHub {
                 }
                 Err(e) => report.failed.push(format!("{}: {e:#}", file.book)),
             }
-            let book = crate::vault::Vault::book_name(&chat.title);
+            let book = crate::vault::Vault::book_key(&chat.title, &chat.id);
             if !book.is_empty() && !touched_books.contains(&book) {
                 touched_books.push(book);
             }
@@ -601,6 +717,94 @@ mod tests {
         // 推进一条的游标只影响它自己那本书
         hub.mark_processed("chat-a", 1).unwrap();
         assert_eq!(hub.card_unprocessed_count("card").unwrap(), 1);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn chat_cache_is_bounded_and_evicted_chats_reopen() {
+        let layout = temp_layout("lru");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        for i in 0..40 {
+            hub.create_chat(&format!("chat-{i}"), "card", &format!("标题{i}"))
+                .unwrap();
+        }
+        assert!(
+            hub.cached_chat_count() <= 32,
+            "会话库缓存不能无上限增长：{}",
+            hub.cached_chat_count()
+        );
+        assert!(
+            hub.cached_chat_count() < 40,
+            "40 个会话必须有淘汰发生：{}",
+            hub.cached_chat_count()
+        );
+
+        // 被淘汰的会话要能重新打开，数据还在（淘汰只丢连接，不丢文件）
+        let meta = hub.with_chat("chat-0", |c| c.meta()).unwrap().unwrap();
+        assert_eq!(meta.chat_id, "chat-0");
+        assert_eq!(meta.chat_title, "标题0");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn idle_chat_handles_are_reclaimed() {
+        let layout = temp_layout("idle");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "甲").unwrap();
+        assert_eq!(hub.cached_chat_count(), 1);
+
+        // 假装这条已经闲置超过 10 分钟
+        {
+            let mut map = hub.chats.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.get_mut("chat-a").expect("刚建的会话应在缓存里");
+            entry.last_used = Instant::now() - CHAT_IDLE_TIMEOUT - Duration::from_secs(1);
+        }
+        // 触发一次回收
+        hub.with_chat("chat-b", |_| Ok(())).unwrap();
+        assert_eq!(hub.cached_chat_count(), 1, "闲置的句柄要被回收掉");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn same_title_chats_keep_their_own_vault_books() {
+        let layout = temp_layout("sametitle");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card", "苏菲18").unwrap();
+        hub.create_chat("chat-b", "card", "苏菲18").unwrap();
+        hub.add_chat_message("chat-a", "card", "user", "甲的台词")
+            .unwrap();
+        hub.add_chat_message("chat-b", "card", "user", "乙的台词")
+            .unwrap();
+
+        let vault = hub.vault();
+        let a = vault.book_dir(&crate::vault::Vault::book_key("苏菲18", "chat-a"));
+        let b = vault.book_dir(&crate::vault::Vault::book_key("苏菲18", "chat-b"));
+        assert_ne!(a, b, "同名会话必须是两本不同的书");
+        assert!(a.is_dir() && b.is_dir());
+
+        // 反向导入：两份正文都要回到各自的会话里。
+        // 先改一本书的正文：改过的内容必须回到原来那条会话，不能串到同名的另一条。
+        let body_a = a.join("正文").join("卷1.md");
+        let text = std::fs::read_to_string(&body_a).unwrap();
+        std::fs::write(&body_a, text.replace("甲的台词", "甲改过的台词")).unwrap();
+
+        let report = hub.import_from_vault().unwrap();
+        assert_eq!(report.files, 2);
+        assert_eq!(report.updated, 1, "改过的正文要覆盖回原来那条会话");
+        assert!(
+            report.unmatched.is_empty(),
+            "两份正文都要认得回家：{:?}",
+            report.unmatched
+        );
+        let rows_a = hub.chat_messages("chat-a", 10).unwrap();
+        let rows_b = hub.chat_messages("chat-b", 10).unwrap();
+        assert_eq!(rows_a.len(), 1);
+        assert_eq!(rows_b.len(), 1);
+        assert_eq!(rows_a[0].content, "甲改过的台词");
+        assert_eq!(rows_b[0].content, "乙的台词");
+
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }
