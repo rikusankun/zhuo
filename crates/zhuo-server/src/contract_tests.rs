@@ -418,3 +418,77 @@ fn backup_script_is_utf8_with_bom() {
         "tools/shutong.ps1 开头要有 UTF-8 BOM，否则 PowerShell 5.1 会按 GBK 解码并解析失败"
     );
 }
+
+/// 备份根要和源根分开：`-BackupRoot` 传了写那儿，不传还是 `<源根>\.backups`。
+///
+/// 演练时必须能把备份写到别处：否则备份快照会落在源仓库里，
+/// 一轮备份就把源目录搅了，谈不上「源一寸不动」。
+#[test]
+fn backup_script_has_a_separate_backup_root() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("[string]$BackupRoot"),
+        "脚本要有 -BackupRoot 参数"
+    );
+    assert!(
+        src.contains("Join-Path $Root '.backups'"),
+        "不传 -BackupRoot 时的默认位置必须还是 <源根>\\.backups"
+    );
+    assert!(
+        src.contains("$BackupRootPath"),
+        "备份根要算成一个变量，源根和备份根分开用"
+    );
+}
+
+/// 备份范围：迁移期留下的旧目录要留，`_vault_snapshots` 明确排除。
+///
+/// `_vault_snapshots` 是 vault 自己的快照，备份套备份会指数级膨胀。
+#[test]
+fn backup_scope_covers_legacy_dirs_and_excludes_vault_snapshots() {
+    let src = repo_file("tools/shutong.ps1");
+    for dir in ["data/_legacy", "data/_link_backup", "data/_review"] {
+        assert!(
+            src.contains(dir),
+            "备份范围要包含 {dir}（迁移期留下的旧数据，丢了回不来）"
+        );
+    }
+    assert!(
+        src.contains("$BackupExclude"),
+        "要有一份明确的排除表，别只靠「没写进范围」这种隐式排除"
+    );
+    assert!(
+        src.contains("data/_vault_snapshots"),
+        "排除表里要写明 _vault_snapshots（备份套备份会膨胀）"
+    );
+}
+
+/// 清单要记目录项，空目录才能恢复回来。
+///
+/// 只记文件的话，恢复出来会缺一堆空目录骨架（vault 的分类目录、用户手工建的空文件夹）。
+#[test]
+fn manifest_records_directories() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(src.contains("Get-ScopeDirs"), "要有收集目录项的函数");
+    assert!(src.contains("dirs"), "清单里要有 dirs 字段记目录项");
+}
+
+/// restore 只能在**目标目录**里清 `-wal`/`-shm`，源目录永远不碰。
+///
+/// 伴生文件是运行时残留：带着旧副本去开库不如让 SQLite 自己重建。
+/// 但源目录（仓库、快照）删了就真丢数据了。
+#[test]
+fn restore_cleans_sidecars_only_in_the_target() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("*-wal") && src.contains("*-shm"),
+        "要认得 SQLite 的伴生文件"
+    );
+    assert!(
+        src.contains("Get-ChildItem -LiteralPath $target -Recurse -File -Force -Filter $pattern"),
+        "伴生文件的搜索范围必须限定在目标目录 $target 里"
+    );
+    assert!(
+        src.contains("Remove-Item -LiteralPath $f.FullName"),
+        "只删搜出来的那几份"
+    );
+}
