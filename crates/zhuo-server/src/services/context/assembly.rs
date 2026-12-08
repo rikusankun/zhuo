@@ -24,10 +24,70 @@ pub struct AssembledPrompt {
 }
 
 /// 组装本轮 prompt。超出预算返回给前端看的错误。
+///
+/// 检索块注入的开关读环境变量（默认关），行为见 [`RetrievalInjection`]。
 pub fn build(
     view: &ChatView,
     message: &str,
     context_tokens: Option<u32>,
+) -> Result<AssembledPrompt, String> {
+    build_with(
+        view,
+        message,
+        context_tokens,
+        RetrievalInjection::from_env(),
+    )
+}
+
+/// 检索块注入开关的环境变量名。
+pub const ENV_INJECT_RETRIEVAL: &str = "ZHUO_INJECT_RETRIEVAL";
+
+/// 检索块什么时候进提示词。
+///
+/// - [`RetrievalInjection::Cadence`]：**默认**。检索块跟着背景块的节奏走——
+///   只在 `needs_context` 命中的轮次（开场前两轮、每 6 轮一次，
+///   或本轮是指代句/极短句）。**与引入这个开关之前逐字节一致**：
+///   关掉开关，提示词一个字节都不变。
+/// - [`RetrievalInjection::Always`]：每一轮都注入检索块。提要、实体档案、
+///   角色状态仍按原节奏（还是 `needs_context` 说了算），
+///   只有检索块不再被挡住。
+///
+/// 开关是环境变量，不是设置项：设 `ZHUO_INJECT_RETRIEVAL=1` 打开，
+/// 去掉变量或设成 `0`/`off` 就回到默认（关）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetrievalInjection {
+    Cadence,
+    Always,
+}
+
+impl RetrievalInjection {
+    /// 读环境变量定开关。**默认关**：变量没设就是 [`RetrievalInjection::Cadence`]。
+    pub fn from_env() -> Self {
+        Self::from_env_value(std::env::var(ENV_INJECT_RETRIEVAL).ok().as_deref())
+    }
+
+    /// 纯函数版：给定环境变量的值算出模式。测试直接调它，不去动进程环境。
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        match value {
+            Some(v)
+                if matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "on" | "yes"
+                ) =>
+            {
+                Self::Always
+            }
+            _ => Self::Cadence,
+        }
+    }
+}
+
+/// 组装本轮 prompt，并把注入模式显式传进来（测试与回放用这个）。
+pub fn build_with(
+    view: &ChatView,
+    message: &str,
+    context_tokens: Option<u32>,
+    injection: RetrievalInjection,
 ) -> Result<AssembledPrompt, String> {
     let persona = view
         .persona
@@ -41,19 +101,25 @@ pub fn build(
     let mut history_with_examples = examples.clone();
     history_with_examples.extend(view.history.iter().cloned());
 
-    let retrieval = merge_context(
-        view.recap.as_deref(),
-        view.entity.as_deref(),
-        retrieval_block(&view.hits),
-    );
     // 背景块只在需要的那一轮注入：它每轮都变，一注入就要重新预填几百 token；
     // 不注入的轮次只有一句新话，llama-server 能直接续上缓存，首字压到几百毫秒。
     let inject = needs_context(view.history.len(), message);
-    let (retrieval, state) = if inject {
-        (retrieval, view.state.as_deref())
-    } else {
-        (None, None)
+    // 检索块与背景块的节奏解耦：Cadence（默认）跟背景块一起，
+    // Always 则每一轮都带检索块。Cadence 分支与开关引入之前逐字节一致。
+    let hits_block = match injection {
+        RetrievalInjection::Cadence if !inject => None,
+        _ => retrieval_block(&view.hits),
     };
+    let (recap, entity, state) = if inject {
+        (
+            view.recap.as_deref(),
+            view.entity.as_deref(),
+            view.state.as_deref(),
+        )
+    } else {
+        (None, None, None)
+    };
+    let retrieval = merge_context(recap, entity, hits_block);
 
     let messages = assemble_rag_messages_with_budget(
         &system,

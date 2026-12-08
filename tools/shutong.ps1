@@ -1,17 +1,28 @@
-# 书童 · Zhuo 开发工作流体检脚本
+﻿# 书童 · Zhuo 开发工作流体检脚本
 # 只读为主；唯一会写盘的是 -Mode backup（复制到 .backups）和基线计数。
-# 用法：pwsh tools/shutong.ps1 -Mode start|done|audit|backup
+# 用法：pwsh tools/shutong.ps1 -Mode start|done|audit|backup|restore
 
 [CmdletBinding()]
 param(
-    [ValidateSet('start', 'done', 'audit', 'backup')]
+    [ValidateSet('start', 'done', 'audit', 'backup', 'restore')]
     [string]$Mode = 'start',
     [switch]$SkipTest,
-    [switch]$Clippy
+    [switch]$Clippy,
+    # 仓库根目录（默认是脚本所在的仓库）。备份到别处、或跑测试时用。
+    [string]$Root = '',
+    # 快照目录名（默认按时间戳）。要固定名字时用。
+    [string]$Stamp = '',
+    # restore 的目标目录（默认 .backups\restore\<快照名>）
+    [string]$Target = ''
 )
 
 $ErrorActionPreference = 'Continue'
-$Root = Split-Path -Parent $PSScriptRoot
+if ($Root) {
+    $Root = (Resolve-Path -LiteralPath $Root).Path
+} else {
+    $Root = Split-Path -Parent $PSScriptRoot
+}
+$Root = $Root.TrimEnd('\')
 Set-Location -LiteralPath $Root
 
 $Cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
@@ -177,14 +188,12 @@ function Show-Audit {
 }
 
 function Show-Backup {
-    Write-Host "`n=== 书童 · 备份源码 ===" -ForegroundColor Cyan
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $dest = Join-Path $Root ".backups\$stamp"
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Write-Host "`n=== 书童 · 备份 ===" -ForegroundColor Cyan
+    $stamp = if ($Stamp) { $Stamp } else { Get-Date -Format 'yyyyMMdd-HHmmss' }
 
     # 数据也要备份：全局库（zhuo-global.db）装着长期记忆和会话索引，
-    # 删了只能从 Markdown 重建，但重建会丢掉库里那些没写进 md 的细节。
-    # per-chat 库（data\chats\<会话>\chat.db）装着每段对话的原文，同样要留。
+    # per-chat 库（data\chats\<会话>\chat.db）装着每段对话的原文，
+    # data\vault 是 Markdown 真相源（正文与设定笔记）——三样都要留。
     #
     # 拷贝前先让服务把 WAL 落回主库（checkpoint）：库里开着 WAL，最近写的数据
     # 还躺在 zhuo-global.db-wal 里，只拷 .db 文件会漏掉这些数据。
@@ -196,23 +205,247 @@ function Show-Backup {
     } catch {
         Write-Host "服务没在跑，跳过 WAL checkpoint（备份会把 -wal 文件一起拷走）。" -ForegroundColor DarkGray
     }
-    $items = @('crates', 'docs', 'tools', 'Cargo.toml', 'Cargo.lock', 'README.md', 'data/global', 'data/chats')
+
+    $snap = New-Snapshot $Root $stamp $BackupItems
+    $size = (Get-ChildItem -LiteralPath $snap.Dest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
+    Write-Host ("已备份到 {0}（{1:N1} MB，{2} 快照）" -f $snap.Dest, $size, $snap.Kind) -ForegroundColor Green
+    Write-Host ("本次拷了 {0} 个文件，跳过 {1} 个没变过的（按 mtime 增量）。" -f $snap.Copied, $snap.Skipped)
+    if ($snap.Kind -eq 'delta') {
+        Write-Host "这一份是增量快照，基座是 $($snap.Base)。要单独恢复用 -Mode restore。" -ForegroundColor DarkGray
+    }
+    $removed = Remove-OldSnapshots $Root $KeepSnapshots
+    if ($removed.Count -gt 0) {
+        Write-Host ("按只留最近 {0} 份的规矩，清掉了：{1}" -f $KeepSnapshots, ($removed -join ', ')) -ForegroundColor DarkGray
+    }
+    Write-Host "data\global（长期记忆 + 会话索引）和 data\chats（对话原文）已包含在备份里。"
+    Write-Host "data\vault（Markdown 真相源）这轮也进备份了。"
+    Write-Host "恢复：pwsh tools/shutong.ps1 -Mode restore -Stamp <快照名> -Target <目录>"
+    Write-Host ""
+}
+
+# ---------- 备份的零件 ----------
+#
+# 快照长这样：
+#   .backups\<时间戳>\manifest.json   这一份的清单（哪些文件、mtime、是不是拷过来的）
+#   .backups\<时间戳>\<相对路径>       真正拷过来的文件
+#
+# 第一份是完整快照，之后每一份都是**增量**：只拷「和上一份相比变了」的文件
+# （按 mtime + 大小比），没变的靠恢复链从基座里取。
+# 删掉太老的快照时，会先把依赖它的子快照提升成完整快照，链不会断。
+
+# 备份范围：源码 + 数据。data\vault 是 Markdown 真相源，也在里面。
+$BackupItems = @('crates', 'docs', 'tools', 'Cargo.toml', 'Cargo.lock', 'README.md', 'data/global', 'data/chats', 'data/vault')
+
+# 只留最近几份快照：全量留着会把盘写满。
+$KeepSnapshots = 7
+
+function Get-SnapshotDirs($root) {
+    $dir = Join-Path $root '.backups'
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+}
+
+function Read-Manifest($dir) {
+    $path = Join-Path $dir 'manifest.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Write-Json($path, $obj) {
+    $json = $obj | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# 清单变成「路径 → 条目」的表：比一个文件一个文件地扫快得多。
+function Get-ManifestMap($manifest) {
+    $map = @{}
+    if (-not $manifest) { return $map }
+    foreach ($f in $manifest.files) { $map[$f.path] = $f }
+    return $map
+}
+
+# 备份范围里的所有文件（相对路径 + mtime + 大小）。
+function Get-ScopeFiles($root, $items) {
+    $out = @()
     foreach ($i in $items) {
-        $src = Join-Path $Root $i
-        if (Test-Path -LiteralPath $src) {
-            Copy-Item -LiteralPath $src -Destination $dest -Recurse -Force
+        $src = Join-Path $root $i
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        if (Test-Path -LiteralPath $src -PathType Container) {
+            foreach ($f in (Get-ChildItem -LiteralPath $src -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                $out += [pscustomobject]@{
+                    Rel   = $f.FullName.Substring($root.Length).TrimStart('\').Replace('\', '/')
+                    Full  = $f.FullName
+                    MTime = $f.LastWriteTimeUtc
+                    Size  = $f.Length
+                }
+            }
+        } else {
+            $f = Get-Item -LiteralPath $src -Force
+            $out += [pscustomobject]@{
+                Rel   = $i.Replace('\', '/')
+                Full  = $f.FullName
+                MTime = $f.LastWriteTimeUtc
+                Size  = $f.Length
+            }
         }
     }
-    $size = (Get-ChildItem -LiteralPath $dest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
-    Write-Host ("已备份到 {0}（{1:N1} MB）" -f $dest, $size) -ForegroundColor Green
-    Write-Host "data\vault 是 md 文件，属于你自己的内容，不在这里；需要时单独拷。"
-    Write-Host "data\global（长期记忆 + 会话索引）和 data\chats（对话原文）已包含在备份里。"
+    return $out
+}
 
-    $all = Get-ChildItem -LiteralPath (Join-Path $Root '.backups') -Directory | Sort-Object Name -Descending
-    if ($all.Count -gt 10) {
-        Write-Host ("`n注意：已有 {0} 份备份，建议删掉最老的几份。" -f $all.Count) -ForegroundColor Yellow
+# 这个文件要不要拷：基座的清单里没有、mtime 更新、或者大小变了才拷。
+#
+# 比的是**基座的清单**而不是基座目录：增量快照目录里只有变过的文件，
+# 拿目录比会把没变的文件误判成「要拷」。
+function Test-NeedsCopy($baseMap, $file) {
+    if (-not $baseMap -or $baseMap.Count -eq 0) { return $true }
+    if (-not $baseMap.ContainsKey($file.Rel)) { return $true }
+    $entry = $baseMap[$file.Rel]
+    if ([int64]$entry.size -ne [int64]$file.Size) { return $true }
+    if ([datetime]$entry.mtime -lt $file.MTime) { return $true }
+    return $false
+}
+
+function New-Snapshot($root, $stamp, $items) {
+    $backupRoot = Join-Path $root '.backups'
+    New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+    $snaps = Get-SnapshotDirs $root
+    $base = $null
+    if ($snaps.Count -gt 0) { $base = $snaps[-1].FullName }
+    $baseManifest = if ($base) { Read-Manifest $base } else { $null }
+    $baseMap = Get-ManifestMap $baseManifest
+
+    $dest = Join-Path $backupRoot $stamp
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+
+    $files = Get-ScopeFiles $root $items
+    $manifestFiles = @()
+    $copied = 0
+    $skipped = 0
+    foreach ($f in $files) {
+        $need = Test-NeedsCopy $baseMap $f
+        if ($need) {
+            $dst = Join-Path $dest ($f.Rel.Replace('/', '\'))
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            Copy-Item -LiteralPath $f.Full -Destination $dst -Force
+            $copied++
+        } else {
+            $skipped++
+        }
+        $manifestFiles += [pscustomobject]@{
+            path   = $f.Rel
+            mtime  = $f.MTime.ToString('o')
+            size   = $f.Size
+            copied = $need
+        }
     }
-    Write-Host ""
+    $manifest = [ordered]@{
+        stamp   = $stamp
+        kind    = $(if ($base) { 'delta' } else { 'full' })
+        base    = $(if ($base) { Split-Path -Leaf $base } else { $null })
+        created = (Get-Date).ToUniversalTime().ToString('o')
+        scope   = $items
+        files   = $manifestFiles
+    }
+    Write-Json (Join-Path $dest 'manifest.json') $manifest
+    return [pscustomobject]@{
+        Dest    = $dest
+        Kind    = $manifest.kind
+        Base    = $manifest.base
+        Copied  = $copied
+        Skipped = $skipped
+    }
+}
+
+# 把子快照提升成完整快照：基座要删了，先把基座里「没变过」的文件搬过来。
+function Promote-ToFull($childDir, $baseDir) {
+    $m = Read-Manifest $childDir
+    if (-not $m) { return }
+    foreach ($f in $m.files) {
+        if ($f.copied) { continue }
+        $src = Join-Path $baseDir ($f.path.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+        $dst = Join-Path $childDir ($f.path.Replace('/', '\'))
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        $f.copied = $true
+    }
+    $m.kind = 'full'
+    $m.base = $null
+    Write-Json (Join-Path $childDir 'manifest.json') $m
+}
+
+# 只留最近 $keep 份：删之前先把依赖它的子快照提升成完整快照，链不能断。
+function Remove-OldSnapshots($root, $keep) {
+    $removed = @()
+    $snaps = Get-SnapshotDirs $root
+    while ($snaps.Count -gt $keep) {
+        $oldest = $snaps[0]
+        $name = $oldest.Name
+        foreach ($child in $snaps) {
+            if ($child.Name -eq $name) { continue }
+            $m = Read-Manifest $child.FullName
+            if ($m -and $m.base -eq $name) { Promote-ToFull $child.FullName $oldest.FullName }
+        }
+        Remove-Item -LiteralPath $oldest.FullName -Recurse -Force
+        $removed += $name
+        $snaps = Get-SnapshotDirs $root
+    }
+    return $removed
+}
+
+# 恢复：顺着清单的 base 往上找，排出「最早 → 最晚」的链，一份一份套上去。
+function Show-Restore($root, $stamp, $target) {
+    $backupRoot = Join-Path $root '.backups'
+    if (-not (Test-Path -LiteralPath $backupRoot)) { throw '没有 .backups 目录，没什么可恢复的。' }
+    if (-not $stamp) {
+        $snaps = Get-SnapshotDirs $root
+        if ($snaps.Count -eq 0) { throw '没有快照。' }
+        $stamp = $snaps[-1].Name
+    }
+    if (-not $target) { $target = Join-Path $backupRoot "restore\$stamp" }
+    $target = [System.IO.Path]::GetFullPath($target).TrimEnd('\')
+
+    $chain = @()
+    $cur = $stamp
+    while ($cur) {
+        $dir = Join-Path $backupRoot $cur
+        $m = Read-Manifest $dir
+        if (-not $m) { throw "快照 $cur 缺 manifest.json，恢复不了。" }
+        $chain += [pscustomobject]@{ Dir = $dir; Manifest = $m }
+        $cur = $m.base
+    }
+    $ordered = @()
+    for ($i = $chain.Count - 1; $i -ge 0; $i--) { $ordered += $chain[$i] }
+
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    $copied = 0
+    foreach ($snap in $ordered) {
+        foreach ($f in $snap.Manifest.files) {
+            if (-not $f.copied) { continue }
+            $src = Join-Path $snap.Dir ($f.path.Replace('/', '\'))
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+            $dst = Join-Path $target ($f.path.Replace('/', '\'))
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+            $copied++
+        }
+    }
+    # 最新一份清单决定最终文件集：源端已经删掉的文件不要跟着回来
+    $keep = @{}
+    foreach ($f in $ordered[-1].Manifest.files) { $keep[$f.path] = $true }
+    $dropped = 0
+    foreach ($f in (Get-ChildItem -LiteralPath $target -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        $rel = $f.FullName.Substring($target.Length).TrimStart('\').Replace('\', '/')
+        if (-not $keep.ContainsKey($rel)) { Remove-Item -LiteralPath $f.FullName -Force; $dropped++ }
+    }
+    $chainNames = ($ordered | ForEach-Object { $_.Manifest.stamp }) -join ' → '
+    Write-Host ("已恢复 {0}（{1} 个文件，快照链 {2}）" -f $target, $copied, $chainNames) -ForegroundColor Green
+    if ($dropped -gt 0) { Write-Host ("清理了 {0} 个源端已删除的文件。" -f $dropped) -ForegroundColor DarkGray }
 }
 
 switch ($Mode) {
@@ -220,4 +453,5 @@ switch ($Mode) {
     'done' { Show-Done }
     'audit' { Show-Audit }
     'backup' { Show-Backup }
+    'restore' { Show-Restore $Root $Stamp $Target }
 }

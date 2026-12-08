@@ -16,6 +16,8 @@
 //!   ZHUO_PORT       监听端口（默认 1120）
 //!   ZHUO_NO_USAGE=1 不请求 stream_options.include_usage
 //!   ZHUO_DIST       前端产物目录（默认找 ./dist 或 exe 同级 dist；找到就直接托管）
+//!   ZHUO_INJECT_RETRIEVAL 检索块注入开关（**默认关**；设 1/true/on/yes 才每轮都注入检索块，
+//!                      不设则只在 needs_context 命中的轮次注入 = 与开关引入前一致）
 
 mod config;
 mod history_formatter;
@@ -28,6 +30,15 @@ pub mod services;
 mod state;
 mod static_files;
 mod system_prompt;
+
+#[cfg(test)]
+mod assembly_injection;
+
+#[cfg(test)]
+mod assembly_replay;
+
+#[cfg(test)]
+mod backup_e2e;
 
 #[cfg(test)]
 mod contract_tests;

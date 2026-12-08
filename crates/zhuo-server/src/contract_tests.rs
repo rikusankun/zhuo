@@ -303,7 +303,6 @@ fn backup_script_covers_the_memory_database() {
 }
 
 /// 备份脚本必须**先**把 WAL 落回主库，再拷库。
-///
 /// 库里开着 WAL，最近写的数据还躺在 `zhuo-global.db-wal` 里。
 /// 只拷 `.db` 文件 = 备份里少掉这些数据，回滚之后记忆缺一截。
 /// 顺序也不能反：先拷后 checkpoint 等于白 checkpoint。
@@ -337,5 +336,85 @@ fn memory_rebuild_entry_point_is_exposed() {
     assert!(
         src.contains("export_memories"),
         "要有导出长期记忆的入口，这是记忆唯一的第二条路"
+    );
+}
+
+/// 备份范围里必须有 `data/vault`：它是 Markdown 真相源（正文与设定笔记）。
+///
+/// 漏了这个目录 = 备份出来的数据里没有原文，只有索引，删库后恢复不出东西。
+#[test]
+fn backup_scope_includes_the_vault() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("'data/vault'"),
+        "备份范围要包含 data/vault（Markdown 真相源）"
+    );
+}
+
+/// 备份必须按 mtime 做增量，不能每次全量复制。
+///
+/// 全量复制会把盘写满：源码 + 三个数据目录每轮全拷，几份就撑爆。
+#[test]
+fn backup_is_incremental_by_mtime() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("$KeepSnapshots"),
+        "脚本里要有「只留最近几份」的开关"
+    );
+    assert!(
+        src.contains("LastWriteTimeUtc") || src.contains("MTime"),
+        "增量判断要靠文件的 mtime"
+    );
+    assert!(
+        src.contains("Test-NeedsCopy"),
+        "要有「这个文件要不要拷」的判断，别每轮全量复制"
+    );
+}
+
+/// 只留最近 7 份快照：再多就把盘写满了。
+#[test]
+fn backup_keeps_at_most_seven_snapshots() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("$KeepSnapshots = 7"),
+        "快照保留数要钉在 7 份，脚本里改了这里也要跟着改断言"
+    );
+}
+
+/// 快照要能自己恢复：每份带清单，删老快照时把子快照提升成完整快照。
+///
+/// 只留一堆散文件不算备份——没有清单就不知道哪份新哪份旧，
+/// 基座被删了就恢复不出来。
+#[test]
+fn snapshots_carry_a_manifest_and_a_restore_path() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("manifest.json"),
+        "每份快照要带 manifest.json（哪些文件、mtime、是不是拷过来的）"
+    );
+    assert!(
+        src.contains("Promote-ToFull"),
+        "删掉基座之前要把依赖它的子快照提升成完整快照，链不能断"
+    );
+    assert!(
+        src.contains("Show-Restore"),
+        "要有恢复入口，能顺着清单的 base 链把快照还原出来"
+    );
+}
+
+/// 脚本必须是 **UTF-8 带 BOM**。
+///
+/// Windows PowerShell 5.1 读没有 BOM 的 .ps1 时按系统 ANSI 代码页（这台机器是
+/// GBK）解码：UTF-8 的中文字节会被拆成乱码，个别字节还会把源码里的 `{` `}`
+/// 吃掉，直接变成 ParserError。带 BOM 就按 UTF-8 读，中文也不会花。
+#[test]
+fn backup_script_is_utf8_with_bom() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("tools/shutong.ps1");
+    let bytes = std::fs::read(&path).expect("读得到备份脚本");
+    assert!(
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "tools/shutong.ps1 开头要有 UTF-8 BOM，否则 PowerShell 5.1 会按 GBK 解码并解析失败"
     );
 }
