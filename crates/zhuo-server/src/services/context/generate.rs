@@ -217,15 +217,19 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 for token in ["{{char}}", "{{Char}}", "{{CHAR}}"] {
                     processed = processed.replace(token, &char_name);
                 }
-                if let Err(e) = persist::commit_turn(
-                    &st2,
-                    &chat_id,
-                    &card_key,
-                    &input,
-                    &processed,
+                // 落库是阻塞 IO（SQLite + 文件），不能占着 worker：
+                // busy_timeout 5 秒时，一次抢锁失败就能让整个 runtime 排队。
+                if let Err(e) = persist::commit_turn_blocking(
+                    st2.clone(),
+                    chat_id.clone(),
+                    card_key.clone(),
+                    input.clone(),
+                    processed.clone(),
                     expected_last_id,
                     regenerate,
-                ) {
+                )
+                .await
+                {
                     let _ = tx.send(
                         serde_json::json!({ "error": format!("保存对话失败：{e:#}") }).to_string(),
                     );

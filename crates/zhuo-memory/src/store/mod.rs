@@ -51,6 +51,24 @@ impl MemoryStore {
         Ok(me)
     }
 
+    /// 只读连接：给「读」再开一个句柄，读写不再互相排队。
+    ///
+    /// 全局库是单连接 + 单锁（`Arc<Mutex<MemoryStore>>`）。rusqlite 的
+    /// `Connection` 是 `Send` 但不是 `Sync`，所以 `RwLock` 用不上，
+    /// 要并发读只能靠第二条连接。WAL 模式下读者不挡写者、写者不挡读者；
+    /// 写仍然是单写者（SQLite 本身的限制，连接池也改不了）。
+    ///
+    /// 这个连接只读：不建表、不迁移、不写。`journal_mode` 也不动——
+    /// 它是库文件头里的持久属性，主连接已经设成 WAL 了。
+    pub fn open_reader(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let conn = Connection::open(path)
+            .with_context(|| format!("open sqlite reader: {}", path.display()))?;
+        conn.execute_batch("PRAGMA busy_timeout=5000;")
+            .context("configure sqlite reader")?;
+        Ok(Self { conn })
+    }
+
     pub fn init_schema(&self) -> Result<()> {
         self.conn
             .execute_batch(SCHEMA_SQL)

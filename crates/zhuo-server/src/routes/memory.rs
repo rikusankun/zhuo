@@ -4,7 +4,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use zhuo_memory::MemoryHit;
+use zhuo_memory::{MemoryHit, MemoryStore};
 
 use crate::routes::{bad_request, conflict, internal, not_found, ok_json};
 use crate::services::memory_service::{self, MemoryQuery, SummaryOutcome};
@@ -42,6 +42,23 @@ fn memory_payload(hits: &[MemoryHit]) -> Value {
     })
 }
 
+/// 取记忆库的读句柄：有只读连接就用它（读写不互相排队），没有就用主连接。
+///
+/// 全局库是单连接 + 单锁。后台提取写记忆时，聊天读设置/读记忆要排在写后面；
+/// 有了这条只读连接就不用排。开不出来时（内存测试库）行为不变。
+fn with_memory_reader<T>(st: &ServerState, f: impl FnOnce(&MemoryStore) -> T) -> T {
+    match &st.memory_reader {
+        Some(reader) => {
+            let guard = reader.lock().unwrap_or_else(|e| e.into_inner());
+            f(&guard)
+        }
+        None => {
+            let guard = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+            f(&guard)
+        }
+    }
+}
+
 /// POST /api/memories — manually add a memory card.
 pub async fn add_memory(
     State(st): State<ServerState>,
@@ -70,8 +87,10 @@ pub async fn search_memories(
     // 先算未处理条数（会锁全局库与会话库），再取全局库句柄，避免同一把锁重入。
     // 口径只走 hub 一处：以前这里自己写了一遍「遍历会话累加」，和提取侧各算各的。
     let unprocessed = st.hub.card_unprocessed_count(&key).unwrap_or(0);
-    let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-    match memory_service::query_memories(&store, &key, &query, limit, unprocessed) {
+    let result = with_memory_reader(&st, |store| {
+        memory_service::query_memories(store, &key, &query, limit, unprocessed)
+    });
+    match result {
         Ok(MemoryQuery::Recent {
             total,
             uncertain,
@@ -110,6 +129,29 @@ pub async fn delete_memory(
         Ok((_, total)) => ok_json(json!({"ok": true, "total": total})),
         Err(e) => internal(format!("{e:#}")),
     }
+}
+
+/// GET /api/memories/export?card= —— 把某个角色的长期记忆导成 JSON
+///
+/// 记忆只存在全局库里，导出是它唯一的第二条路：库坏了、换机器了，
+/// 至少还有一份能看能存的副本。
+pub async fn export_memories(
+    State(st): State<ServerState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
+    let rows = match with_memory_reader(&st, |store| {
+        memory_service::export_memories(store, &key, 5000)
+    }) {
+        Ok(rows) => rows,
+        Err(e) => return internal(format!("{e:#}")),
+    };
+    ok_json(json!({
+        "ok": true,
+        "card": key,
+        "total": rows.len(),
+        "memories": rows,
+    }))
 }
 
 /// POST /api/summarize — manually trigger memory extraction.

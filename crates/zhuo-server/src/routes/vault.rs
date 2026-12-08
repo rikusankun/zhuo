@@ -192,31 +192,79 @@ fn sync_worldbook_to_shelf(st: &ServerState) -> usize {
 }
 
 /// 清理孤儿书：会话已经不在了，库里的目录移进回收站。
-pub fn prune_orphan_books(st: &ServerState) -> usize {
-    let Ok(chats) = st.hub.list_chats(None) else {
-        return 0;
-    };
-    let mut expected: Vec<String> = Vec::new();
-    for c in &chats {
-        expected.push(zhuo_memory::vault::Vault::book_key(&c.title, &c.id));
-        // 迁移前的纯标题目录也算数：还没迁移完的书不该被当成孤儿收走
-        expected.push(zhuo_memory::vault::Vault::legacy_book_name(&c.title));
-    }
-    let vault = st.hub.vault();
-    let Ok(books) = vault.list_books() else {
-        return 0;
-    };
-    let mut n = 0;
-    for (name, _) in books {
-        if !expected.iter().any(|e| e == &name) {
-            match vault.trash_book(&name) {
-                Ok(true) => n += 1,
-                Ok(false) => {}
-                Err(e) => tracing::warn!("[vault] 旧书 {name} 没能移进 _回收站：{e:#}"),
-            }
+///
+/// 判定规则在 `StoreHub::prune_orphan_books` 里：**没有归属证据的书一律不删**，
+/// 只在目录里留一份说明。这里只做转发。
+pub fn prune_orphan_books(st: &ServerState) -> zhuo_memory::PruneReport {
+    match st.hub.prune_orphan_books() {
+        Ok(report) => report,
+        Err(e) => {
+            tracing::warn!("[vault] 清理孤儿书失败(已跳过): {e:#}");
+            zhuo_memory::PruneReport::default()
         }
     }
-    n
+}
+
+/// 启动同步的结果。
+#[derive(Debug, Clone, Default)]
+pub struct StartupSync {
+    pub import: zhuo_memory::ImportReport,
+    pub prune: zhuo_memory::PruneReport,
+    /// 索引空了以后从 Markdown 补回的会话数
+    pub rebuilt: usize,
+}
+
+/// 启动时的同步：**先回灌，再清理**。
+///
+/// 顺序反了就会删掉用户的东西：老实现是先 prune 再 import，库里还没回灌的
+/// 状态一律按「会话已删」处理，Obsidian 里手写的书当场消失。现在先把
+/// Markdown 的内容认回索引，认得出的书都保住；实在没主的书只留标记不删。
+///
+/// 索引整个空了（全局库被删过）时，先按 frontmatter 把会话索引搭回来，
+/// 否则回灌认不出任何会话，后面那步清理也就没依据了。
+pub fn startup_sync(st: &ServerState) -> StartupSync {
+    let mut out = StartupSync::default();
+    // 索引空了 = 全局库被删过：先按 Markdown 重建索引
+    match st.hub.list_chats(None) {
+        Ok(chats) if chats.is_empty() => match st.hub.rebuild_chat_index_from_vault() {
+            Ok(report) => {
+                out.rebuilt = report.created;
+                if report.created > 0 {
+                    tracing::info!(
+                        chats = report.created,
+                        "全局库是空的：已按 Markdown 重建会话索引"
+                    );
+                }
+            }
+            Err(e) => tracing::warn!("[vault] 从 Markdown 重建会话索引失败(已跳过): {e:#}"),
+        },
+        Ok(_) => {}
+        Err(e) => tracing::warn!("[vault] 读会话索引失败(已跳过): {e:#}"),
+    }
+    // 先回灌：Markdown 里改过、加过的正文合并回索引
+    match st.hub.import_from_vault() {
+        Ok(report) => {
+            if report.changed() {
+                tracing::info!(
+                    inserted = report.inserted,
+                    updated = report.updated,
+                    files = report.files,
+                    "启动回灌完成"
+                );
+            }
+            out.import = report;
+        }
+        Err(e) => tracing::warn!("[vault] 启动回灌失败(已跳过): {e:#}"),
+    }
+    // 再清理：这时候索引才是可信的
+    out.prune = prune_orphan_books(st);
+    if !out.prune.trashed.is_empty() {
+        tracing::info!(
+            books = out.prune.trashed.len(),
+            "启动清理：已删会话的旧目录移进 _回收站"
+        );
+    }
+    out
 }
 
 /// GET /api/vault —— 当前库位置与规模
@@ -270,6 +318,44 @@ pub async fn import_vault(State(st): State<ServerState>) -> Response {
         })),
         Err(e) => internal(format!("{e:#}")),
     }
+}
+
+/// POST /api/vault/rebuild —— 从 Markdown 重建索引与长期记忆
+///
+/// 长期记忆只存在 `zhuo-global.db` 里，库被删了就没了。这个接口是恢复入口：
+/// 会话索引、正文、长期记忆都能按盘上的 Markdown 重新搭一遍。
+///
+/// 重跑是幂等的：同一条事实不会写出两行（唯一索引兜着）。
+pub async fn rebuild_vault(State(st): State<ServerState>) -> Response {
+    // 全量重建要扫整个库、读每个文件，是阻塞 IO：放阻塞池，别卡住 worker
+    let hub = st.hub.clone();
+    let report = match tokio::task::spawn_blocking(move || hub.rebuild_from_vault()).await {
+        Ok(Ok(report)) => report,
+        Ok(Err(e)) => return internal(format!("{e:#}")),
+        Err(e) => return internal(format!("重建任务异常退出：{e}")),
+    };
+    ok_json(json!({
+        "ok": true,
+        "index": {
+            "created": report.index.created,
+            "chats": report.index.chats,
+            "skipped": report.index.skipped,
+        },
+        "import": {
+            "files": report.import.files,
+            "inserted": report.import.inserted,
+            "updated": report.import.updated,
+            "unmatched": report.import.unmatched,
+            "failed": report.import.failed,
+        },
+        "memories": {
+            "books": report.memories.books,
+            "inserted": report.memories.inserted,
+            "unmatched": report.memories.unmatched,
+            "failed": report.memories.failed,
+        },
+        "vault": vault_info(&st),
+    }))
 }
 
 /// POST /api/vault/reclassify { book, mapping: { "标题": "类目" } }
@@ -437,8 +523,8 @@ pub async fn export_vault(
                 None
             }
         };
-        // 已删掉的会话，书也一起收进回收站
-        let trashed = prune_orphan_books(&st);
+        // 已删掉的会话，书也一起收进回收站（没主的书只标记，不删）
+        let pruned = prune_orphan_books(&st);
         return match st.hub.export_all_md() {
             Ok((chats, messages)) => ok_json(json!({
                 "ok": true,
@@ -446,7 +532,8 @@ pub async fn export_vault(
                 "messages": messages,
                 "shelf_files": shelf_files,
                 "snapshot": snapshot,
-                "trashed": trashed,
+                "trashed": pruned.trashed,
+                "kept": pruned.kept,
                 "vault": vault_info(&st),
             })),
             Err(e) => internal(format!("{e:#}")),
@@ -461,5 +548,89 @@ pub async fn export_vault(
             "vault": vault_info(&st),
         })),
         Err(e) => internal(format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::Arc;
+    use zhuo_memory::{Layout, StoreHub};
+
+    /// 落盘的测试实例：库在临时目录里，手写的书、回收站都能验。
+    fn temp_state(tag: &str) -> ServerState {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_vault_route_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let layout = Layout::new(p);
+        layout.ensure_dirs().unwrap();
+        let hub = Arc::new(
+            StoreHub::open(layout, Path::new("/nonexistent/zhuo.db")).expect("打开测试库"),
+        );
+        ServerState::for_test_with_hub(hub)
+    }
+
+    /// 用户在 Obsidian 里手写的书，启动同步不能把它当孤儿清掉。
+    #[test]
+    fn startup_sync_keeps_hand_written_books() {
+        let st = temp_state("handwritten");
+        st.hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        st.hub
+            .add_chat_message("chat-a", "card-1", "user", "你好")
+            .unwrap();
+
+        // 手写的书：目录里有笔记，但没有会话标记
+        let hand = st.hub.vault().book_dir("手写书");
+        std::fs::create_dir_all(hand.join("角色")).unwrap();
+        let note = hand.join("角色").join("苏菲.md");
+        std::fs::write(
+            &note,
+            "---\ntype: entity\nbook: \"手写书\"\ncategory: \"角色\"\nname: \"苏菲\"\n---\n\n# 苏菲\n\n## 记忆\n\n- [关系] 苏菲 喜欢 咖啡 #角色\n",
+        )
+        .unwrap();
+
+        let out = startup_sync(&st);
+        assert!(note.is_file(), "手写的书不能被当成孤儿删掉");
+        assert!(
+            out.prune.trashed.is_empty(),
+            "没有书该被移进回收站：{:?}",
+            out.prune.trashed
+        );
+        assert!(
+            out.prune.kept.iter().any(|k| k == "手写书"),
+            "手写的书要留在保留名单里：{:?}",
+            out.prune.kept
+        );
+    }
+
+    /// 全局库被删过（索引空了）时，启动同步要按 Markdown 把会话补回来，
+    /// 书也得保住——先清后灌的老顺序会把它们全当孤儿清掉。
+    #[test]
+    fn startup_sync_rebuilds_a_wiped_index_and_keeps_the_books() {
+        let st = temp_state("wiped");
+        st.hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        st.hub
+            .add_chat_message("chat-a", "card-1", "user", "你好")
+            .unwrap();
+        let book = st.hub.vault().book_dir("甲_chat-a");
+        assert!(book.is_dir(), "正文要先落到 Markdown 上");
+
+        // 模拟全局库被删：会话索引空了
+        st.hub.global().delete_chat("chat-a").unwrap();
+        assert!(st.hub.list_chats(None).unwrap().is_empty());
+
+        let out = startup_sync(&st);
+        assert_eq!(out.rebuilt, 1, "索引要按 Markdown 补回来");
+        assert!(
+            st.hub
+                .list_chats(None)
+                .unwrap()
+                .iter()
+                .any(|c| c.id == "chat-a"),
+            "重建后会话要重新出现在索引里"
+        );
+        assert!(book.is_dir(), "书不能被清掉：索引先补回来，清理才有依据");
+        assert!(out.prune.trashed.is_empty(), "不该有书被清掉");
     }
 }

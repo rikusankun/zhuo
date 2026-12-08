@@ -227,10 +227,12 @@ async fn main() -> anyhow::Result<()> {
             "/api/memories/:id",
             axum::routing::delete(routes::memory::delete_memory),
         )
+        .route("/api/memories/export", get(routes::memory::export_memories))
         .route("/api/summarize", post(routes::memory::summarize))
         .route("/api/state", get(routes::get_state).put(routes::set_state))
         .route("/api/vault", get(routes::get_vault).put(routes::set_vault))
         .route("/api/vault/export", post(routes::export_vault))
+        .route("/api/vault/rebuild", post(routes::rebuild_vault))
         .route("/api/vault/reclassify", post(routes::reclassify_vault))
         .route("/api/vault/retag", post(routes::retag_vault))
         .route("/api/vault/entity-probe", post(routes::probe_entities))
@@ -257,25 +259,29 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(url = %format!("http://127.0.0.1:{port}"), "监听");
 
-    // 启动时顺手清一次：上次删除会话时被 Obsidian 占住、没移走的书
+    // 启动时顺手同步一次：先把 Markdown 回灌进索引，再清理孤儿目录
+    // （顺序反了会把用户手写的书当孤儿清掉，见 routes::vault::startup_sync）
     {
         let bg = st.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            let n = routes::vault::prune_orphan_books(&bg);
-            if n > 0 {
-                tracing::info!(books = n, "启动清理：已删会话的旧目录移进 _回收站");
+            // 扫盘 + 写库都是阻塞 IO：放阻塞池，别占着 worker
+            let sync =
+                match tokio::task::spawn_blocking(move || routes::vault::startup_sync(&bg)).await {
+                    Ok(sync) => sync,
+                    Err(e) => {
+                        tracing::warn!("[vault] 启动同步任务异常退出: {e}");
+                        return;
+                    }
+                };
+            if sync.rebuilt > 0 {
+                tracing::info!(chats = sync.rebuilt, "启动同步：已按 Markdown 补回会话索引");
             }
-            // 再把 Markdown 里改过、加过的地方补回索引（只增不删）
-            match bg.hub.import_from_vault() {
-                Ok(report) if report.changed() => tracing::info!(
-                    inserted = report.inserted,
-                    updated = report.updated,
-                    files = report.files,
-                    "启动回灌完成"
-                ),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(error = %format!("{e:#}"), "启动回灌失败(已跳过)"),
+            if !sync.prune.kept.is_empty() {
+                tracing::info!(
+                    books = sync.prune.kept.len(),
+                    "启动同步：无主的书已保留（目录里留了标记说明原因）"
+                );
             }
         });
     }

@@ -27,6 +27,38 @@ pub fn commit_turn(
     )
 }
 
+/// 异步上下文里的落库入口：整段丢进阻塞线程池。
+///
+/// 落库是 SQLite + 文件 IO，全是阻塞调用，SQLite 的 `busy_timeout` 还是 5 秒：
+/// 抢不到锁时这一调用会把线程堵满 5 秒。直接写在 async 上下文里，
+/// 堵住的是 tokio 的 worker —— 一条慢写就能让整台机器的请求排队。
+///
+/// 所以这里用 `spawn_blocking` 把它挪出 worker：worker 只负责等结果，
+/// 真正卡住的是阻塞池的线程（tokio 给它单独开了一百条）。
+pub async fn commit_turn_blocking(
+    st: ServerState,
+    chat_id: String,
+    card_key: String,
+    input: String,
+    processed: String,
+    expected_last_id: i64,
+    regenerate: bool,
+) -> anyhow::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        commit_turn(
+            &st,
+            &chat_id,
+            &card_key,
+            &input,
+            &processed,
+            expected_last_id,
+            regenerate,
+        )
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("落库任务异常退出：{e}"))?
+}
+
 /// 落库成功后踢一轮后台搬运。
 ///
 /// 前置条件：至少配了一个模型（后台模型留空即跟随主模型）。一个都没有才整段跳过。
@@ -80,4 +112,54 @@ fn needs_recap(st: &ServerState, chat_id: &str) -> bool {
         .with_chat(chat_id, |c| c.last_message_id())
         .unwrap_or(0);
     empty || last - upto >= 24
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// 落库阻塞时，runtime 不能跟着卡住。
+    ///
+    /// 单线程 runtime 上最容易看出差别：另一个线程占住全局库 300ms，
+    /// 落库要等它释放。如果落库直接跑在 runtime 线程上，这 300ms 里
+    /// 连一个 `sleep(50ms)` 都调度不了——线上表现就是所有请求排队。
+    #[tokio::test(flavor = "current_thread")]
+    async fn commit_turn_blocking_keeps_the_runtime_responsive() {
+        let st = crate::state::ServerState::for_test();
+        st.hub.create_chat("chat-a", "card-1", "甲").unwrap();
+
+        // 模拟另一个线程正在写全局库（SQLite 抢锁时就是这样等住的）
+        let holder = st.memory.clone();
+        let busy = tokio::task::spawn_blocking(move || {
+            let _guard = holder.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(Duration::from_millis(300));
+        });
+
+        let started = Instant::now();
+        let tick = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Instant::now()
+        });
+
+        // 落库要走全局库（提交后更新会话时间），这段时间它是等着的
+        let commit = commit_turn_blocking(
+            st.clone(),
+            "chat-a".to_string(),
+            "card-1".to_string(),
+            "你好".to_string(),
+            "在的".to_string(),
+            0,
+            false,
+        );
+        let _ = commit.await;
+        let ticked = tick.await.expect("计时任务要跑完");
+        busy.await.expect("占锁的线程要退出");
+
+        assert!(
+            ticked.duration_since(started) < Duration::from_millis(250),
+            "落库期间 runtime 被堵住了（计时任务拖到 {:?} 才醒）",
+            ticked.duration_since(started)
+        );
+    }
 }

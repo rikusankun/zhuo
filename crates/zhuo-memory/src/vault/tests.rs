@@ -127,7 +127,7 @@ fn round_trip_preserves_messages() {
         row(2, "assistant", "记得。\n\n那本你不该碰的书。"),
     ];
     let path = vault
-        .write_chat("苏菲", "chat-1794867732162-1", "苏菲18", &rows)
+        .write_chat("苏菲", "sophie", "chat-1794867732162-1", "苏菲18", &rows)
         .unwrap();
     assert!(path.exists());
     assert!(path.to_string_lossy().contains("苏菲18"));
@@ -143,6 +143,7 @@ fn round_trip_preserves_messages() {
     vault
         .append_rows(
             "苏菲",
+            "sophie",
             "chat-1794867732162-1",
             "苏菲18",
             &[row(3, "user", "晚安")],
@@ -903,12 +904,12 @@ fn appending_the_same_rows_twice_leaves_one_copy() {
 
     let batch = vec![row(1, "user", "第一句"), row(2, "assistant", "第二句")];
     let path = vault
-        .append_rows("苏菲", "chat-1", "苏菲18", &batch)
+        .append_rows("苏菲", "sophie", "chat-1", "苏菲18", &batch)
         .unwrap();
 
     // 原样再追加一遍（模拟失败后重放）
     vault
-        .append_rows("苏菲", "chat-1", "苏菲18", &batch)
+        .append_rows("苏菲", "sophie", "chat-1", "苏菲18", &batch)
         .unwrap();
     let parsed = Vault::parse_file(&path).unwrap();
     assert_eq!(parsed.len(), 2, "同一个 id 只能有一份正文");
@@ -926,7 +927,7 @@ fn appending_the_same_rows_twice_leaves_one_copy() {
     // 夹着新消息一起重放：只补新的那条
     let mixed = vec![row(2, "assistant", "第二句"), row(3, "user", "第三句")];
     vault
-        .append_rows("苏菲", "chat-1", "苏菲18", &mixed)
+        .append_rows("苏菲", "sophie", "chat-1", "苏菲18", &mixed)
         .unwrap();
     let parsed = Vault::parse_file(&path).unwrap();
     assert_eq!(parsed.len(), 3);
@@ -956,10 +957,22 @@ fn same_title_sessions_get_separate_books() {
     vault.ensure().unwrap();
 
     let a = vault
-        .write_chat("苏菲", "chat-a", "苏菲18", &[row(1, "user", "甲的台词")])
+        .write_chat(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲的台词")],
+        )
         .unwrap();
     let b = vault
-        .write_chat("苏菲", "chat-b", "苏菲18", &[row(1, "user", "乙的台词")])
+        .write_chat(
+            "苏菲",
+            "sophie",
+            "chat-b",
+            "苏菲18",
+            &[row(1, "user", "乙的台词")],
+        )
         .unwrap();
 
     assert_ne!(a, b, "同名会话必须落在不同的书目录里");
@@ -989,16 +1002,29 @@ fn identical_message_ids_in_two_sessions_both_survive() {
     vault.ensure().unwrap();
 
     vault
-        .append_rows("苏菲", "chat-a", "苏菲18", &[row(1, "user", "甲")])
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲")],
+        )
         .unwrap();
     let b = vault
-        .append_rows("苏菲", "chat-b", "苏菲18", &[row(1, "user", "乙")])
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-b",
+            "苏菲18",
+            &[row(1, "user", "乙")],
+        )
         .unwrap();
 
     // 各自的去重只看自己那本
     let a = vault
         .append_rows(
             "苏菲",
+            "sophie",
             "chat-a",
             "苏菲18",
             &[row(1, "user", "甲"), row(2, "user", "甲的第二句")],
@@ -1020,7 +1046,13 @@ fn append_refuses_to_write_into_another_sessions_book() {
     vault.ensure().unwrap();
 
     let path = vault
-        .write_chat("苏菲", "chat-a", "苏菲18", &[row(1, "user", "甲")])
+        .write_chat(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(1, "user", "甲")],
+        )
         .unwrap();
     // 把文件里的会话标记改成别的会话（模拟文件被挪走、手工改过）
     let text = fs::read_to_string(&path).unwrap();
@@ -1028,7 +1060,13 @@ fn append_refuses_to_write_into_another_sessions_book() {
     fs::write(&path, text).unwrap();
 
     let err = vault
-        .append_rows("苏菲", "chat-a", "苏菲18", &[row(2, "user", "乙")])
+        .append_rows(
+            "苏菲",
+            "sophie",
+            "chat-a",
+            "苏菲18",
+            &[row(2, "user", "乙")],
+        )
         .unwrap_err();
     assert!(
         err.to_string().contains("chat-b"),

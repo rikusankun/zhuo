@@ -41,6 +41,13 @@ const VOLUME_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 /// 放在书目录里随库一起走，Obsidian 默认不显示点开头的文件。
 const STATE_FILE: &str = ".zhuo-state.json";
 
+/// 「这本书被保留」的标记文件。
+///
+/// 程序不会删用户手写的书，但得让用户知道它为什么还在：目录里放一份说明，
+/// 写清保留原因（没有会话标记 / 目录名和会话对不上）。文件以点开头，
+/// Obsidian 默认不显示。
+const KEEP_MARKER: &str = ".zhuo-kept.json";
+
 /// 书目录键的最大长度（字符）。
 ///
 /// 键的组成是「标题 slug + 会话 id」，标题那截留 80 字、会话 id 那截留 39 字，
@@ -113,6 +120,10 @@ pub struct BodyFile {
     /// frontmatter 里的会话 id，用来把文件认回某条对话
     pub chat_id: String,
     pub title: String,
+    /// 角色显示名（frontmatter 的 `card`）
+    pub card: String,
+    /// 角色 id（frontmatter 的 `card_id`）：重建索引要靠它认卡
+    pub card_id: String,
     /// 所在的书名（目录名）
     pub book: String,
     pub rows: Vec<MessageRow>,
@@ -944,9 +955,13 @@ impl Vault {
     }
 
     /// 全量写入（首次导出、或重新生成某轮时用）。
+    ///
+    /// `card` 是角色显示名（写进 frontmatter 给人看），`card_id` 是角色 id
+    /// （写进 frontmatter 给程序看：数据库丢了以后要靠它重建索引）。
     pub fn write_chat(
         &self,
         card: &str,
+        card_id: &str,
         chat_id: &str,
         title: &str,
         rows: &[MessageRow],
@@ -968,6 +983,7 @@ impl Vault {
         let mut out = String::new();
         out.push_str(&header(
             card,
+            card_id,
             chat_id,
             title,
             volume,
@@ -987,6 +1003,7 @@ impl Vault {
     pub fn append_rows(
         &self,
         card: &str,
+        card_id: &str,
         chat_id: &str,
         title: &str,
         rows: &[MessageRow],
@@ -999,7 +1016,7 @@ impl Vault {
             return Ok(path);
         }
         if !path.exists() {
-            return self.write_chat(card, chat_id, title, rows);
+            return self.write_chat(card, card_id, chat_id, title, rows);
         }
         // 追加时顺手刷新 frontmatter 的统计字段，Dataview 的数字才不会停在第一次导出。
         let text = fs::read_to_string(&path)
@@ -1044,6 +1061,7 @@ impl Vault {
         let mut out = String::new();
         out.push_str(&header(
             card,
+            card_id,
             chat_id,
             title,
             volume_of(&path).unwrap_or(1),
@@ -1157,6 +1175,22 @@ impl Vault {
         Ok(path)
     }
 
+    /// 读这本书的提要（`摘要/提要.md` 的正文），没有就 None。
+    ///
+    /// 重建长期记忆时用：提要在 Markdown 里是「上一段发生了什么」的摘要，
+    /// 库里的对应行是 `提要：…`，两边对得上才算重建完整。
+    pub fn read_summary(&self, book: &str) -> Option<String> {
+        let path = self.book_dir(book).join(SUMMARY_DIR).join("提要.md");
+        let text = fs::read_to_string(path).ok()?;
+        let (_, body) = split_front(&text);
+        let body = body.trim();
+        if body.is_empty() {
+            None
+        } else {
+            Some(body.to_string())
+        }
+    }
+
     // ---------- 目录结构迁移：纯标题目录 → 标题_会话id ----------
 
     /// 把旧的纯标题目录搬到新键上。
@@ -1209,7 +1243,7 @@ impl Vault {
             let Some(candidates) = legacy.get(&name) else {
                 continue; // 不是任何会话的旧目录，不归这里管
             };
-            let owners = self.book_owners(&dir);
+            let owners = self.dir_owners(&dir);
             let owner = match owners.len() {
                 0 => None,
                 1 => Some(owners[0].clone()),
@@ -1282,7 +1316,7 @@ impl Vault {
     }
 
     /// 目录里所有 markdown 声明的会话 id（去重）。
-    fn book_owners(&self, dir: &Path) -> Vec<String> {
+    fn dir_owners(&self, dir: &Path) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut stack = vec![dir.to_path_buf()];
         while let Some(cur) = stack.pop() {
@@ -1405,6 +1439,8 @@ impl Vault {
                         path,
                         chat_id: front_field(front, "chat").unwrap_or("").to_string(),
                         title: front_field(front, "title").unwrap_or("").to_string(),
+                        card: front_field(front, "card").unwrap_or("").to_string(),
+                        card_id: front_field(front, "card_id").unwrap_or("").to_string(),
                         book,
                         rows,
                     });
@@ -1507,6 +1543,34 @@ impl Vault {
         }
         out.sort_by(|a, b| a.0.order.cmp(&b.0.order).then(a.0.title.cmp(&b.0.title)));
         Ok(out)
+    }
+
+    /// 这本书声明的会话 id（frontmatter 的 `chat` 字段，去重）。
+    ///
+    /// 空列表 = 无主：目录里没有任何正文声明过归属 —— 用户在 Obsidian 里
+    /// 自己写的书就是这样。程序对无主的书只能保留，不能删。
+    pub fn book_owners(&self, book: &str) -> Vec<String> {
+        self.dir_owners(&self.book_dir(book))
+    }
+
+    /// 给「保留不删」的书留一份说明：为什么留着、什么时候留的。
+    ///
+    /// 目录原地保留，路径不变 —— 用户在 Obsidian 里点开的还是同一个地方。
+    /// 只写一个点开头的 json，Obsidian 默认不显示它。
+    pub fn mark_kept(&self, book: &str, reason: &str) -> Result<()> {
+        let dir = self.book_dir(book);
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let payload = serde_json::json!({
+            "reason": reason,
+            "note": "这本书没有可确认的会话归属，程序不会删除它；要删请自己删目录。",
+            "at": iso_time(&now_iso()),
+        });
+        let path = dir.join(KEEP_MARKER);
+        fs::write(&path, serde_json::to_vec_pretty(&payload)?)
+            .with_context(|| format!("write keep marker: {}", path.display()))?;
+        Ok(())
     }
 
     /// 书架上有什么书：(书名, 设定条目数)。只认真正的书，不把旧目录/隐藏目录算进去。
@@ -1688,6 +1752,29 @@ fn fact_body(line: &str) -> &str {
         Some(i) => s[..i].trim(),
         None => s,
     }
+}
+
+/// 事实行 → 记忆表正文：保留 `[类型] ` 前缀，只去掉行尾的 ` #类目` 标签。
+///
+/// 记忆表里存的是 `[关系] 苏菲 效力于 主角`（带类型、去标签），
+/// 笔记里存的是 `[关系] 苏菲 效力于 主角 #角色`（多一个 Dataview 标签）。
+/// 重建记忆时靠这个把笔记行还原成记忆表的正文，两边才对得上。
+pub fn fact_summary(line: &str) -> String {
+    let s = line.trim();
+    let s = s.strip_prefix("- ").unwrap_or(s).trim();
+    match s.rfind(" #") {
+        Some(i) => s[..i].trim().to_string(),
+        None => s.to_string(),
+    }
+}
+
+/// 是不是能还原成记忆行的事实（`- [类型] 主语 谓语 客体 #类目`）。
+///
+/// 关系双链行（`- 效力于 [[主角]]`）不是事实：它没有类型标签，
+/// 混进记忆表会被当成一条没有证据的猜测。
+pub fn is_fact_line(line: &str) -> bool {
+    let t = line.trim().trim_start_matches("- ").trim();
+    t.starts_with('[') && t.contains(" #")
 }
 
 /// 近似事实的判定阈值：短句的字符二元组重合度。

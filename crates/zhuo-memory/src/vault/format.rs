@@ -10,8 +10,19 @@ use super::*;
 ///
 /// `book` 写的是**目录键**（`标题_会话id`），`chat` 保留会话 id：
 /// 同名会话各自成书，靠目录键区分；靠 `chat` 认出这条正文属于哪条会话。
+///
+/// `card` 写角色显示名（给人看），`card_id` 写角色 id（给程序看）：
+/// 数据库丢了以后要能从 Markdown 重建索引，只有显示名认不出是哪张卡。
+///
+/// frontmatter 的字段是外部契约（Obsidian Dataview 按这些键查询），拆成结构体
+/// 只会让「少写一个字段」变成编译期看不出来的运行时缺失，所以参数就保持平铺。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "frontmatter 字段是 Obsidian Dataview 的对外契约，拆结构体会让缺字段变成运行时问题"
+)]
 pub(crate) fn header(
     card: &str,
+    card_id: &str,
     chat_id: &str,
     title: &str,
     volume: usize,
@@ -26,11 +37,12 @@ pub(crate) fn header(
         format!("[\"{}\"]", escape(card))
     };
     format!(
-        "---\ntype: chat\nbook: \"{}\"\nchat: \"{}\"\ntitle: \"{}\"\ncard: \"{}\"\nvolume: {}\nstart: \"{}\"\nend: \"{}\"\nmessages: {}\ncharacters: {}\n---\n\n# {}\n",
+        "---\ntype: chat\nbook: \"{}\"\nchat: \"{}\"\ntitle: \"{}\"\ncard: \"{}\"\ncard_id: \"{}\"\nvolume: {}\nstart: \"{}\"\nend: \"{}\"\nmessages: {}\ncharacters: {}\n---\n\n# {}\n",
         escape(&book),
         escape(chat_id),
         escape(title),
         escape(card),
+        escape(card_id),
         volume,
         iso_time(start),
         iso_time(end),
@@ -52,6 +64,40 @@ pub(crate) fn iso_time(t: &str) -> String {
     } else {
         t.to_string()
     }
+}
+
+/// 当前时间（UTC），格式 `2026-12-03T21:14:00`。
+///
+/// 不引 chrono：这个 crate 只在写标记文件时用一次时间戳，
+/// 自己换算比拉一个依赖划算。
+pub(crate) fn now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// 天数 → 历法日期（UTC，Howard Hinnant 的 civil_from_days 算法）。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// 切出 frontmatter（含首尾 `---`）与正文；没有 frontmatter 时前半为空。

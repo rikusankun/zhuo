@@ -61,6 +61,31 @@ pub fn delete_memory(store: &MemoryStore, card: &str, id: i64) -> Result<(usize,
     Ok((deleted, total))
 }
 
+/// 导出某个角色的长期记忆：JSON 友好的行。
+///
+/// 记忆只存在全局库里，导出是它唯一的第二条路。
+pub fn export_memories(
+    store: &MemoryStore,
+    card: &str,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>> {
+    let hits = store.list_memories(card, limit)?;
+    Ok(hits
+        .iter()
+        .map(|hit| {
+            serde_json::json!({
+                "id": hit.id,
+                "summary": hit.summary,
+                "display": hit.display_summary(),
+                "keywords": hit.keywords,
+                "source_round": hit.source_round,
+                "created_at": hit.created_at,
+                "confidence": hit.confidence(),
+            })
+        })
+        .collect())
+}
+
 pub async fn summarize_card(
     st: &ServerState,
     card: &str,
