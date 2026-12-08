@@ -172,4 +172,56 @@ mod tests {
         assert!(add_memory(&store, "苏菲", " ", "", 0).is_err());
         assert_eq!(store.count_memories("苏菲").unwrap(), 0);
     }
+
+    /// 长期记忆只存在全局库里，导出是它唯一的第二条路：得能原样取回来。
+    #[test]
+    fn export_memories_returns_written_memories_as_json() {
+        let store = MemoryStore::open_in_memory().unwrap();
+        add_memory(&store, "苏菲", "喜欢糖葫芦", "零食", 1).unwrap();
+        add_memory(&store, "苏菲", "住在南区", "地点", 2).unwrap();
+
+        let rows = export_memories(&store, "苏菲", 5000).unwrap();
+
+        assert_eq!(rows.len(), 2, "两条记忆都要导出来");
+        // 列表是按新的在前排的，顺序不固定，这里只验内容都在
+        let summaries: Vec<&str> = rows
+            .iter()
+            .map(|r| r["summary"].as_str().unwrap_or_default())
+            .collect();
+        assert!(
+            summaries.contains(&"喜欢糖葫芦"),
+            "导出要有第一条：{summaries:?}"
+        );
+        assert!(
+            summaries.contains(&"住在南区"),
+            "导出要有第二条：{summaries:?}"
+        );
+        for row in &rows {
+            assert!(row["id"].as_i64().unwrap() > 0);
+            let summary = row["summary"].as_str().unwrap();
+            assert!(row["display"].as_str().unwrap().contains(summary));
+        }
+    }
+
+    /// 导出的内容要是 JSON 友好的：不能夹带只有结构体内部才有的类型。
+    #[test]
+    fn export_memories_rows_are_json_serializable() {
+        let store = MemoryStore::open_in_memory().unwrap();
+        add_memory(&store, "苏菲", "喜欢糖葫芦", "零食", 1).unwrap();
+
+        let rows = export_memories(&store, "苏菲", 5000).unwrap();
+        let text = serde_json::to_string(&rows).expect("导出结果必须能序列化成 JSON");
+
+        assert!(text.contains("糖葫芦"), "导出内容要含记忆正文：{text}");
+    }
+
+    /// 导不存在的角色不能炸：给个空数组，前端显示「0 条」。
+    #[test]
+    fn export_memories_for_unknown_card_is_empty() {
+        let store = MemoryStore::open_in_memory().unwrap();
+
+        let rows = export_memories(&store, "不存在", 5000).unwrap();
+
+        assert!(rows.is_empty());
+    }
 }

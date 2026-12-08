@@ -279,3 +279,36 @@ fn request_dto_fields_match_frontend_types() {
         );
     }
 }
+
+/// 备份脚本必须把装着长期记忆的全局库带上。
+///
+/// 长期记忆只存在 `data/global/zhuo-global.db` 里（Markdown 只存原文与实体笔记），
+/// 备份漏了这个目录 = 备份出来的数据恢复不出记忆。以前脚本只拷源码，
+/// 数据一删就真没了，所以在这里钉住。
+#[test]
+fn backup_script_covers_the_memory_database() {
+    let src = repo_file("tools/shutong.ps1");
+    assert!(
+        src.contains("data/global"),
+        "备份脚本要包含 data/global（长期记忆 + 会话索引所在的全局库）"
+    );
+    assert!(
+        src.contains("data/chats"),
+        "备份脚本要包含 data/chats（每个会话的独立库）"
+    );
+}
+
+/// 全局库删了以后，记忆能从 Markdown 重建：重建入口必须挂在路由上。
+#[test]
+fn memory_rebuild_entry_point_is_exposed() {
+    let src = repo_file("crates/zhuo-server/src/main.rs");
+    assert!(
+        src.contains("/api/vault/rebuild"),
+        "要有从 Markdown 重建索引与记忆的接口，否则删库就恢复不了"
+    );
+    let src = repo_file("crates/zhuo-server/src/routes/memory.rs");
+    assert!(
+        src.contains("export_memories"),
+        "要有导出长期记忆的入口，这是记忆唯一的第二条路"
+    );
+}

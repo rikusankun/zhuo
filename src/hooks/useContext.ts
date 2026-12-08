@@ -21,10 +21,6 @@ export function useContext(): HookReturn<UseContextData, UseContextActions> {
     saveLocal('zhuo.lore', lore);
   }, [lore]);
 
-  useEffect(() => {
-    saveLocal('zhuo.lore', lore);
-  }, [lore]);
-
   const loreHits = useCallback((text: string): Lore[] => {
     const hay = text.toLowerCase();
     return lore.filter(x => x.enabled && x.keys.split(',').some(k => k.trim() && hay.includes(k.trim().toLowerCase())));

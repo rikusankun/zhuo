@@ -182,7 +182,10 @@ function Show-Backup {
     $dest = Join-Path $Root ".backups\$stamp"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
-    $items = @('crates', 'docs', 'tools', 'Cargo.toml', 'Cargo.lock', 'README.md')
+    # 数据也要备份：全局库（zhuo-global.db）装着长期记忆和会话索引，
+    # 删了只能从 Markdown 重建，但重建会丢掉库里那些没写进 md 的细节。
+    # per-chat 库（data\chats\<会话>\chat.db）装着每段对话的原文，同样要留。
+    $items = @('crates', 'docs', 'tools', 'Cargo.toml', 'Cargo.lock', 'README.md', 'data/global', 'data/chats')
     foreach ($i in $items) {
         $src = Join-Path $Root $i
         if (Test-Path -LiteralPath $src) {
@@ -192,6 +195,7 @@ function Show-Backup {
     $size = (Get-ChildItem -LiteralPath $dest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
     Write-Host ("已备份到 {0}（{1:N1} MB）" -f $dest, $size) -ForegroundColor Green
     Write-Host "data\vault 是 md 文件，属于你自己的内容，不在这里；需要时单独拷。"
+    Write-Host "data\global（长期记忆 + 会话索引）和 data\chats（对话原文）已包含在备份里。"
 
     $all = Get-ChildItem -LiteralPath (Join-Path $Root '.backups') -Directory | Sort-Object Name -Descending
     if ($all.Count -gt 10) {
