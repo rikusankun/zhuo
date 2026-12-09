@@ -54,7 +54,16 @@ impl ChatStore {
         }
         let conn =
             Connection::open(path).with_context(|| format!("open chat db: {}", path.display()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA mmap_size=268435456;
+             PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;",
+        )?;
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)
@@ -62,6 +71,15 @@ impl ChatStore {
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;",
+        )?;
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)

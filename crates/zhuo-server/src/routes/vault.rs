@@ -210,6 +210,8 @@ pub fn prune_orphan_books(st: &ServerState) -> zhuo_memory::PruneReport {
 pub struct StartupSync {
     pub import: zhuo_memory::ImportReport,
     pub prune: zhuo_memory::PruneReport,
+    /// OKM 新鲜度体检结果
+    pub okm: zhuo_memory::OkmLintReport,
     /// 索引空了以后从 Markdown 补回的会话数
     pub rebuilt: usize,
 }
@@ -263,6 +265,22 @@ pub fn startup_sync(st: &ServerState) -> StartupSync {
             books = out.prune.trashed.len(),
             "启动清理：已删会话的旧目录移进 _回收站"
         );
+    }
+    // 最后体检：笔记里有多少「没写日期的状态断言」。
+    // 只报数不改写 —— 自动补日期等于替你编证据。
+    match st.hub.okm_lint() {
+        Ok(report) => {
+            if !report.violations.is_empty() {
+                tracing::warn!(
+                    checked = report.checked,
+                    violations = report.violations.len(),
+                    sample = ?report.violations.iter().take(3).collect::<Vec<_>>(),
+                    "OKM 体检：有状态事实没盖时间戳（不会自动改，等下一轮状态顶掉或手补）"
+                );
+            }
+            out.okm = report;
+        }
+        Err(e) => tracing::warn!("[okm] 新鲜度体检失败(已跳过): {e:#}"),
     }
     out
 }

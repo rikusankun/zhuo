@@ -483,13 +483,17 @@ impl Vault {
             return Ok(true);
         }
         let body = format!(
-            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## 记忆\n\n{}\n",
+            "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`，读到较早日期请以后一条为准；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n\n{}\n",
+            crate::freshness::today(),
             escape(book),
             escape(category),
             escape(category),
             escape(&name),
             escape(&name),
             name,
+            escape(book),
+            escape(category),
+            escape(&name),
             bullet
         );
         write_atomic(&path, body.as_bytes())?;
@@ -533,13 +537,17 @@ impl Vault {
             fs::read_to_string(&path)?
         } else {
             format!(
-                "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## 记忆\n",
+                "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n",
+                crate::freshness::today(),
                 escape(book),
                 escape(category),
                 escape(category),
                 escape(&name),
                 escape(&name),
-                name
+                name,
+                escape(book),
+                escape(category),
+                escape(&name)
             )
         };
         // 待确认和已确认共用一套去重键：同一条事实被确认之后，旧的待确认行不会

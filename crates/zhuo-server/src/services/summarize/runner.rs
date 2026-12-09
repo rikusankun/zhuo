@@ -205,7 +205,7 @@ pub async fn run_extraction(
     //
     // 一条事实一行入库（提要单独一行）。以前是把 `render_card` 的整段塞进一行，
     // 检索命中一条就把整批事实连同〔待确认〕一起塞进提示词。
-    let rows = memory_rows(&facts, &recap);
+    let rows = memory_rows(&facts, &recap, &zhuo_memory::freshness::today());
     let (inserted, total_rows) = {
         let hub = &st.hub;
         if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
@@ -237,7 +237,7 @@ pub async fn run_extraction(
 /// 待确认的事实照样入库（面板上要能看见模型在猜什么），但 `confirmed=false`，
 /// 不进 FTS、不进提示词。以前整段一起写，命中一条就把待确认的猜测喂回模型，
 /// 猜错的地方下一轮继续被"证实"。
-pub(crate) fn memory_rows(facts: &[Fact], recap: &str) -> Vec<MemoryRow> {
+pub(crate) fn memory_rows(facts: &[Fact], recap: &str, stamp: &str) -> Vec<MemoryRow> {
     let mut rows = Vec::with_capacity(facts.len() + 1);
     for fact in facts {
         let subject = fact.s.trim();
@@ -252,14 +252,16 @@ pub(crate) fn memory_rows(facts: &[Fact], recap: &str) -> Vec<MemoryRow> {
             fact.o.trim().trim_end_matches('。')
         );
         let confirmed = fact.c != "中";
+        // OKM 新鲜度：谓语会漂的事实（位于/持有/穿着/好感…）当场盖上日期，
+        // 不写日期的状态断言过两天就是谎话，而且读起来还像真话。
         let body = if confirmed {
-            body
+            zhuo_memory::freshness::auto_tag_line(&body, stamp)
         } else {
             format!("{body} {UNCERTAIN_TAG}")
         };
         // 主语和客体都进关键词：玩家可能只提到其中一侧
         let keywords = format!("{} {}", subject, fact.o.trim());
-        rows.push(MemoryRow::fact(body, confirmed, keywords));
+        rows.push(MemoryRow::from_line(&body, confirmed, keywords));
     }
     let recap = recap.trim();
     if !recap.is_empty() {
@@ -363,6 +365,7 @@ fn save_pending(st: &ServerState, chat_id: &str, notes: &[PendingNote]) {
 /// 那批事实只留在记忆表里、Obsidian 里永远没有，重跑也补不上——
 /// 「两个月零落盘」的另一半原因就是这个。
 fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
+    let stamp = zhuo_memory::freshness::today();
     // 先取上轮欠的，再拼本轮新的；两边都按行去重，重复调用不会写重
     let mut queue: Vec<PendingNote> = load_pending(st, chat_id);
     if facts.is_empty() && queue.is_empty() {
@@ -398,14 +401,19 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
         } else {
             subject
         };
-        // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查
-        let line = format!(
-            "[{}] {} {} {} #{}",
-            fact.t,
-            subject,
-            fact.r.trim(),
-            fact.o.trim(),
-            category
+        // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查。
+        // 会变的状态事实由 `auto_tag_line` 补 `@于<今天>`：笔记是真相源，
+        // 索引能重建，标记丢了就再也补不回来，所以必须在落盘这一层盖上。
+        let line = zhuo_memory::freshness::auto_tag_line(
+            &format!(
+                "[{}] {} {} {} #{}",
+                fact.t,
+                subject,
+                fact.r.trim(),
+                fact.o.trim(),
+                category
+            ),
+            &stamp,
         );
         queue.push(PendingNote {
             book: book.clone(),

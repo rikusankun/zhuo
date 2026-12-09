@@ -10,6 +10,54 @@ fn row(id: i64, role: &str, content: &str) -> MessageRow {
 }
 
 #[test]
+fn new_entity_note_carries_okm_frontmatter_and_preamble() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_note_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+        .unwrap();
+
+    let path = vault.book_dir("翁法书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+
+    // 通用 frontmatter：date / type / ai-first 三件套
+    assert!(text.contains("date: "), "缺 date: {text}");
+    assert!(text.contains("type: entity"));
+    assert!(text.contains("ai-first: true"));
+    // 规范要求的前置摘要段落，未来 agent 靠它 10 秒判断相关性
+    assert!(text.contains("## For future agent"), "缺前置摘要: {text}");
+    // 原有内容一个字都不能丢
+    assert!(text.contains("[身份] 苏菲 是 学徒 #角色"));
+}
+
+/// 老笔记没有 date / ai-first / 前置摘要，读的时候不能因此认不出来。
+#[test]
+fn legacy_note_without_okm_fields_still_parses() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_legacy_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let dir = vault.book_dir("旧书").join("角色");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("林恩.md"),
+        "---\ntype: entity\nbook: \"旧书\"\ncategory: \"角色\"\ntags: [\"entity\", \"角色\"]\nname: \"林恩\"\naliases: []\n---\n\n# 林恩\n\n## 记忆\n\n- [身份] 林恩 是 剑修 #角色\n",
+    )
+    .unwrap();
+
+    let notes = vault.list_entity_notes("旧书");
+    let note = notes
+        .iter()
+        .find(|n| n.name == "林恩")
+        .expect("老笔记要能读到");
+    assert!(note.memory.iter().any(|l| l.contains("剑修")));
+}
+
+#[test]
 fn entity_note_moves_between_categories_without_losing_facts() {
     let mut p = std::env::temp_dir();
     p.push(format!("zhuo_move_entity_{}", std::process::id()));

@@ -33,7 +33,17 @@ const BLOCK_HEADER: &str = "[检索到的设定与记忆]\n";
 pub fn world_text(v: &Value) -> String {
     let mut parts = Vec::new();
     collect(v, &mut parts);
-    parts.join("\n\n")
+    // 预估总长度
+    let total_len: usize =
+        parts.iter().map(|s| s.len()).sum::<usize>() + parts.len().saturating_sub(1) * 2;
+    let mut out = String::with_capacity(total_len);
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n\n");
+        }
+        out.push_str(&part);
+    }
+    out
 }
 
 fn collect(v: &Value, out: &mut Vec<String>) {
@@ -77,7 +87,9 @@ fn render_block(hits: &[PromptHit]) -> Option<(String, usize, usize)> {
     if hits.is_empty() {
         return None;
     }
-    let mut block = String::from(BLOCK_HEADER);
+    // 预估容量：header + 约 60 字符/条 * 条数
+    let mut block = String::with_capacity(BLOCK_HEADER.len() + hits.len() * 64);
+    block.push_str(BLOCK_HEADER);
     // 分数越大越相关（RRF 融合分）
     let mut ordered: Vec<&PromptHit> = hits.iter().collect();
     ordered.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -111,7 +123,12 @@ fn render_block(hits: &[PromptHit]) -> Option<(String, usize, usize)> {
 /// 回放脚本要按**同一份**规则判断「这条到底进没进块」，所以标签格式只有这一处。
 /// （回放里自己抄一份格式的写法，标题规则一改就跟着对不上了。）
 pub(crate) fn entry_prefix(hit: &PromptHit) -> String {
-    format!("- {}：", hit_label(hit))
+    // 使用 with_capacity 避免多次扩容
+    let mut out = String::with_capacity(3 + hit.kind.len() + hit.title.len().min(40) + 4);
+    out.push_str("- ");
+    out.push_str(&hit_label(hit));
+    out.push('：');
+    out
 }
 
 /// 命中条目的标签：`[设定] 储物袋` 这种。
@@ -123,10 +140,23 @@ pub(crate) fn entry_prefix(hit: &PromptHit) -> String {
 fn hit_label(hit: &PromptHit) -> String {
     if !is_ordinal_title(&hit.title) {
         let title: String = hit.title.chars().take(40).collect();
-        return format!("[{}] {}", hit.kind, title);
+        let mut out = String::with_capacity(2 + hit.kind.len() + 1 + title.len());
+        out.push('[');
+        out.push_str(hit.kind);
+        out.push_str("] ");
+        out.push_str(&title);
+        return out;
     }
     match fallback_name(&hit.content) {
-        Some(name) => format!("[{} · {}]", hit.kind, name),
+        Some(name) => {
+            let mut out = String::with_capacity(2 + hit.kind.len() + 3 + name.len());
+            out.push('[');
+            out.push_str(hit.kind);
+            out.push_str(" · ");
+            out.push_str(&name);
+            out.push(']');
+            out
+        }
         None => format!("[{} · 无题]", hit.kind),
     }
 }
@@ -373,7 +403,7 @@ fn truncate_at_sentence(text: &str, max_chars: usize) -> String {
 /// 渲染 [当前状态] 块：顶层键值各占一行，数组用「、」连接；
 pub fn render_state(v: &Value) -> Option<String> {
     let obj = v.as_object()?;
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines = Vec::new();
     for (k, val) in obj {
         match val {
             Value::String(s) if !s.trim().is_empty() => {
@@ -398,7 +428,18 @@ pub fn render_state(v: &Value) -> Option<String> {
     if lines.is_empty() {
         return None;
     }
-    Some(format!("[当前状态]\n{}", lines.join("\n")))
+    // 预估容量
+    let total_len: usize =
+        lines.iter().map(|s| s.len()).sum::<usize>() + lines.len() + "[当前状态]\n".len();
+    let mut out = String::with_capacity(total_len);
+    out.push_str("[当前状态]\n");
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    Some(out)
 }
 
 #[cfg(test)]

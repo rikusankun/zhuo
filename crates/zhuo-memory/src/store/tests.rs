@@ -50,6 +50,79 @@ fn memory_rows_split_into_individual_facts() {
     assert_eq!(s.count_uncertain("苏菲").unwrap(), 1);
 }
 
+/// OKM：同主语同谓语的会变事实只留一条生效，旧的不删只打 superseded。
+/// 不这么做的话，「苏菲在冬堡」和「苏菲在雪原」会一起被检索出来，模型两边都信。
+#[test]
+fn dated_fact_supersedes_older_state_in_same_slot() {
+    let s = MemoryStore::open_in_memory().unwrap();
+    s.commit_memory_batch_in(
+        "苏菲",
+        "chat-1",
+        &[MemoryRow::dated(
+            "[状态] 苏菲 位于 冬堡",
+            "2026-12-01",
+            true,
+            "苏菲 冬堡",
+        )],
+        1,
+    )
+    .unwrap();
+    s.commit_memory_batch_in(
+        "苏菲",
+        "chat-2",
+        &[MemoryRow::dated(
+            "[状态] 苏菲 位于 雪原",
+            "2026-12-05",
+            true,
+            "苏菲 雪原",
+        )],
+        2,
+    )
+    .unwrap();
+
+    // 检索只应该看到新的那条
+    let hits = s.search("苏菲", "苏菲", 10).unwrap();
+    assert!(
+        hits.iter().any(|h| h.summary.contains("雪原")),
+        "新状态要能检索到: {hits:?}"
+    );
+    assert!(
+        hits.iter().all(|h| !h.summary.contains("冬堡")),
+        "旧状态该被顶掉: {hits:?}"
+    );
+
+    // 顶掉不等于删掉：旧行还在库里，只是不再生效，溯得到
+    let (status, by): (String, Option<i64>) = s
+        .conn
+        .query_row(
+            "SELECT status, superseded_by FROM memories WHERE summary LIKE '%冬堡%'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "superseded");
+    assert!(by.is_some(), "superseded_by 要指向顶掉它的那条");
+}
+
+/// 永恒事实不参与顶替：「是学生」和「是剑修」可以同时成立。
+#[test]
+fn timeless_facts_do_not_supersede_each_other() {
+    let s = MemoryStore::open_in_memory().unwrap();
+    s.commit_memory_batch_in(
+        "苏菲",
+        "chat-1",
+        &[
+            MemoryRow::fact("[身份] 苏菲 是 学生", true, "苏菲"),
+            MemoryRow::fact("[身份] 苏菲 是 剑修", true, "苏菲"),
+        ],
+        1,
+    )
+    .unwrap();
+
+    let hits = s.search("苏菲", "苏菲", 10).unwrap();
+    assert_eq!(hits.len(), 2, "两条永恒事实都该在: {hits:?}");
+}
+
 #[test]
 fn uncertain_memories_are_counted_and_tagged_mid() {
     let s = MemoryStore::open_in_memory().unwrap();

@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>ZHUO-SERVER 实时动态架构图</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0d1117;
+            color: #c9d1d9;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #canvas-container {
+            position: relative;
+            width: 1200px;
+            height: 800px;
+            background: radial-gradient(circle at center, #161b22 0%, #0d1117 100%);
+            border: 1px solid #30363d;
+            border-radius: 12px;
+            box-shadow: 0 0 40px rgba(0, 240, 255, 0.05);
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            border-radius: 12px;
+        }
+        .legend {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(22, 27, 34, 0.8);
+            border: 1px solid #30363d;
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 12px;
+            backdrop-filter: blur(10px);
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .dot { width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; }
+    </style>
+</head>
+<body>
+    <div id="canvas-container">
+        <canvas id="archCanvas"></canvas>
+        <div class="legend">
+            <div style="font-weight: bold; margin-bottom: 10px; color: #fff;">实时数据流模拟</div>
+            <div class="legend-item"><div class="dot" style="background: #00f0ff; box-shadow: 0 0 8px #00f0ff;"></div> 同步流 (用户交互)</div>
+            <div class="legend-item"><div class="dot" style="background: #b800ff; box-shadow: 0 0 8px #b800ff;"></div> 异步流 (记忆持久化)</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('archCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // 设置高分屏清晰度
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        ctx.scale(dpr, dpr);
+
+        const W = rect.width;
+        const H = rect.height;
+
+        // 节点定义 (X, Y, W, H, 标题, 副标题, 颜色)
+        const nodes = [
+            // 浏览器层
+            { id: 'web', x: 50, y: 200, w: 180, h: 80, title: 'Web 前端', sub: 'ChatView / 流式渲染', color: '#00f0ff' },
+            { id: 'hooks', x: 50, y: 320, w: 180, h: 80, title: 'hooks · 状态层', sub: '11个 hooks', color: '#00f0ff' },
+            
+            // 服务层 (Axum)
+            { id: 'api', x: 350, y: 150, w: 200, h: 60, title: '/api/chat', sub: 'POST -> SSE', color: '#00f0ff' },
+            { id: 'view', x: 320, y: 250, w: 200, h: 60, title: 'view:load', sub: '阻塞 IO 避让', color: '#30363d' },
+            { id: 'assembly', x: 320, y: 340, w: 200, h: 60, title: 'assembly:build', sub: '纯函数 / 3400 token', color: '#00f0ff' },
+            { id: 'lore', x: 320, y: 430, w: 200, h: 60, title: 'lore_injector', sub: '世界书注入', color: '#30363d' },
+            { id: 'provider', x: 350, y: 530, w: 200, h: 60, title: 'providers', sub: '适配层', color: '#30363d' },
+            
+            // 记忆层 (Memory)
+            { id: 'persist', x: 650, y: 250, w: 180, h: 60, title: 'persist:commit', sub: '异步落盘', color: '#b800ff' },
+            { id: 'hub', x: 650, y: 340, w: 180, h: 60, title: 'zhuo-memory', sub: '单写连接防死锁', color: '#b800ff' },
+            { id: 'sqlite', x: 650, y: 430, w: 180, h: 60, title: 'SQLite 索引', sub: 'jieba + FTSS', color: '#b800ff' },
+            { id: 'vault', x: 650, y: 520, w: 180, h: 60, title: 'Vault Markdown', sub: '唯一真相', color: '#b800ff' },
+            
+            // 推理层
+            { id: 'llama', x: 950, y: 340, w: 160, h: 80, title: 'llama-server', sub: ':8080', color: '#f59e0b' }
+        ];
+
+        // 连线定义 (起点, 终点, 颜色)
+        const edges = [
+            { from: 'web', to: 'api', color: '#00f0ff', type: 'sync' }, // 用户发送
+            { from: 'api', to: 'view', color: '#00f0ff', type: 'sync' },
+            { from: 'view', to: 'assembly', color: '#00f0ff', type: 'sync' },
+            { from: 'assembly', to: 'lore', color: '#00f0ff', type: 'sync' },
+            { from: 'lore', to: 'provider', color: '#00f0ff', type: 'sync' },
+            { from: 'provider', to: 'llama', color: '#00f0ff', type: 'sync' },
+            
+            // 回传流
+            { from: 'llama', to: 'provider', color: '#00f0ff', type: 'sync' },
+            { from: 'provider', to: 'api', color: '#00f0ff', type: 'sync' },
+            { from: 'api', to: 'web', color: '#00f0ff', type: 'sync' },
+
+            // 异步记忆流
+            { from: 'api', to: 'persist', color: '#b800ff', type: 'async' },
+            { from: 'persist', to: 'hub', color: '#b800ff', type: 'async' },
+            { from: 'hub', to: 'sqlite', color: '#b800ff', type: 'async' },
+            { from: 'sqlite', to: 'vault', color: '#b800ff', type: 'async' },
+            
+            // 读取链路
+            { from: 'vault', to: 'view', color: '#b800ff', type: 'async', dashed: true },
+            { from: 'sqlite', to: 'view', color: '#b800ff', type: 'async', dashed: true }
+        ];
+
+        let particles = [];
+        let time = 0;
+
+        // 获取节点中心点
+        function getCenter(id) {
+            const n = nodes.find(n => n.id === id);
+            if (!n) return { x: 0, y: 0 };
+            return { x: n.x + n.w / 2, y: n.y + n.h / 2 };
+        }
+
+        // 绘制圆角矩形
+        function drawRoundRect(x, y, w, h, r, color, title, sub, glow) {
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.arcTo(x + w, y, x + w, y + h, r);
+            ctx.arcTo(x + w, y + h, x, y + h, r);
+            ctx.arcTo(x, y + h, x, y, r);
+            ctx.arcTo(x, y, x + w, y, r);
+            ctx.closePath();
+            
+            // 填充背景
+            ctx.fillStyle = '#161b22';
+            ctx.fill();
+            
+            // 描边
+            ctx.strokeStyle = color;
+            ctx.lineWidth = glow ? 2 : 1;
+            
+            if (glow) {
+                ctx.shadowColor = color;
+                ctx.shadowBlur = 15;
+            } else {
+                ctx.shadowBlur = 0;
+            }
+            
+            ctx.stroke();
+            ctx.shadowBlur = 0; // 重置
+
+            // 绘制文字
+            ctx.fillStyle = glow ? '#ffffff' : '#8b949e';
+            ctx.font = 'bold 14px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText(title, x + 15, y + 25);
+            
+            ctx.fillStyle = glow ? color : '#484f58';
+            ctx.font = '12px sans-serif';
+            ctx.fillText(sub, x + 15, y + 45);
+        }
+
+        // 绘制连线
+        function drawEdge(edge) {
+            const start = getCenter(edge.from);
+            const end = getCenter(edge.to);
+            
+            ctx.beginPath();
+            ctx.moveTo(start.x, start.y);
+            
+            // 使用贝塞尔曲线让连线有弧度
+            const cp1x = start.x + (end.x - start.x) / 2;
+            const cp1y = start.y;
+            const cp2x = start.x + (end.x - start.x) / 2;
+            const cp2y = end.y;
+            
+            ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, end.x, end.y);
+            
+            ctx.strokeStyle = edge.dashed ? 'rgba(184, 0, 255, 0.2)' : 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 2;
+            if (edge.dashed) ctx.setLineDash([5, 5]);
+            else ctx.setLineDash([]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // 生成粒子
+        function spawnParticle(edge) {
+            particles.push({
+                from: getCenter(edge.from),
+                to: getCenter(edge.to),
+                color: edge.color,
+                progress: 0,
+                speed: edge.type === 'sync' ? 0.02 : 0.01,
+                delay: Math.random() * 100 // 随机延迟，让粒子错开
+            });
+        }
+
+        // 绘制粒子 (沿着贝塞尔曲线运动)
+        function updateAndDrawParticles() {
+            // 随机生成新粒子
+            if (Math.random() < 0.1) {
+                const syncEdges = edges.filter(e => e.type === 'sync');
+                spawnParticle(syncEdges[Math.floor(Math.random() * syncEdges.length)]);
+            }
+            if (Math.random() < 0.05) {
+                const asyncEdges = edges.filter(e => e.type === 'async' && !e.dashed);
+                spawnParticle(asyncEdges[Math.floor(Math.random() * asyncEdges.length)]);
+            }
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                
+                if (p.delay > 0) {
+                    p.delay--;
+                    continue;
+                }
+
+                p.progress += p.speed;
+                if (p.progress >= 1) {
+                    particles.splice(i, 1);
+                    continue;
+                }
+
+                // 计算贝塞尔曲线上的点
+                const t = p.progress;
+                const mt = 1 - t;
+                
+                const cp1x = p.from.x + (p.to.x - p.from.x) / 2;
+                const cp1y = p.from.y;
+                const cp2x = p.from.x + (p.to.x - p.from.x) / 2;
+                const cp2y = p.to.y;
+
+                const x = mt*mt*mt*p.from.x + 3*mt*mt*t*cp1x + 3*mt*t*t*cp2x + t*t*t*p.to.x;
+                const y = mt*mt*mt*p.from.y + 3*mt*mt*t*cp1y + 3*mt*t*t*cp2y + t*t*t*p.to.y;
+
+                // 绘制光点
+                ctx.beginPath();
+                ctx.arc(x, y, 3, 0, Math.PI * 2);
+                ctx.fillStyle = p.color;
+                ctx.shadowColor = p.color;
+                ctx.shadowBlur = 10;
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        // 渲染循环
+        function animate() {
+            time += 0.05;
+            ctx.clearRect(0, 0, W, H);
+
+            // 1. 画连线
+            edges.forEach(drawEdge);
+
+            // 2. 画粒子
+            updateAndDrawParticles();
+
+            // 3. 画节点 (根据时间脉冲发光)
+            nodes.forEach(n => {
+                // 计算呼吸灯效果
+                const pulse = Math.sin(time + n.x * 0.01) * 0.5 + 0.5;
+                const isGlow = n.color !== '#30363d' && pulse > 0.3;
+                
+                drawRoundRect(n.x, n.y, n.w, n.h, 8, n.color, n.title, n.sub, isGlow);
+            });
+
+            requestAnimationFrame(animate);
+        }
+
+        // 启动动画
+        animate();
+    </script>
+</body>
+</html>
