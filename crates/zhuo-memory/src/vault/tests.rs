@@ -35,6 +35,70 @@ fn new_entity_note_carries_okm_frontmatter_and_preamble() {
 
 /// 老笔记没有 date / ai-first / 前置摘要，读的时候不能因此认不出来。
 #[test]
+fn legacy_note_gets_okm_fields_backfilled_once() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_backfill_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let dir = vault.book_dir("旧书").join("角色");
+    fs::create_dir_all(&dir).unwrap();
+    let legacy = "---\ntype: entity\nbook: \"旧书\"\ncategory: \"角色\"\ntags: [\"entity\", \"角色\"]\nname: \"林恩\"\naliases: []\n---\n\n# 林恩\n\n## 记忆\n\n- [身份] 林恩 是 剑修 #角色\n";
+    fs::write(dir.join("林恩.md"), legacy).unwrap();
+    // 正文笔记不是实体笔记，回填时必须一个字都不动
+    let chat = "---\ntype: chat\nbook: \"旧书\"\n---\n\n# 正文\n";
+    fs::write(dir.join("正文.md"), chat).unwrap();
+
+    let changed = vault.upgrade_notes_to_okm().unwrap();
+    assert_eq!(changed, 1, "只有那篇实体笔记该被改");
+
+    let text = fs::read_to_string(dir.join("林恩.md")).unwrap();
+    assert!(text.contains("date: "), "缺 date: {text}");
+    assert!(text.contains("ai-first: true"), "缺 ai-first: {text}");
+    assert_eq!(text.matches("## For future agent").count(), 1, "摘要只该有一段");
+    // 只做加法：原有 frontmatter 字段和事实行全在
+    assert!(text.contains("name: \"林恩\""));
+    assert!(text.contains("- [身份] 林恩 是 剑修 #角色"));
+    assert!(text.contains("type: entity"), "原有字段被弄丢: {text}");
+    assert!(text.starts_with("---\n"), "frontmatter 开头被改动了: {text}");
+
+    // 幂等：第二遍不该再改，也不该插第二段摘要
+    assert_eq!(vault.upgrade_notes_to_okm().unwrap(), 0);
+    let again = fs::read_to_string(dir.join("林恩.md")).unwrap();
+    assert_eq!(again, text);
+
+    assert_eq!(fs::read_to_string(dir.join("正文.md")).unwrap(), chat);
+}
+
+#[test]
+fn links_become_relations_edges_once() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_rel_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[关系] 苏菲 亲吻 [[林恩]] #角色")
+        .unwrap();
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[关系] 苏菲 师从 [[卡尔]] #角色")
+        .unwrap();
+    // 指向自己、指向同一个人的重复链接都不该重复成边
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[关系] 苏菲 看向 [[林恩]] 又看 [[苏菲]] #角色")
+        .unwrap();
+
+    let path = vault.book_dir("翁法书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("relations:"), "缺 relations: {text}");
+    assert_eq!(text.matches("[[林恩]]\"]]").count() + text.matches("\"[[林恩]]\"").count(), 1, "林恩 只该有一条边: {text}");
+    assert!(text.contains("\"[[卡尔]]\""));
+    assert!(!text.contains("\"[[苏菲]]\""), "自己不该成边: {text}");
+    // 事实行原样保留，链接没被吃掉
+    assert!(text.contains("- [关系] 苏菲 亲吻 [[林恩]] #角色"));
+}
+
+#[test]
 fn legacy_note_without_okm_fields_still_parses() {
     let mut p = std::env::temp_dir();
     p.push(format!("zhuo_okm_legacy_{}", std::process::id()));

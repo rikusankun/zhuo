@@ -212,6 +212,8 @@ pub struct StartupSync {
     pub prune: zhuo_memory::PruneReport,
     /// OKM 新鲜度体检结果
     pub okm: zhuo_memory::OkmLintReport,
+    /// 本次回填成 OKM 格式的老实体笔记数
+    pub okm_upgraded: usize,
     /// 索引空了以后从 Markdown 补回的会话数
     pub rebuilt: usize,
 }
@@ -265,6 +267,16 @@ pub fn startup_sync(st: &ServerState) -> StartupSync {
             books = out.prune.trashed.len(),
             "启动清理：已删会话的旧目录移进 _回收站"
         );
+    }
+    // 再回填：老实体笔记缺 date / ai-first / 前置摘要的一次性补齐。
+    // 只加不改、幂等，写进用户库的东西多改一个字都是事故。
+    match st.hub.vault().upgrade_notes_to_okm() {
+        Ok(n) if n > 0 => {
+            tracing::info!(notes = n, "OKM 回填：老实体笔记已补齐 frontmatter 与前置摘要");
+            out.okm_upgraded = n;
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("[okm] 回填老笔记失败(已跳过): {e:#}"),
     }
     // 最后体检：笔记里有多少「没写日期的状态断言」。
     // 只报数不改写 —— 自动补日期等于替你编证据。

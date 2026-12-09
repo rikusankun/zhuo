@@ -464,7 +464,7 @@ impl Vault {
             // 待确认区提到记忆区。少了这一步，待确认的行永远不会升级，
             // 后面每轮都会被去重拦下，读者只能自己手动搬。
             if let Some(next) = promote_from_pending(&text, &bullet, line) {
-                write_atomic(&path, next.as_bytes())?;
+                self.write_entity_note(&path, &name, next)?;
                 self.remember_note(book, &mut state, key)?;
                 return Ok(true);
             }
@@ -478,7 +478,7 @@ impl Vault {
             next.push('\n');
             next.push_str(&bullet);
             next.push('\n');
-            write_atomic(&path, next.as_bytes())?;
+            self.write_entity_note(&path, &name, next)?;
             self.remember_note(book, &mut state, key)?;
             return Ok(true);
         }
@@ -496,7 +496,7 @@ impl Vault {
             escape(&name),
             bullet
         );
-        write_atomic(&path, body.as_bytes())?;
+        self.write_entity_note(&path, &name, body)?;
         self.remember_note(book, &mut state, key)?;
         Ok(true)
     }
@@ -557,7 +557,7 @@ impl Vault {
         }
         let bullet = format!("- {line}");
         let next = insert_under_section(&text, PENDING_SECTION, &bullet);
-        write_atomic(&path, next.as_bytes())?;
+        self.write_entity_note(&path, &name, next)?;
         self.remember_note(book, &mut state, key)?;
         Ok(true)
     }
@@ -1613,9 +1613,95 @@ impl Vault {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
+
+    /// 写一篇实体笔记：落盘前先把正文里的链接收成 `relations:` 类型化边。
+    ///
+    /// 所有实体笔记的写入都走这里，免得每个分支各写一遍。
+    fn write_entity_note(&self, path: &Path, name: &str, text: String) -> Result<()> {
+        let text = with_relations(&text, name).unwrap_or(text);
+        write_atomic(path, text.as_bytes())
+    }
+
+    /// 把一篇旧实体笔记补成 OKM 格式，返回是否真的改了文件。
+    ///
+    /// 只加不改：缺 `date` / `ai-first` 补进 frontmatter，缺前置摘要补在标题后。
+    /// 用户在 Obsidian 里手写的字段、顺序、正文一个字都不动。
+    /// 幂等：合规的笔记直接返回 false，跑第二遍不会二次插入。
+    pub fn upgrade_note_to_okm(&self, path: &Path, book: &str, category: &str, name: &str) -> Result<bool> {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Ok(false);
+        };
+        // 只认自己的实体笔记：`type: chat` 的正文和别人的笔记一概不碰
+        if !text.contains("type: entity") {
+            return Ok(false);
+        }
+        // 顺带补上类型化边：正文里提过的链接收进 relations:
+        let mut next = text;
+        let mut changed = false;
+        if let Some(n) = with_okm_fields(&next, book, category, name) {
+            next = n;
+            changed = true;
+        }
+        if let Some(n) = with_relations(&next, name) {
+            next = n;
+            changed = true;
+        }
+        if changed {
+            write_atomic(path, next.as_bytes())?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// 全库回填：把所有旧实体笔记补齐 OKM 字段，返回改了多少篇。
+    ///
+    /// 这要写进用户的 Obsidian 库，所以只在启动时跑一次、只做加法。
+    pub fn upgrade_notes_to_okm(&self) -> Result<usize> {
+        let mut changed = 0;
+        for (book, _) in self.list_books().unwrap_or_default() {
+            let dir = self.book_dir(&book);
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for cat_dir in entries.flatten() {
+                let path = cat_dir.path();
+                let Some(category) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                // 正文目录、归档、回收站、隐藏目录都不是实体笔记
+                if category.starts_with('_')
+                    || category.starts_with('.')
+                    || category == BODY_DIR
+                    || category == TRASH_DIR
+                    || !path.is_dir()
+                {
+                    continue;
+                }
+                let Ok(files) = fs::read_dir(&path) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let p = file.path();
+                    if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                        continue;
+                    }
+                    let Some(name) = p.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    match self.upgrade_note_to_okm(&p, &book, category, name) {
+                        Ok(true) => changed += 1,
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("[okm] 回填 {} 失败(已跳过): {e:#}", p.display()),
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
 }
 
-/// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。
+    /// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。
 ///
 /// 只认二级标题下的 `- ` 列表行；`# 苏菲` 这类一级标题和 frontmatter 都跳过。
 /// 行首的 `- ` 丢掉，留下的正文和写入时传进去的 `line` 完全一致 ——
