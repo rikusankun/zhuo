@@ -125,11 +125,33 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     };
     let t_book = std::time::Instant::now();
 
-    // 前情提要也走同一份 meta，别再读一次
-    let recap = meta
-        .as_ref()
-        .map(|m| m.summary.trim().to_string())
-        .filter(|s| !s.is_empty());
+    // 前情提要：优先按章取最近几章（每整理一批一章），老会话没有章就用 meta 里那一段。
+    // 章数不固定，用字数封顶：从最新的往前装，装到 RECAP_TOTAL_CHARS 为止。
+    const RECAP_TOTAL_CHARS: usize = 600;
+    let chapters = st
+        .hub
+        .with_chat(&chat_id, |c| c.recent_chapters(12))
+        .unwrap_or_default();
+    let recap = {
+        let mut picked: Vec<String> = Vec::new();
+        let mut used = 0usize;
+        for (_, _, text) in chapters.iter().rev() {
+            let n = text.chars().count();
+            if !picked.is_empty() && used + n > RECAP_TOTAL_CHARS {
+                break;
+            }
+            used += n;
+            picked.push(text.clone());
+        }
+        picked.reverse();
+        if picked.is_empty() {
+            meta.as_ref()
+                .map(|m| m.summary.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            Some(picked.join("\n"))
+        }
+    };
     let entity = if book_title.trim().is_empty() {
         None
     } else {

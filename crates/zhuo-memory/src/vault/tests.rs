@@ -55,12 +55,19 @@ fn legacy_note_gets_okm_fields_backfilled_once() {
     let text = fs::read_to_string(dir.join("林恩.md")).unwrap();
     assert!(text.contains("date: "), "缺 date: {text}");
     assert!(text.contains("ai-first: true"), "缺 ai-first: {text}");
-    assert_eq!(text.matches("## For future agent").count(), 1, "摘要只该有一段");
+    assert_eq!(
+        text.matches("## For future agent").count(),
+        1,
+        "摘要只该有一段"
+    );
     // 只做加法：原有 frontmatter 字段和事实行全在
     assert!(text.contains("name: \"林恩\""));
     assert!(text.contains("- [身份] 林恩 是 剑修 #角色"));
     assert!(text.contains("type: entity"), "原有字段被弄丢: {text}");
-    assert!(text.starts_with("---\n"), "frontmatter 开头被改动了: {text}");
+    assert!(
+        text.starts_with("---\n"),
+        "frontmatter 开头被改动了: {text}"
+    );
 
     // 幂等：第二遍不该再改，也不该插第二段摘要
     assert_eq!(vault.upgrade_notes_to_okm().unwrap(), 0);
@@ -85,13 +92,22 @@ fn links_become_relations_edges_once() {
         .unwrap();
     // 指向自己、指向同一个人的重复链接都不该重复成边
     vault
-        .append_entity_fact("翁法书", "角色", "苏菲", "[关系] 苏菲 看向 [[林恩]] 又看 [[苏菲]] #角色")
+        .append_entity_fact(
+            "翁法书",
+            "角色",
+            "苏菲",
+            "[关系] 苏菲 看向 [[林恩]] 又看 [[苏菲]] #角色",
+        )
         .unwrap();
 
     let path = vault.book_dir("翁法书").join("角色").join("苏菲.md");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("relations:"), "缺 relations: {text}");
-    assert_eq!(text.matches("[[林恩]]\"]]").count() + text.matches("\"[[林恩]]\"").count(), 1, "林恩 只该有一条边: {text}");
+    assert_eq!(
+        text.matches("[[林恩]]\"]]").count() + text.matches("\"[[林恩]]\"").count(),
+        1,
+        "林恩 只该有一条边: {text}"
+    );
     assert!(text.contains("\"[[卡尔]]\""));
     assert!(!text.contains("\"[[苏菲]]\""), "自己不该成边: {text}");
     // 事实行原样保留，链接没被吃掉

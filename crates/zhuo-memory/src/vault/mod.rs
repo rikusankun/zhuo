@@ -1627,7 +1627,13 @@ impl Vault {
     /// 只加不改：缺 `date` / `ai-first` 补进 frontmatter，缺前置摘要补在标题后。
     /// 用户在 Obsidian 里手写的字段、顺序、正文一个字都不动。
     /// 幂等：合规的笔记直接返回 false，跑第二遍不会二次插入。
-    pub fn upgrade_note_to_okm(&self, path: &Path, book: &str, category: &str, name: &str) -> Result<bool> {
+    pub fn upgrade_note_to_okm(
+        &self,
+        path: &Path,
+        book: &str,
+        category: &str,
+        name: &str,
+    ) -> Result<bool> {
         let Ok(text) = fs::read_to_string(path) else {
             return Ok(false);
         };
@@ -1701,7 +1707,7 @@ impl Vault {
     }
 }
 
-    /// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。
+/// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。
 ///
 /// 只认二级标题下的 `- ` 列表行；`# 苏菲` 这类一级标题和 frontmatter 都跳过。
 /// 行首的 `- ` 丢掉，留下的正文和写入时传进去的 `line` 完全一致 ——
@@ -1891,7 +1897,9 @@ fn fact_bigrams(chars: &[char]) -> std::collections::HashSet<(char, char)> {
 }
 
 /// 两句事实是否在说同一件事（字面不同、意思重合）。
-fn near_same_fact(a: &str, b: &str) -> bool {
+///
+/// 实体笔记与记忆表共用这一套判定，免得「笔记里算一条、检索里算两条」。
+pub fn near_same_fact(a: &str, b: &str) -> bool {
     let (ca, cb) = (fact_chars(a), fact_chars(b));
     // 太短的句子（「苏菲」「昨晚」）重合度噪声太大，交给精确比对
     if ca.len() < 4 || cb.len() < 4 {

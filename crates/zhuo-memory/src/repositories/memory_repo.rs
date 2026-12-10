@@ -99,8 +99,27 @@ impl MemoryRepo {
         )?;
 
         let mut inserted = 0usize;
+        // 同一角色已有的生效事实：用来拦「同一件事换个说法又写一条」。
+        // 一次批处理只读一遍，新写入的也追加进来，同批内的重复同样拦住。
+        let mut existing: Vec<String> = tx
+            .prepare(
+                "SELECT summary FROM memories
+                  WHERE card_name = ?1 AND status = 'stable' AND confirmed = 1 AND kind = 'fact'",
+            )?
+            .query_map(rusqlite::params![card_name], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         for row in rows {
             let body = row.summary.trim();
+            // 近似判重只针对「没有槽位」的事实行：会变的状态事实交给槽位顶替，
+            // 那里比的是「谁更新」，这里比的是「是不是同一件事」。
+            if row.kind == "fact"
+                && row.slot().is_none()
+                && existing
+                    .iter()
+                    .any(|have| crate::vault::near_same_fact(have, body))
+            {
+                continue;
+            }
             let fact_key = row.key();
             let slot = row.slot().unwrap_or_default();
             let n = insert_mem.execute(rusqlite::params![
@@ -121,6 +140,9 @@ impl MemoryRepo {
             }
             inserted += 1;
             let memory_id = tx.last_insert_rowid();
+            if row.kind == "fact" && row.confirmed {
+                existing.push(body.to_string());
+            }
             // 新事实成立，同槽位的旧状态立刻作废（「苏菲在冬堡」被「苏菲在雪原」顶掉）
             if !slot.is_empty() && row.confirmed {
                 supersede.execute(rusqlite::params![card_name, slot, memory_id])?;

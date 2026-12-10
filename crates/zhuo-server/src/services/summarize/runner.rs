@@ -38,6 +38,18 @@ pub async fn rebuild_recap(st: &ServerState, _card: &str, chat_id: &str) -> Resu
         "模型在复述原文而不是写提要，稍后再试"
     );
     st.hub.with_chat(chat_id, |c| c.set_summary(&recap))?;
+    // 重建出来的这段也留一章：注入侧优先读章，不落章的话这次重建等于没生效
+    let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
+    if let Err(e) = st.hub.with_chat(chat_id, |c| {
+        let start = c
+            .recent_chapters(1)?
+            .last()
+            .map(|(_, end, _)| *end + 1)
+            .unwrap_or(1);
+        c.append_chapter(start, last_id, &recap).map(|_| ())
+    }) {
+        tracing::warn!("[recap] 分章提要落库失败(已跳过): {e:#}");
+    }
     // 提要同时写进 Markdown 的 摘要/，Obsidian 里也能直接看到「前面发生了什么」
     if let Err(e) = st.hub.sync_vault_recap(chat_id) {
         tracing::warn!("[vault] 提要落盘失败(已跳过): {e:#}");
@@ -222,7 +234,27 @@ pub async fn run_extraction(
     // 记一条数：重放时 inserted 会小于 total（唯一索引拦下），这行就是证据
     tracing::info!("[summarize] {card}: 记忆入库 {inserted}/{total_rows} 条（message {upto_id}）");
 
-    // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
+    // 6) 提要分章保存：每整理一批留一章，各章互不顶替。
+    //
+    // 以前只有 chat_meta 里一格 summary，每轮覆盖，于是「第三章那会儿」
+    // 一定查不到。这一步失败只记日志：提要没落成不该把记忆写坏的整轮推翻。
+    if !recap.trim().is_empty() {
+        let chapter = st.hub.with_chat(chat_id, |c| {
+            let start = c
+                .recent_chapters(1)?
+                .last()
+                .map(|(_, end, _)| *end + 1)
+                .unwrap_or(1);
+            c.append_chapter(start, upto_id, recap.trim())
+        });
+        match chapter {
+            Ok(Some(_)) => tracing::info!("[recap] {card}: 新增一章提要（{upto_id}）"),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("[recap] 分章提要落库失败(已跳过): {e:#}"),
+        }
+    }
+
+    // 7) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
     //
     // 这里刻意不看 `inserted`：记忆行是幂等的（ON CONFLICT DO NOTHING），
     // 一旦某一轮把记忆行提交了、笔记却因为目录写失败等原因没落成，

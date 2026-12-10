@@ -158,7 +158,12 @@ pub(crate) fn replace_front_field(front: &str, key: &str, value: &str) -> String
 /// 只做加法：缺 `date` / `ai-first` 就在 frontmatter 首行后补，
 /// 缺 `## For future agent` 就在一级标题后插一段。已有内容一个字不改、
 /// 顺序不重排 —— 这是要写进用户 Obsidian 库的操作，多改一行都是事故。
-pub(crate) fn with_okm_fields(text: &str, book: &str, category: &str, name: &str) -> Option<String> {
+pub(crate) fn with_okm_fields(
+    text: &str,
+    book: &str,
+    category: &str,
+    name: &str,
+) -> Option<String> {
     let (front, body) = split_front(text);
     if front.is_empty() {
         return None; // 不是我们的实体笔记（没有 frontmatter），不碰

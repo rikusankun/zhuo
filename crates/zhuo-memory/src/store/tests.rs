@@ -50,6 +50,48 @@ fn memory_rows_split_into_individual_facts() {
     assert_eq!(s.count_uncertain("苏菲").unwrap(), 1);
 }
 
+/// 同一件事换个说法写第二遍，不再存成两条。
+///
+/// 判重放在写入侧而不是检索侧：库里干净，检索结果才不会被同一件事占满名额。
+#[test]
+fn reworded_fact_is_not_stored_twice() {
+    let s = MemoryStore::open_in_memory().unwrap();
+    s.commit_memory_batch_in(
+        "苏菲",
+        "chat-1",
+        &[MemoryRow::fact("[身份] 苏菲 是 学生", true, "苏菲 学生")],
+        1,
+    )
+    .unwrap();
+    // 换个说法、多一层定语：意思还是「苏菲是学生」
+    let n = s
+        .commit_memory_batch_in(
+            "苏菲",
+            "chat-2",
+            &[MemoryRow::fact(
+                "[身份] 苏菲 是 住在宿舍楼顶的学生",
+                true,
+                "苏菲 学生",
+            )],
+            2,
+        )
+        .unwrap();
+    assert_eq!(n, 0, "近义重复不该再写一条");
+    assert_eq!(s.count_memories("苏菲").unwrap(), 1);
+
+    // 真不同的两件事要各自成条
+    let n = s
+        .commit_memory_batch_in(
+            "苏菲",
+            "chat-3",
+            &[MemoryRow::fact("[身份] 苏菲 担任 主角", true, "苏菲 主角")],
+            3,
+        )
+        .unwrap();
+    assert_eq!(n, 1, "不同的事不能被杀掉");
+    assert_eq!(s.count_memories("苏菲").unwrap(), 2);
+}
+
 /// OKM：同主语同谓语的会变事实只留一条生效，旧的不删只打 superseded。
 /// 不这么做的话，「苏菲在冬堡」和「苏菲在雪原」会一起被检索出来，模型两边都信。
 #[test]
