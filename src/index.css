@@ -750,3 +750,27 @@ body::before{
 :root[data-theme="day"] .app-shell{
   background:radial-gradient(circle at 50% -12%,#fefcf7 0,#f8f6f0 45%,#f2efe7 90%);
 }
+/* 书卷气：标题走宋，正文走黑，读长段落不硌眼 */
+:root{
+  --font-serif:"Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",serif;
+  --font-sans:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,sans-serif;
+}
+body,.app-shell,.left-sidebar,.main-stage{font-family:var(--font-sans)}
+.brand strong,.active-character strong,.message-meta strong,
+.message.user .message-meta strong,.empty-chat h1,.sheet-head strong,
+.sheet-brand strong,.create-modal-head strong,.memory-note-title,
+.sheet-head span,.chapter-title{
+  font-family:var(--font-serif);
+  letter-spacing:.06em;
+}
+.brand strong{letter-spacing:.14em}
+.message-meta strong{font-size:12.5px}
+.message-content{letter-spacing:.015em;text-align:justify;text-justify:inter-ideograph}
+.message.user .message-content{text-align:left}
+.empty-chat h1{font-weight:600;letter-spacing:.1em}
+.sheet-head strong{font-size:15px;letter-spacing:.08em}
+/* justify 会把中文单行拉散，改回左对齐；宋体标题加一点重量，深色下才不虚 */
+.message-content{text-align:left;letter-spacing:.01em}
+.message.user .message-content{text-align:left}
+.message-meta strong,.message.user .message-meta strong,.active-character strong{font-weight:500}
+.brand strong,.empty-chat h1,.sheet-head strong,.sheet-brand strong{font-weight:600}
