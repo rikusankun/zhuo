@@ -1370,3 +1370,43 @@ fn book_key_is_a_stable_directory_name() {
         assert_eq!(dir_name, key, "键必须就是目录名：{title} / {chat}");
     }
 }
+
+#[test]
+fn one_entity_keeps_one_page_across_categories() {
+    // 同一个人的事实会分属不同类目（喜好归角色、住处归设定）。
+    // 类别只是文件夹，人只有一位：第二类事实必须回到第一页，不能再开一张。
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_one_page_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    vault
+        .append_entity_fact("冬堡的雪", "角色", "苏菲", "[喜好] 苏菲 喜欢 糖葫芦 #角色")
+        .unwrap();
+    let second = vault
+        .append_entity_fact("冬堡的雪", "设定", "苏菲", "[设定] 苏菲 住在 冬堡 #设定")
+        .unwrap();
+    assert!(second, "第二条事实应当写进已有的那一页");
+
+    let first_page = p.join("冬堡的雪").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&first_page).unwrap();
+    assert!(text.contains("喜欢 糖葫芦"), "第一页要留着原来的事实：{text}");
+    assert!(text.contains("住在 冬堡"), "第二条事实要并进来：{text}");
+    assert!(
+        !p.join("冬堡的雪").join("设定").join("苏菲.md").exists(),
+        "不允许为同一个人再开一份设定页"
+    );
+    assert_eq!(vault.note_category("冬堡的雪", "苏菲").as_deref(), Some("角色"));
+
+    // 待确认的行也不能另开页：中置信事实要落回同一张笔记的待确认区
+    let pending_second = vault
+        .append_entity_pending("冬堡的雪", "地点", "苏菲", "[地点] 苏菲 守着 旧钟楼")
+        .unwrap();
+    assert!(pending_second, "待确认事实也应写进已有那一页");
+    let text = fs::read_to_string(&first_page).unwrap();
+    assert!(text.contains("守着 旧钟楼"), "{text}");
+    assert!(!p.join("冬堡的雪").join("地点").join("苏菲.md").exists());
+
+    let _ = fs::remove_dir_all(&p);
+}

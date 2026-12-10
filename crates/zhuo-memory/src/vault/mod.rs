@@ -439,20 +439,13 @@ impl Vault {
         if name.is_empty() || line.is_empty() {
             return Ok(false);
         }
-        let category_dir = safe_name(category, 20);
-        let dir = self.book_dir(book).join(&category_dir);
-        fs::create_dir_all(&dir)?;
-        let name = self
-            .resolve_note_name(&dir, name)
-            .unwrap_or_else(|| name.to_string());
-        let stem = safe_name(&name, 60);
+        let (category_dir, name, stem, path) = self.entity_target(book, category, name);
         let key = format!("{category_dir}/{stem}");
         let mut state = self.read_state(book);
         if state.deleted.iter().any(|k| k == &key) {
             tracing::debug!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
             return Ok(false);
         }
-        let path = dir.join(format!("{stem}.md"));
         let bullet = format!("- {line}");
         if path.is_file() {
             let text = fs::read_to_string(&path)?;
@@ -486,8 +479,8 @@ impl Vault {
             "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`，读到较早日期请以后一条为准；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n\n{}\n",
             crate::freshness::today(),
             escape(book),
-            escape(category),
-            escape(category),
+            escape(&category_dir),
+            escape(&category_dir),
             escape(&name),
             escape(&name),
             name,
@@ -519,20 +512,13 @@ impl Vault {
         if name.is_empty() || line.is_empty() {
             return Ok(false);
         }
-        let category_dir = safe_name(category, 20);
-        let dir = self.book_dir(book).join(&category_dir);
-        fs::create_dir_all(&dir)?;
-        let name = self
-            .resolve_note_name(&dir, name)
-            .unwrap_or_else(|| name.to_string());
-        let stem = safe_name(&name, 60);
+        let (category_dir, name, stem, path) = self.entity_target(book, category, name);
         let key = format!("{category_dir}/{stem}");
         let mut state = self.read_state(book);
         if state.deleted.iter().any(|k| k == &key) {
             tracing::debug!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
             return Ok(false);
         }
-        let path = dir.join(format!("{stem}.md"));
         let text = if path.is_file() {
             fs::read_to_string(&path)?
         } else {
@@ -540,13 +526,13 @@ impl Vault {
                 "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n",
                 crate::freshness::today(),
                 escape(book),
-                escape(category),
-                escape(category),
+                escape(&category_dir),
+                escape(&category_dir),
                 escape(&name),
                 escape(&name),
                 name,
                 escape(book),
-                escape(category),
+                escape(&category_dir),
                 escape(&name)
             )
         };
@@ -720,6 +706,49 @@ impl Vault {
             return out;
         }
         Vec::new()
+    }
+
+    /// 定一个实体的落点：同一个名字在整本书里只该有一页。
+    ///
+    /// 先看本类目有没有这张笔记；本类目没有，再去别的类目找同名/别名页，
+    /// 找到就沿用那一页。以前只看本类目，于是「苏菲 喜欢 糖葫芦」（喜好）
+    /// 和「苏菲 住在 冬堡」（设定）会长成 角色/苏菲.md 与 设定/苏菲.md
+    /// 两份，同一个人分居两处，翻书的人得自己拼。类别只是文件夹，人只有一位。
+    ///
+    /// 返回 `(类目目录名, 笔记名, 文件名主干, 文件路径)`。
+    fn entity_target(&self, book: &str, category: &str, name: &str) -> (String, String, String, PathBuf) {
+        let category_dir = safe_name(category, 20);
+        let dir = self.book_dir(book).join(&category_dir);
+        let _ = fs::create_dir_all(&dir);
+        let name = self
+            .resolve_note_name(&dir, name)
+            .unwrap_or_else(|| name.to_string());
+        let stem = safe_name(&name, 60);
+        let path = dir.join(format!("{stem}.md"));
+        if path.is_file() {
+            return (category_dir, name, stem, path);
+        }
+        // 本类目还没有这张笔记：别的类目里已经有人叫这个名字，就别再开第二份。
+        // 顺序按 CATEGORIES 走（角色在最前），同名的几份里优先认「角色」那一页。
+        let base = self.book_dir(book);
+        for cat in CATEGORIES {
+            if cat == category_dir.as_str() {
+                continue;
+            }
+            let other = base.join(cat);
+            if !other.is_dir() {
+                continue;
+            }
+            let Some(found) = self.resolve_note_name(&other, name.trim()) else {
+                continue;
+            };
+            let found_stem = safe_name(&found, 60);
+            let found_path = other.join(format!("{found_stem}.md"));
+            if found_path.is_file() {
+                return (cat.to_string(), found, found_stem, found_path);
+            }
+        }
+        (category_dir, name, stem, path)
     }
 
     /// 在同目录的已有笔记里找同一实体的别名：
