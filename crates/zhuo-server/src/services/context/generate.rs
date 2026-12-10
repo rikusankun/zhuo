@@ -19,8 +19,8 @@ use crate::services::lore;
 
 /// 批量发送 token 的缓冲区：累积到一定大小或间隔时间到达时一次性 flush，
 /// 减少 SSE 逐帧发送的系统调用开销。
-const TOKEN_BATCH_SIZE: usize = 8;          // 累积 8 个 token 刷一次
-const TOKEN_BATCH_INTERVAL_MS: u64 = 50;    // 或 50ms 强制刷一次
+const TOKEN_BATCH_SIZE: usize = 8; // 累积 8 个 token 刷一次
+const TOKEN_BATCH_INTERVAL_MS: u64 = 50; // 或 50ms 强制刷一次
 
 /// 批量发送器：内部累积 token，定期一次性写入通道。
 struct TokenBatcher {

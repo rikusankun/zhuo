@@ -33,6 +33,7 @@ export type UseConversationActions = {
   cycleSwipe: (id: number) => void;
   swipeCount: (id: number) => number;
   exportChat: (id: string, title: string) => Promise<void>;
+  importChat: (file?: File | null) => Promise<void>;
 };
 
 export function useConversation(
@@ -190,6 +191,41 @@ export function useConversation(
       setBusy(false); 
     }
   }, [cardId, loading, addToast]);
+
+  // 导入 SillyTavern 的聊天记录（.jsonl）到当前角色
+  const importChat = useCallback(async (file?: File | null) => {
+    if (!file || !cardId || locked.current) return;
+    const current = cardId;
+    locked.current = true;
+    setBusy(true);
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+        reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+        reader.readAsDataURL(file);
+      });
+      const result = await api.compatibility.importChat(current, file.name, data);
+      if (isApiError(result)) {
+        addToast('error', result.error);
+        return;
+      }
+      if (selection.current.cardId !== current) return;
+      const rows = await api.chats.list(current);
+      if (!isApiError(rows)) setChats(rows);
+      setChatId(result.chat.id);
+      const extra = result.skipped + result.empty;
+      addToast(
+        'success',
+        `已导入 ${result.messages} 条消息${extra ? `，跳过 ${extra} 条（旁白/空消息/坏行）` : ''}`,
+      );
+    } catch (e) {
+      addToast('error', `导入聊天记录失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }, [cardId, addToast]);
 
   // 删除对话
   const deleteChat = useCallback(async (id: string) => {
@@ -455,7 +491,7 @@ export function useConversation(
     },
     actions: { 
       setInput, newChat, deleteChat, renameChat, selectChat, send, regenerate,
-      editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat,
+      editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat,
     },
     status: {
       isLoading: busy || loading,

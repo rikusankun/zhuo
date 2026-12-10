@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::config::{connection_settings, RegexScript};
 use crate::routes::{
     bad_request, conflict, internal, not_found, ok_json, CreateCardRequest, ExportQuery,
-    ImportCardRequest,
+    ImportCardRequest, ImportCardsRequest, ImportChatRequest,
 };
 use crate::services::lore::card_lore_entries;
 use crate::state::ServerState;
@@ -176,31 +176,22 @@ pub async fn delete_card(State(st): State<ServerState>, Path(id): Path<String>) 
     }
 }
 
-pub async fn import_card(
-    State(st): State<ServerState>,
-    Json(req): Json<ImportCardRequest>,
-) -> Response {
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
-        Ok(v) => v,
-        Err(e) => return internal(format!("角色卡不是有效的 Base64：{e}")),
-    };
-    let raw = match zhuo_card::parse_card_bytes(&bytes) {
-        Ok(v) => v,
-        Err(e) => return internal(format!("无法解析角色卡：{e}")),
-    };
-    let card = match zhuo_card::Card::from_json(raw) {
-        Ok(v) => v,
-        Err(e) => return internal(format!("角色卡字段无效：{e:#}")),
-    };
+/// 导入一张卡（字节已就位）：写文件 + 建索引。
+///
+/// 返回 `Ok((card_id, name, created))`；`Err` 是给用户看的一句话。
+/// 单张导入与批量导入共用这一段，免得两条路的容错行为慢慢走偏。
+fn import_card_bytes(st: &ServerState, bytes: &[u8]) -> Result<(String, String, bool), String> {
+    let raw = zhuo_card::parse_card_bytes(bytes).map_err(|e| format!("无法解析角色卡：{e}"))?;
+    let card = zhuo_card::Card::from_json(raw).map_err(|e| format!("角色卡字段无效：{e:#}"))?;
     let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
     if let Ok(existing) = st.find_card(&card.id) {
         if existing.raw != card.raw {
-            return conflict("角色 ID 冲突，未覆盖已有角色");
+            return Err("角色 ID 冲突，未覆盖已有角色".into());
         }
     }
     let ext = if is_png { "png" } else { "json" };
     let path = st.cards_dir.join(format!("{}.{}", card.id, ext));
-    let write_result = (|| -> std::io::Result<bool> {
+    let created = (|| -> std::io::Result<bool> {
         std::fs::create_dir_all(&*st.cards_dir)?;
         let mut file = match std::fs::OpenOptions::new()
             .write(true)
@@ -216,20 +207,16 @@ pub async fn import_card(
             }
             Err(e) => return Err(e),
         };
-        let result = std::io::Write::write_all(&mut file, &bytes);
+        let result = std::io::Write::write_all(&mut file, bytes);
         drop(file);
         if let Err(e) = result {
             std::fs::remove_file(&path)?;
             return Err(e);
         }
         Ok(true)
-    })();
-    let created = match write_result {
-        Ok(created) => created,
-        Err(e) => {
-            return internal(format!("{e:#}"));
-        }
-    };
+    })()
+    .map_err(|e| format!("写角色卡文件失败：{e:#}"))?;
+
     let index_result = (|| -> anyhow::Result<()> {
         let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         let worldbook = mem
@@ -240,18 +227,162 @@ pub async fn import_card(
         mem.replace_lore_entries(&card.id, &entries)
     })();
     if let Err(e) = index_result {
-        let mut message = format!("索引角色设定失败：{e:#}");
         if created {
-            if let Err(cleanup) = std::fs::remove_file(&path) {
-                message = format!("{message}；清理文件失败：{cleanup}");
+            let _ = std::fs::remove_file(&path);
+        }
+        return Err(format!("索引角色设定失败：{e:#}"));
+    }
+    Ok((card.id, card.name, created))
+}
+
+/// 批量导入角色卡：一次拖进来一屋子卡。
+///
+/// 一张失败不影响其他张——逐张返回结果，前端按条显示。
+pub async fn import_cards(
+    State(st): State<ServerState>,
+    Json(req): Json<ImportCardsRequest>,
+) -> Response {
+    let mut imported = Vec::new();
+    let mut failed = Vec::new();
+    let mut created = 0usize;
+    for file in req.files {
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(file.data.trim()) {
+            Ok(v) => v,
+            Err(e) => {
+                failed.push(
+                    json!({"filename": file.filename, "error": format!("不是有效的 Base64：{e}")}),
+                );
+                continue;
+            }
+        };
+        match import_card_bytes(&st, &bytes) {
+            Ok((id, name, is_new)) => {
+                if is_new {
+                    created += 1;
+                }
+                imported.push(
+                    json!({"filename": file.filename, "id": id, "name": name, "created": is_new}),
+                );
+            }
+            Err(error) => failed.push(json!({"filename": file.filename, "error": error})),
+        }
+    }
+    ok_json(json!({
+        "ok": failed.is_empty(),
+        "total": imported.len() + failed.len(),
+        "created": created,
+        "imported": imported,
+        "failed": failed,
+    }))
+}
+
+pub async fn import_card(
+    State(st): State<ServerState>,
+    Json(req): Json<ImportCardRequest>,
+) -> Response {
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
+        Ok(v) => v,
+        Err(e) => return internal(format!("角色卡不是有效的 Base64：{e}")),
+    };
+    match import_card_bytes(&st, &bytes) {
+        Ok((id, name, _created)) => {
+            let card = st.find_card(&id).ok();
+            let description = card
+                .as_ref()
+                .map(|c| c.description.clone())
+                .unwrap_or_default();
+            let first_mes = card
+                .as_ref()
+                .map(|c| c.first_mes.clone())
+                .unwrap_or_default();
+            ok_json(json!({
+                "ok": true,
+                "card": {"id": id, "name": name, "description": description, "first_mes": first_mes},
+                "filename": req.filename
+            }))
+        }
+        Err(e) => {
+            if e.contains("冲突") {
+                conflict(&e)
+            } else {
+                internal(e)
             }
         }
-        return internal(message);
+    }
+}
+
+/// 导入 SillyTavern 的聊天记录（`.jsonl`），变成 zhuo 的一个会话。
+///
+/// 老用户换过来最疼的就是"历史搬不过来"，所以这条要能承接：
+/// 逐条按原顺序写回，系统旁白和空消息跳过并报数（不假装导入成功）。
+pub async fn import_chat(
+    State(st): State<ServerState>,
+    Json(req): Json<ImportChatRequest>,
+) -> Response {
+    let card = match st.find_card(&req.card) {
+        Ok(v) => v,
+        Err(_) => return not_found(format!("找不到角色卡：{}", req.card)),
+    };
+    let bytes = match base64::engine::general_purpose::STANDARD.decode(req.data.trim()) {
+        Ok(v) => v,
+        Err(e) => return bad_request(format!("聊天记录不是有效的 Base64：{e}")),
+    };
+    let parsed = match zhuo_card::parse_st_chat_jsonl(&bytes) {
+        Ok(v) => v,
+        Err(e) => return bad_request(format!("{e}")),
+    };
+
+    let title = if !req.title.trim().is_empty() {
+        req.title.trim().to_string()
+    } else {
+        let stem = req
+            .filename
+            .rsplit('/')
+            .next()
+            .unwrap_or(&req.filename)
+            .trim_end_matches(".jsonl")
+            .to_string();
+        if stem.is_empty() {
+            "导入的聊天".to_string()
+        } else {
+            stem
+        }
+    };
+    let id = format!(
+        "chat-{}-i{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+        parsed.messages.len()
+    );
+    if let Err(e) = st.hub.create_chat(&id, &card.id, &title) {
+        return internal(format!("建会话失败：{e:#}"));
+    }
+    let _ = st.hub.remember_card_label(&card.id, &card.name);
+
+    let mut written = 0usize;
+    for msg in &parsed.messages {
+        match st
+            .hub
+            .add_chat_message(&id, &card.id, msg.role, &msg.content)
+        {
+            Ok(()) => written += 1,
+            Err(e) => {
+                // 写到一半失败：把已经写进去的说清楚，别让用户以为全成了
+                return internal(format!(
+                    "导入中断：已写入 {written} 条后失败（{e:#}）；会话 {} 保留可用",
+                    id
+                ));
+            }
+        }
     }
     ok_json(json!({
         "ok": true,
-        "card": {"id": card.id, "name": card.name, "description": card.description, "first_mes": card.first_mes},
-        "filename": req.filename
+        "chat": {"id": id, "title": title, "card": card.id},
+        "messages": written,
+        "skipped": parsed.skipped,
+        "empty": parsed.empty,
     }))
 }
 

@@ -138,6 +138,14 @@ export const api = {
         '/api/cards/import',
         jsonBody('POST', { filename, data }),
       ),
+    importAll: (files: { filename: string; data: string }[]) =>
+      requestJson<{
+        ok: boolean;
+        total: number;
+        created: number;
+        imported: { filename: string; id: string; name: string; created: boolean }[];
+        failed: { filename: string; error: string }[];
+      }>('/api/cards/import-many', jsonBody('POST', { files })),
     export: (id: string, format: 'json' | 'png') =>
       requestJson<{ filename: string; mime: string; data: string }>(
         `/api/cards/${encodeURIComponent(id)}/export?format=${format}`,
@@ -252,6 +260,14 @@ export const api = {
         entries?: number;
         scripts?: RegexScript[];
       }>(`/api/compatibility/${kind}`, jsonBody('POST', { filename, data })),
+    importChat: (card: string, filename: string, data: string, title = '') =>
+      requestJson<{
+        ok: boolean;
+        chat: { id: string; title: string; card: string };
+        messages: number;
+        skipped: number;
+        empty: number;
+      }>('/api/compatibility/chat', jsonBody('POST', { card, filename, data, title })),
   },
   connection: {
     get: () =>

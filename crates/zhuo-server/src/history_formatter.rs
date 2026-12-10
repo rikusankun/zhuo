@@ -245,7 +245,8 @@ fn cap_block(block: &mut Option<String>, cap: usize) {
 
 /// 检索到的记忆/设定/前情提要，拼成一段标注清楚的背景块。
 fn context_block(retrieval: Option<&str>, state: Option<&str>) -> Option<String> {
-    let total_len = retrieval.map_or(0, |s| s.len()) + state.map_or(0, |s| s.len()) + CONTEXT_HEADER.len() + 4;
+    let total_len =
+        retrieval.map_or(0, |s| s.len()) + state.map_or(0, |s| s.len()) + CONTEXT_HEADER.len() + 4;
     let mut out = String::with_capacity(total_len);
     for text in [retrieval, state]
         .into_iter()
@@ -316,10 +317,8 @@ fn prompt_chars_parts(
 }
 
 fn combined_system(system: &str, retrieval: Option<&str>, state: Option<&str>) -> String {
-    let total_len = system.len()
-        + retrieval.map_or(0, |s| s.len())
-        + state.map_or(0, |s| s.len())
-        + 4; // 分隔符预留
+    let total_len =
+        system.len() + retrieval.map_or(0, |s| s.len()) + state.map_or(0, |s| s.len()) + 4; // 分隔符预留
     let mut combined = String::with_capacity(total_len);
     combined.push_str(system);
     for block in [retrieval, state]

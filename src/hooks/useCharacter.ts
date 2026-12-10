@@ -17,7 +17,7 @@ export type UseCharacterActions = {
   resetNewRole: () => void;
   createCard: () => Promise<void>;
   deleteCard: (item: Card) => Promise<void>;
-  importCard: (file?: File) => Promise<void>;
+  importCard: (files?: FileList | File[] | null) => Promise<void>;
 };
 
 export function useCharacter(): HookReturn<UseCharacterData, UseCharacterActions> {
@@ -67,14 +67,13 @@ export function useCharacter(): HookReturn<UseCharacterData, UseCharacterActions
     }
   }, [addToast]);
 
-  const importCard = useCallback(async (file?: File) => {
-    if (!file) return;
+  const importCard = useCallback(async (files?: FileList | File[] | null) => {
+    const list = files ? Array.from(files) : [];
+    if (!list.length) return;
     const version = ++charRequest.current;
     setCharError(null);
-    // FileReader 与上传整体包 try/catch：读文件失败（磁盘、权限、文件被占用）
-    // 和上传失败走同一条提示路径，之前这里抛出后没人接，界面上一声不吭。
-    try {
-      const data = await new Promise<string>((resolve, reject) => {
+    const readAsBase64 = (file: File) =>
+      new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
         reader.onerror = () => {
@@ -84,6 +83,46 @@ export function useCharacter(): HookReturn<UseCharacterData, UseCharacterActions
         };
         reader.readAsDataURL(file);
       });
+
+    // 一次拖一屋子卡：走批量端点，逐张报告结果，不因为一张坏卡就整批失败
+    if (list.length > 1) {
+      try {
+        const payload = await Promise.all(
+          list.map(async file => ({ filename: file.name, data: await readAsBase64(file) })),
+        );
+        const x = await api.cards.importAll(payload);
+        if (version !== charRequest.current) return;
+        if (isApiError(x)) {
+          setCharError(String(x.error));
+          addToast('error', String(x.error));
+          return;
+        }
+        const fresh = await api.cards.list();
+        if (version !== charRequest.current) return;
+        if (!isApiError(fresh)) setCards(fresh);
+        const first = x.imported[0];
+        if (first) setCardId(first.id);
+        if (x.failed.length) {
+          setCharError(x.failed.map(f => `${f.filename}：${f.error}`).join('；'));
+          addToast('error', `${x.created} 张已导入，${x.failed.length} 张没成`);
+        } else {
+          addToast('success', `已导入 ${x.created} 张角色卡`);
+        }
+      } catch (e) {
+        if (version === charRequest.current) {
+          const msg = e instanceof Error ? e.message : String(e);
+          setCharError(msg);
+          addToast('error', `批量导入失败：${msg}`);
+        }
+      }
+      return;
+    }
+
+    const file = list[0];
+    // FileReader 与上传整体包 try/catch：读文件失败（磁盘、权限、文件被占用）
+    // 和上传失败走同一条提示路径，之前这里抛出后没人接，界面上一声不吭。
+    try {
+      const data = await readAsBase64(file);
       const x = await api.cards.import(file.name, data);
       if (version !== charRequest.current) return;
       if (isApiError(x)) {

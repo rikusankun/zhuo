@@ -158,7 +158,7 @@ characters: ["苏菲"]
 | **长期记忆** | 后台模型把旧对话压成可检索的记忆，新对话自动带上；角色状态随时保存 |
 | **Markdown 库** | 每条对话自动落成一份书：正文按卷分片，角色 / 道具 / 地点 / 事件 / 设定 / 摘要各居一室，Obsidian 直接打开 |
 | **双向同步** | 库里改过的正文、手补的段落能回灌索引，只增不删，启动时自动跑一次 |
-| **SillyTavern 兼容** | 导入独立世界书、Chat Completion / API Preset、Regex JSON；角色卡导出为 JSON 或写回 PNG |
+| **SillyTavern 兼容** | 角色卡（JSON / PNG，支持一次批量导入）、独立世界书、Chat Completion / API Preset、Regex JSON、聊天记录 `.jsonl` 全部能导入；角色卡导出为 JSON 或写回 PNG |
 | **模型** | Ollama 本地与任意 OpenAI 兼容端点走同一套传输层；主聊天与后台提取分别选择，GPU 层数各调；推理模型的思考过程单独识别，不会被当成正文 |
 | **数据** | 全局库 + 每会话独立 `chat.db`；库目录可改到任意路径；删对话进 `_回收站`，不直接抹除 |
 

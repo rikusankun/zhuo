@@ -272,7 +272,10 @@ pub fn startup_sync(st: &ServerState) -> StartupSync {
     // 只加不改、幂等，写进用户库的东西多改一个字都是事故。
     match st.hub.vault().upgrade_notes_to_okm() {
         Ok(n) if n > 0 => {
-            tracing::info!(notes = n, "OKM 回填：老实体笔记已补齐 frontmatter 与前置摘要");
+            tracing::info!(
+                notes = n,
+                "OKM 回填：老实体笔记已补齐 frontmatter 与前置摘要"
+            );
             out.okm_upgraded = n;
         }
         Ok(_) => {}

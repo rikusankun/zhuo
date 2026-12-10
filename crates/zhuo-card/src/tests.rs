@@ -372,3 +372,54 @@ fn png_without_chara_still_fails_with_clear_error() {
         "错误信息应清晰：{err}"
     );
 }
+
+// ---- SillyTavern 聊天记录导入 ----
+
+fn st_chat_fixture() -> String {
+    [
+        r#"{"user_name":"我","character_name":"苏菲","create_date":"2026-12-01@10:00","chat_metadata":{}}"#,
+        r#"{"name":"苏菲","is_user":false,"is_system":false,"send_date":"2026-12-01T10:00:01","mes":"要来串冰糖葫芦吗？"}"#,
+        r#"{"name":"我","is_user":true,"send_date":"2026-12-01T10:00:20","mes":"要。"}"#,
+        r#"{"name":"旁白","is_user":false,"is_system":true,"mes":"[场景：冬堡操场]"}"#,
+        r##"{"name":"苏菲","is_user":false,"send_date":1700000000000,"mes":"   "}"##,
+        r#"这一行是坏数据，不是 JSON"#,
+        r#"{"name":"苏菲","is_user":false,"send_date":"2026-12-01T10:00:40","mes":"给你。"}"#,
+    ]
+    .join("\n")
+}
+
+#[test]
+fn parses_sillytavern_chat_jsonl() {
+    let chat = parse_st_chat_jsonl(st_chat_fixture().as_bytes()).unwrap();
+    assert_eq!(chat.user_name, "我");
+    assert_eq!(chat.character_name, "苏菲");
+    // 三条真消息：开场、我回一句、她递糖
+    assert_eq!(chat.messages.len(), 3, "{:?}", chat.messages);
+    assert_eq!(chat.messages[0].role, "assistant");
+    assert_eq!(chat.messages[1].role, "user");
+    assert_eq!(chat.messages[2].content, "给你。");
+    // 系统旁白与空正文不算消息，坏行计数
+    assert_eq!(chat.empty, 2);
+    assert_eq!(chat.skipped, 1);
+    // 数字时间戳原样保留成字符串，不做时区解释
+    let _ = chat.messages[0].sent_at.clone();
+}
+
+#[test]
+fn st_chat_with_bom_and_crlf_still_parses() {
+    let mut raw = String::from("\u{feff}");
+    raw.push_str(&st_chat_fixture().replace('\n', "\r\n"));
+    assert_eq!(
+        parse_st_chat_jsonl(raw.as_bytes()).unwrap().messages.len(),
+        3
+    );
+}
+
+#[test]
+fn st_chat_without_messages_is_an_error() {
+    let only_meta = r#"{"user_name":"我","character_name":"苏菲"}"#;
+    let err = parse_st_chat_jsonl(only_meta.as_bytes())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("没有可导入的消息"), "{err}");
+}

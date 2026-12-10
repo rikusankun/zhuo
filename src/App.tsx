@@ -48,7 +48,7 @@ function AppContent() {
     persona: { name: activePersona.name, description: activePersona.description },
     lore_entries: lore,
   }), [activePersona.name, activePersona.description, lore]);
-  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
+  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat } } = useConversation(cardId, context, regexScripts);
   const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, exportMemory } } = useMemory(cardId, chatId);
 
   const [summarizing, setSummarizing] = useState(false);
@@ -133,7 +133,7 @@ function AppContent() {
         fileInput={fileInput} importCard={importCard} 
         deleteCard={handleDeleteCard} 
         chats={chats} chatId={chatId} selectChat={selectChat} 
-        deleteChat={deleteChat} renameChat={renameChat} exportChat={exportChat} 
+        deleteChat={deleteChat} renameChat={renameChat} exportChat={exportChat} importChat={importChat} 
         openSettings={() => setPanel('settings')}
       />
       <main className="main-stage">
