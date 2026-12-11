@@ -13,7 +13,7 @@ export type CharacterListProps = {
   busy: boolean;
   setCreateDialog: React.Dispatch<React.SetStateAction<boolean>>;
   fileInput: React.RefObject<HTMLInputElement>;
-  importCard: (file?: File) => Promise<void>;
+  importCard: (files?: FileList | File[] | null) => Promise<void>;
   deleteCard: (item: Card) => Promise<void>;
 };
 
@@ -36,7 +36,7 @@ export function CharacterList({
         <Search size={16} />
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜索角色" />
       </div>
-      <input ref={fileInput} hidden type="file" accept=".json,.png,application/json,image/png" onChange={e => { void importCard(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+      <input ref={fileInput} hidden type="file" multiple accept=".json,.png,application/json,image/png" onChange={e => { void importCard(e.target.files); e.currentTarget.value = ''; }} />
       <div className="section-label">
         <span>角色</span>
         <div className="section-actions">

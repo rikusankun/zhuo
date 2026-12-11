@@ -153,6 +153,135 @@ pub(crate) fn replace_front_field(front: &str, key: &str, value: &str) -> String
     out
 }
 
+/// 给一篇旧实体笔记补上 OKM 要的字段，返回 None 表示本来就合规、不用动。
+///
+/// 只做加法：缺 `date` / `ai-first` 就在 frontmatter 首行后补，
+/// 缺 `## For future agent` 就在一级标题后插一段。已有内容一个字不改、
+/// 顺序不重排 —— 这是要写进用户 Obsidian 库的操作，多改一行都是事故。
+pub(crate) fn with_okm_fields(
+    text: &str,
+    book: &str,
+    category: &str,
+    name: &str,
+) -> Option<String> {
+    let (front, body) = split_front(text);
+    if front.is_empty() {
+        return None; // 不是我们的实体笔记（没有 frontmatter），不碰
+    }
+    let need_date = front_field(front, "date").is_none();
+    let need_flag = front_field(front, "ai-first").is_none();
+    let need_preamble = !body.contains("## For future agent");
+    if !need_date && !need_flag && !need_preamble {
+        return None;
+    }
+    // 没有一级标题就没地方放摘要，宁可不改也不往奇怪的位置插
+    if need_preamble && !body.lines().any(|l| l.trim_start().starts_with("# ")) {
+        return None;
+    }
+
+    let mut out = String::with_capacity(text.len() + 200);
+    let mut inserted = false;
+    for line in front.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if !inserted && line.trim() == "---" && (need_date || need_flag) {
+            if need_date {
+                out.push_str(&format!("date: {}\n", &now_iso()[..10]));
+            }
+            if need_flag {
+                out.push_str("ai-first: true\n");
+            }
+            inserted = true;
+        }
+    }
+
+    let mut done = false;
+    for line in body.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if need_preamble && !done && line.trim_start().starts_with("# ") {
+            out.push_str(&format!(
+                "\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`，读到较早日期请以后一条为准；带 `@源:…` 的以出处原文为准。\n",
+                book, category, name
+            ));
+            done = true;
+        }
+    }
+    Some(out)
+}
+
+/// 把正文里出现过的 wikilink 收进 frontmatter 的 `relations:` 类型化边。
+///
+/// 只写 `relates_to`（规范把它是"通用、对称，只有没有更精确类型时才用"）——
+/// 我们不猜「师父」「敌对」这类中文谓语该映射成哪个规范类型，猜错等于替用户
+/// 编关系。目标必须已经在正文里被明确提到过，没提到的一个都不加。
+pub(crate) fn with_relations(text: &str, self_name: &str) -> Option<String> {
+    let (front, body) = split_front(text);
+    if front.is_empty() || body.is_empty() {
+        return None;
+    }
+    let mut targets: Vec<&str> = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.find("[[") {
+        let after = &rest[i + 2..];
+        let Some(j) = after.find("]]") else { break };
+        let t = after[..j].trim();
+        if !t.is_empty() && t != self_name && !targets.contains(&t) {
+            targets.push(t);
+        }
+        rest = &after[j + 2..];
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let mut block = String::from("relations:\n  relates_to: [");
+    for (n, t) in targets.iter().enumerate() {
+        if n > 0 {
+            block.push_str(", ");
+        }
+        block.push_str(&format!("\"[[{t}]]\""));
+    }
+    block.push_str("]\n");
+    if front.contains(&block) {
+        return None;
+    }
+
+    let mut out = String::with_capacity(text.len() + block.len());
+    let mut skipping = false;
+    let mut placed = false;
+    let mut closing_seen = 0usize;
+    for line in front.lines() {
+        if skipping {
+            // `relations:` 块的续行是缩进行，遇到非缩进即结束
+            if line.starts_with(' ') || line.starts_with('\t') {
+                continue;
+            }
+            skipping = false;
+        }
+        if line.trim_start().starts_with("relations:") {
+            out.push_str(&block);
+            skipping = true;
+            placed = true;
+            continue;
+        }
+        if line.trim() == "---" {
+            closing_seen += 1;
+            if closing_seen == 2 {
+                if !placed {
+                    out.push_str(&block);
+                }
+                out.push_str(line);
+                out.push('\n');
+                break;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(body);
+    Some(out)
+}
+
 pub(crate) fn block(row: &MessageRow, card: &str) -> String {
     let speaker = if row.role == "assistant" { card } else { "我" };
     format!(

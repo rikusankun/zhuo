@@ -6,5 +6,7 @@ export { useContext } from './useContext';
 export { useMemory } from './useMemory';
 export { useConversation } from './useConversation';
 export { useToast } from './useToast';
+export { useTheme } from './useTheme';
+export type { ThemeMode } from './useTheme';
 export { ToastProvider } from './useToast';
 export { PersonaProvider, ConnectionProvider, usePersona } from './useConnectionContext';

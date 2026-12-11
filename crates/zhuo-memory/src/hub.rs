@@ -698,8 +698,8 @@ impl StoreHub {
                     if !crate::vault::is_fact_line(&line) {
                         continue;
                     }
-                    rows.push(crate::types::MemoryRow::fact(
-                        crate::vault::fact_summary(&line),
+                    rows.push(crate::types::MemoryRow::from_line(
+                        &line,
                         true,
                         note.name.clone(),
                     ));
@@ -708,15 +708,12 @@ impl StoreHub {
                     if !crate::vault::is_fact_line(&line) {
                         continue;
                     }
-                    rows.push(crate::types::MemoryRow::fact(
-                        format!(
-                            "{} {}",
-                            crate::vault::fact_summary(&line),
-                            crate::types::UNCERTAIN_TAG
-                        ),
-                        false,
-                        note.name.clone(),
-                    ));
+                    // 待确认标记继续留在正文里：面板按它分组、`count_uncertain`
+                    // 按它计数，去掉了这两处就都瞎了。
+                    let mut row =
+                        crate::types::MemoryRow::from_line(&line, false, note.name.clone());
+                    row.summary = format!("{} {}", row.summary, crate::types::UNCERTAIN_TAG);
+                    rows.push(row);
                 }
             }
             if let Some(recap) = vault.read_summary(&book) {
@@ -753,6 +750,37 @@ impl StoreHub {
             memories,
             chunks,
         })
+    }
+
+    // ---------- OKM 新鲜度体检 ----------
+
+    /// 扫一遍实体笔记，挑出「一写就过期的裸状态断言」。
+    ///
+    /// 规范只认三种事实：永恒 / 带时间戳 / 指针。`苏菲 位于 冬堡` 不带日期
+    /// 就是违规——今天为真、明天是谎话，可它读起来仍像真话。
+    ///
+    /// 只体检不改写：自动补日期会把「哪天的状态」编出来，那是伪造证据。
+    /// 交给用户在 Obsidian 里补，或者下一轮抽取时被新的状态自然顶掉。
+    pub fn okm_lint(&self) -> Result<OkmLintReport> {
+        let vault = self.vault();
+        let mut report = OkmLintReport::default();
+        for (book, _) in vault.list_books().unwrap_or_default() {
+            for note in vault.list_entity_notes(&book) {
+                for line in note.memory.iter().chain(note.pending.iter()) {
+                    if !crate::vault::is_fact_line(line) {
+                        continue;
+                    }
+                    report.checked += 1;
+                    let body = crate::vault::fact_summary(line);
+                    if crate::freshness::is_violation(&body) {
+                        report
+                            .violations
+                            .push(format!("{book}/{}/{}: {body}", note.category, note.name));
+                    }
+                }
+            }
+        }
+        Ok(report)
     }
 
     // ---------- 正文分块索引（检索层的第三个通道） ----------
@@ -973,6 +1001,15 @@ pub struct MemoryRebuildReport {
     pub unmatched: Vec<String>,
     /// 写失败的书
     pub failed: Vec<String>,
+}
+
+/// OKM 新鲜度体检的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OkmLintReport {
+    /// 扫过的事实行数
+    pub checked: usize,
+    /// 违规行：`书/类目/笔记: 正文`
+    pub violations: Vec<String>,
 }
 
 /// 全量重建的结果。

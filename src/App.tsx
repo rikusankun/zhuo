@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Brain, Menu, Settings, UserRound, X } from 'lucide-react';
+import { Brain, Menu, Moon, Settings, Sun, UserRound, X } from 'lucide-react';
 import { api, isApiError, type Card } from './api/client';
 // 注意：这里只导入 Hook，不要在这里调用
 import { 
   useConversation, useConnectionConfig, useModelManager, 
   useAssetManager, useCharacter, useContext, useMemory, usePersona,
-  ToastProvider, useToast, PersonaProvider, ConnectionProvider 
+  ToastProvider, useToast, PersonaProvider, ConnectionProvider, useTheme
 } from './hooks';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -40,6 +40,7 @@ function AppContent() {
   const { data: { connection, saved }, actions: { normalizeBaseUrl, saveConnection, changeNumGpu } } = useConnectionConfig();
   const { data: { connectionStatus, modelFilter, visibleModels }, actions: { setModelFilter, testConnection, refreshModels }, status: { isLoading: modelsLoading } } = useModelManager(connection);
   const { data: { cards, cardId, newRole }, actions: { setCards, setCardId, setNewRole, createCard, deleteCard: characterDeleteCard, importCard } } = useCharacter();
+  const { mode: themeMode, theme: activeTheme, setMode: setThemeMode } = useTheme();
   const { data: { lore, loreHits: contextLoreHits }, actions: { setLore } } = useContext();
   // 人设只认 PersonaProvider 的当前身份：面板里改的就是发给模型的，不再有两份存储
   const { persona: activePersona } = usePersona();
@@ -48,8 +49,8 @@ function AppContent() {
     persona: { name: activePersona.name, description: activePersona.description },
     lore_entries: lore,
   }), [activePersona.name, activePersona.description, lore]);
-  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat } } = useConversation(cardId, context, regexScripts);
-  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, exportMemory } } = useMemory(cardId, chatId);
+  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat } } = useConversation(cardId, context, regexScripts);
+  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, evolveNotes, exportMemory } } = useMemory(cardId, chatId);
 
   const [summarizing, setSummarizing] = useState(false);
   const handleSummarize = useCallback(async () => {
@@ -133,7 +134,7 @@ function AppContent() {
         fileInput={fileInput} importCard={importCard} 
         deleteCard={handleDeleteCard} 
         chats={chats} chatId={chatId} selectChat={selectChat} 
-        deleteChat={deleteChat} renameChat={renameChat} exportChat={exportChat} 
+        deleteChat={deleteChat} renameChat={renameChat} exportChat={exportChat} importChat={importChat} 
         openSettings={() => setPanel('settings')}
       />
       <main className="main-stage">
@@ -143,12 +144,34 @@ function AppContent() {
             <span className="avatar">{initials(card?.name || '')}</span>
             <div><strong>{card?.name || '选择角色'}</strong><span><i /> {busy ? '正在生成' : '已连接'}</span></div>
           </div>
-          {card && (
-            <div className="top-stats">
-              <span>记忆 <b>{memoryTotal}</b></span>
-              {promptTokens !== null && <span>上下文 <b>{promptTokens}</b> tok</span>}
-            </div>
-          )}
+          <nav className="top-tabs" aria-label="主导航">
+            <button className="on" onClick={() => setPanel(null)}>聊天</button>
+            <button
+              className={panel === 'memory' ? 'on' : ''}
+              disabled={!cardId}
+              onClick={() => setPanel('memory')}
+            ><Brain size={14} />记忆</button>
+            <button className={panel === 'context' ? 'on' : ''} disabled={!cardId} onClick={() => setPanel('context')}>上下文</button>
+          </nav>
+          <div className="top-actions">
+            {card && (
+              <div className="top-stats">
+                <span>记忆 <b>{memoryTotal}</b></span>
+                {promptTokens !== null && <span>上下文 <b>{promptTokens}</b> tok</span>}
+              </div>
+            )}
+            <button
+              className="text-button theme-toggle"
+              title={activeTheme === 'day' ? '切到夜里' : '切到白天'}
+              onClick={() => setThemeMode(activeTheme === 'day' ? 'night' : 'day')}
+            >
+              {activeTheme === 'day' ? <Moon size={15} /> : <Sun size={15} />}
+              {activeTheme === 'day' ? '夜里' : '白天'}
+            </button>
+            <button className="text-button" onClick={() => setPanel('settings')}>
+              <Settings size={15} />设置
+            </button>
+          </div>
         </header>
         
         {toasts.length > 0 && (
@@ -188,6 +211,19 @@ function AppContent() {
               <button className={panel === 'settings' ? 'on' : ''} onClick={() => setPanel('settings')}><Settings size={15} />连接与生成</button>
               <button className={panel === 'context' ? 'on' : ''} onClick={() => setPanel('context')}><UserRound size={15} />个性与上下文</button>
               <button className={panel === 'memory' ? 'on' : ''} onClick={() => setPanel('memory')}><Brain size={15} />记忆与状态</button>
+              <div className="sheet-theme" role="group" aria-label="外观">
+                <span>外观</span>
+                <div className="theme-seg">
+                  {([['night', '夜'], ['day', '日'], ['system', '跟随系统']] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      className={themeMode === value ? 'on' : ''}
+                      aria-pressed={themeMode === value}
+                      onClick={() => setThemeMode(value)}
+                    >{label}</button>
+                  ))}
+                </div>
+              </div>
               <div className="sheet-model" title={connection.model || '未配置模型'}>
                 <span><i className={`sheet-dot ${connection.model ? 'ok' : ''}`} />{splitModel(connection.model).name}</span>
                 <em>{[splitModel(connection.model).tag, connection.num_gpu != null ? `${connection.num_gpu} 层` : '自动层数', '本地'].filter(Boolean).join(' · ')}</em>
@@ -220,6 +256,10 @@ function AppContent() {
               entityNotes={entityNotes} pendingCount={pendingCount} unprocessed={unprocessed}
               onSummarize={handleSummarize} summarizing={summarizing}
               onExport={exportMemory}
+              onEvolve={() => evolveNotes().then(n => {
+                addToast(n > 0 ? 'success' : 'info', n > 0 ? `进化整理完成：${n} 个动作` : '没有需要整理的内容');
+                return n;
+              })}
               promoteFact={(note, line) => promoteFact(note, line).then(ok => { addToast(ok ? 'success' : 'error', ok ? '这条已确认' : '确认失败，请重试'); return ok; })}
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
               removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}

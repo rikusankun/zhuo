@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zhuo_llm::{StreamConfig, StreamOutcome};
@@ -15,6 +16,67 @@ use crate::config::{api_base_url, uses_native_ollama, ConnectionSettings, RegexS
 use crate::providers::vendor_request;
 use crate::services::context::{persist, view::ChatView};
 use crate::services::lore;
+
+/// 批量发送 token 的缓冲区：累积到一定大小或间隔时间到达时一次性 flush，
+/// 减少 SSE 逐帧发送的系统调用开销。
+const TOKEN_BATCH_SIZE: usize = 8; // 累积 8 个 token 刷一次
+const TOKEN_BATCH_INTERVAL_MS: u64 = 50; // 或 50ms 强制刷一次
+
+/// 批量发送器：内部累积 token，定期一次性写入通道。
+struct TokenBatcher {
+    tx: UnboundedSender<String>,
+    buffer: Vec<String>,
+    last_flush: std::time::Instant,
+}
+
+impl TokenBatcher {
+    fn new(tx: UnboundedSender<String>) -> Self {
+        Self {
+            tx,
+            buffer: Vec::with_capacity(TOKEN_BATCH_SIZE),
+            last_flush: std::time::Instant::now(),
+        }
+    }
+
+    /// 推入一个 token；若缓冲区满或超时则自动 flush。
+    fn push(&mut self, tok: &str, abort: &AtomicBool) -> bool {
+        if abort.load(Ordering::Relaxed) {
+            return false;
+        }
+        // 直接追加到缓冲区，不每次都序列化 JSON
+        self.buffer.push(tok.to_string());
+
+        let should_flush = self.buffer.len() >= TOKEN_BATCH_SIZE
+            || self.last_flush.elapsed() >= Duration::from_millis(TOKEN_BATCH_INTERVAL_MS);
+        if should_flush {
+            self.flush()
+        } else {
+            true
+        }
+    }
+
+    /// 将缓冲区内的 token 合并为一条 JSON 数组消息发送。
+    fn flush(&mut self) -> bool {
+        if self.buffer.is_empty() {
+            return true;
+        }
+        // 合并为一个批量消息：{"tokens": ["t1", "t2", ...]}
+        let payload = serde_json::json!({ "tokens": self.buffer }).to_string();
+        self.buffer.clear();
+        self.last_flush = std::time::Instant::now();
+        self.tx.send(payload).is_ok()
+    }
+
+    /// 强制刷新剩余 token。
+    fn flush_all(&mut self) -> bool {
+        if self.buffer.is_empty() {
+            return true;
+        }
+        let payload = serde_json::json!({ "tokens": self.buffer }).to_string();
+        self.buffer.clear();
+        self.tx.send(payload).is_ok()
+    }
+}
 
 /// 一轮生成需要的全部输入，避免 spawn 时传十个参数。
 pub struct Turn {
@@ -116,16 +178,13 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
         );
 
         let mut partial = String::new();
+        let mut batcher = TokenBatcher::new(tx.clone());
         let result = if let Some(vendor) = vendor {
             // 厂商线格式（Anthropic / Gemini）：请求映射在 providers，传输与解析在 zhuo-llm
             let abort = client_aborted.clone();
             let mut on_token = |tok: &str| {
-                if abort.load(Ordering::Relaxed) {
-                    return false;
-                }
                 partial.push_str(tok);
-                tx.send(serde_json::json!({ "token": tok }).to_string())
-                    .is_ok()
+                batcher.push(tok, &abort)
             };
             let generation = zhuo_llm::stream_wire(vendor.into_wire(), &mut on_token);
             let generation = tokio::time::timeout(std::time::Duration::from_secs(300), generation);
@@ -175,12 +234,8 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 &messages,
                 Some(first_token_timeout),
                 |tok| {
-                    if client_aborted.load(Ordering::Relaxed) {
-                        return false;
-                    }
                     partial.push_str(tok);
-                    tx.send(serde_json::json!({ "token": tok }).to_string())
-                        .is_ok()
+                    batcher.push(tok, &client_aborted)
                 },
             );
             tokio::select! {
@@ -188,6 +243,8 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 _ = tx.closed() => None,
             }
         };
+        // 生成结束，强制刷新剩余 token
+        let _ = batcher.flush_all();
         let result = match result {
             None => Ok(StreamOutcome {
                 content: partial.clone(),

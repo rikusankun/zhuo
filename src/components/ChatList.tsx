@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, MessageCircle, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Download, MessageCircle, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import type { Chat } from '../api/client';
 
 export type ChatListProps = {
@@ -12,6 +12,7 @@ export type ChatListProps = {
   deleteChat: (id: string) => void;
   renameChat: (id: string, title: string) => void;
   exportChat: (id: string, title: string) => void;
+  importChat: (file?: File | null) => Promise<void>;
 };
 
 export function ChatList({
@@ -24,11 +25,13 @@ export function ChatList({
   deleteChat,
   renameChat,
   exportChat,
+  importChat,
 }: ChatListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const cancelRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const chatFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (editingId) inputRef.current?.select();
@@ -56,8 +59,24 @@ export function ChatList({
     <>
       <div className="section-label">
         <span>对话</span>
-        <button disabled={busy || !cardId} onClick={() => newChat()}><Plus size={15} /></button>
+        <div className="section-actions">
+          <button
+            title={cardId ? '导入 SillyTavern 聊天记录 (.jsonl)' : '先选一个角色，再导入聊天记录'}
+            disabled={busy || !cardId}
+            onClick={() => chatFileRef.current?.click()}
+          >
+            <Upload size={15} />
+          </button>
+          <button disabled={busy || !cardId} onClick={() => newChat()}><Plus size={15} /></button>
+        </div>
       </div>
+      <input
+        ref={chatFileRef}
+        hidden
+        type="file"
+        accept=".jsonl,application/jsonl,application/json,text/plain"
+        onChange={e => { void importChat(e.target.files?.[0]); e.currentTarget.value = ''; }}
+      />
       <div className="chat-list">
         {chats.map(x => (
           <div key={x.id} className={`chat-row ${chatId === x.id ? 'selected' : ''}`}>

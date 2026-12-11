@@ -210,6 +210,10 @@ pub fn prune_orphan_books(st: &ServerState) -> zhuo_memory::PruneReport {
 pub struct StartupSync {
     pub import: zhuo_memory::ImportReport,
     pub prune: zhuo_memory::PruneReport,
+    /// OKM 新鲜度体检结果
+    pub okm: zhuo_memory::OkmLintReport,
+    /// 本次回填成 OKM 格式的老实体笔记数
+    pub okm_upgraded: usize,
     /// 索引空了以后从 Markdown 补回的会话数
     pub rebuilt: usize,
 }
@@ -263,6 +267,35 @@ pub fn startup_sync(st: &ServerState) -> StartupSync {
             books = out.prune.trashed.len(),
             "启动清理：已删会话的旧目录移进 _回收站"
         );
+    }
+    // 再回填：老实体笔记缺 date / ai-first / 前置摘要的一次性补齐。
+    // 只加不改、幂等，写进用户库的东西多改一个字都是事故。
+    match st.hub.vault().upgrade_notes_to_okm() {
+        Ok(n) if n > 0 => {
+            tracing::info!(
+                notes = n,
+                "OKM 回填：老实体笔记已补齐 frontmatter 与前置摘要"
+            );
+            out.okm_upgraded = n;
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("[okm] 回填老笔记失败(已跳过): {e:#}"),
+    }
+    // 最后体检：笔记里有多少「没写日期的状态断言」。
+    // 只报数不改写 —— 自动补日期等于替你编证据。
+    match st.hub.okm_lint() {
+        Ok(report) => {
+            if !report.violations.is_empty() {
+                tracing::warn!(
+                    checked = report.checked,
+                    violations = report.violations.len(),
+                    sample = ?report.violations.iter().take(3).collect::<Vec<_>>(),
+                    "OKM 体检：有状态事实没盖时间戳（不会自动改，等下一轮状态顶掉或手补）"
+                );
+            }
+            out.okm = report;
+        }
+        Err(e) => tracing::warn!("[okm] 新鲜度体检失败(已跳过): {e:#}"),
     }
     out
 }
@@ -515,6 +548,40 @@ pub async fn promote_note(
         Ok(true) => ok_json(json!({ "ok": true })).into_response(),
         Ok(false) => conflict("这条已经确认过了").into_response(),
         Err(e) => internal(format!("{e:#}")).into_response(),
+    }
+}
+
+/// POST /api/vault/evolve —— 让这本书的实体笔记跑一轮「自进化」整理
+///
+/// 动作全是文本层的确定性整理（合并近义、同槽位纠错、待确认晋升），
+/// 每步都写进笔记的 `## 演化` 区，Obsidian 里能直接看到轨迹。
+#[derive(Debug, serde::Deserialize)]
+pub struct EvolveRequest {
+    #[serde(default)]
+    pub chat: String,
+}
+
+pub async fn evolve_notes(
+    State(st): State<ServerState>,
+    Json(req): Json<EvolveRequest>,
+) -> Response {
+    let book = book_of(&st, req.chat.trim());
+    if book.trim().is_empty() {
+        return not_found("找不到这条会话").into_response();
+    }
+    let vault = st.hub.vault();
+    match tokio::task::spawn_blocking(move || vault.evolve_book(&book)).await {
+        Ok(Ok(notes)) => {
+            let actions: usize = notes.iter().map(|n| n.actions.len()).sum();
+            ok_json(json!({
+                "ok": true,
+                "notes": notes,
+                "actions": actions,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => internal(format!("{e:#}")).into_response(),
+        Err(e) => internal(format!("整理任务异常退出：{e}")).into_response(),
     }
 }
 

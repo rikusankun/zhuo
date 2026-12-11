@@ -274,7 +274,13 @@ fn merge_context(
     entity: Option<&str>,
     retrieval: Option<String>,
 ) -> Option<String> {
-    let mut out = String::new();
+    // 预估容量：recap + entity + retrieval + 分隔符
+    let mut out = String::with_capacity(
+        recap.map_or(0, |s| s.len())
+            + entity.map_or(0, |s| s.len())
+            + retrieval.as_deref().map_or(0, |s| s.len())
+            + 10, // 分隔符预留
+    );
     if let Some(recap) = recap {
         out.push_str(&format!("【前情提要】\n{recap}"));
     }

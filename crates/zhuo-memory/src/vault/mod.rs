@@ -142,6 +142,17 @@ pub struct EntityNote {
     pub memory: Vec<String>,
     /// `## 待确认` 区的行
     pub pending: Vec<String>,
+    /// `## 演化` 区的行：这篇笔记被合并 / 纠错 / 晋升过的轨迹
+    pub evolution: Vec<String>,
+}
+
+/// 一次「自进化」整理里某篇笔记发生的动作。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EvolveOutcome {
+    pub category: String,
+    pub name: String,
+    /// 形如 `合并：「苏菲 是 学生」并入「苏菲 是 住在宿舍楼顶的学生」`
+    pub actions: Vec<String>,
 }
 
 impl Vault {
@@ -413,11 +424,77 @@ impl Vault {
                     name: stem.to_string(),
                     memory,
                     pending,
+                    evolution: split_note_evolution(&text),
                 });
             }
         }
         out.sort_by(|a, b| a.category.cmp(&b.category).then(a.name.cmp(&b.name)));
         out
+    }
+
+    /// 对这本书的每篇实体笔记跑一轮「自进化」整理，返回发生了动作的笔记。
+    ///
+    /// 四类动作，全部是**可解释、可回滚**的文本整理，不调模型、不改正文层：
+    ///
+    /// 1. **晋升**：`## 待确认` 里已经能和 `## 记忆` 对上（同句或近义）的行，
+    ///    说明这条已经被别处证实，直接并进记忆区，不再让读者手动点确认。
+    /// 2. **合并**：`## 记忆` 内部近义重复（同一件事换个说法）只留信息量最大的
+    ///    一条，其余并入它 —— 这就是演示里的「几条碎片合成一条更完整的事实」。
+    /// 3. **纠错**：带 `@于` 时间戳的状态事实，同一槽位（同主谓）只留最新的
+    ///    那条，旧值不再当有效事实留在记忆区。
+    /// 4. **演化**：以上每一个动作都追加一行 `## 演化` 记录（带日期），
+    ///    在 Obsidian 里能直接看到这篇笔记是怎么一步步变过来的。
+    ///
+    /// 全部动作都是幂等的：整理过的笔记再跑一遍不会产生新动作、也不会加行。
+    pub fn evolve_book(&self, book: &str) -> Result<Vec<EvolveOutcome>> {
+        let dir = self.book_dir(book);
+        let mut out = Vec::new();
+        for cat in ["角色", "地点", "道具", "事件"] {
+            let Ok(files) = fs::read_dir(dir.join(cat)) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let p = file.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Ok(text) = fs::read_to_string(&p) else {
+                    continue;
+                };
+                let (memory, pending) = split_note_facts(&text);
+                if memory.is_empty() && pending.is_empty() {
+                    continue;
+                }
+                let (kept_memory, kept_pending, actions) =
+                    evolve_note(&memory, &pending);
+                if actions.is_empty() {
+                    continue;
+                }
+                let mut next = replace_section(&text, "## 记忆", &kept_memory);
+                next = replace_section(&next, PENDING_SECTION, &kept_pending);
+                // 演化区：新动作放最上面（最近发生的最先看到），最多留 200 行
+                let mut history = split_note_evolution(&next);
+                let today = crate::freshness::today();
+                let mut fresh: Vec<String> = actions
+                    .iter()
+                    .map(|a| format!("[{today}] {a}"))
+                    .collect();
+                fresh.extend(history);
+                fresh.truncate(200);
+                history = fresh;
+                next = replace_section(&next, EVOLVE_SECTION, &history);
+                self.write_entity_note(&p, stem, next)?;
+                out.push(EvolveOutcome {
+                    category: cat.to_string(),
+                    name: stem.to_string(),
+                    actions,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
@@ -439,20 +516,13 @@ impl Vault {
         if name.is_empty() || line.is_empty() {
             return Ok(false);
         }
-        let category_dir = safe_name(category, 20);
-        let dir = self.book_dir(book).join(&category_dir);
-        fs::create_dir_all(&dir)?;
-        let name = self
-            .resolve_note_name(&dir, name)
-            .unwrap_or_else(|| name.to_string());
-        let stem = safe_name(&name, 60);
+        let (category_dir, name, stem, path) = self.entity_target(book, category, name);
         let key = format!("{category_dir}/{stem}");
         let mut state = self.read_state(book);
         if state.deleted.iter().any(|k| k == &key) {
             tracing::debug!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
             return Ok(false);
         }
-        let path = dir.join(format!("{stem}.md"));
         let bullet = format!("- {line}");
         if path.is_file() {
             let text = fs::read_to_string(&path)?;
@@ -464,7 +534,7 @@ impl Vault {
             // 待确认区提到记忆区。少了这一步，待确认的行永远不会升级，
             // 后面每轮都会被去重拦下，读者只能自己手动搬。
             if let Some(next) = promote_from_pending(&text, &bullet, line) {
-                write_atomic(&path, next.as_bytes())?;
+                self.write_entity_note(&path, &name, next)?;
                 self.remember_note(book, &mut state, key)?;
                 return Ok(true);
             }
@@ -478,21 +548,25 @@ impl Vault {
             next.push('\n');
             next.push_str(&bullet);
             next.push('\n');
-            write_atomic(&path, next.as_bytes())?;
+            self.write_entity_note(&path, &name, next)?;
             self.remember_note(book, &mut state, key)?;
             return Ok(true);
         }
         let body = format!(
-            "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## 记忆\n\n{}\n",
+            "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`，读到较早日期请以后一条为准；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n\n{}\n",
+            crate::freshness::today(),
             escape(book),
-            escape(category),
-            escape(category),
+            escape(&category_dir),
+            escape(&category_dir),
             escape(&name),
             escape(&name),
             name,
+            escape(book),
+            escape(category),
+            escape(&name),
             bullet
         );
-        write_atomic(&path, body.as_bytes())?;
+        self.write_entity_note(&path, &name, body)?;
         self.remember_note(book, &mut state, key)?;
         Ok(true)
     }
@@ -515,31 +589,28 @@ impl Vault {
         if name.is_empty() || line.is_empty() {
             return Ok(false);
         }
-        let category_dir = safe_name(category, 20);
-        let dir = self.book_dir(book).join(&category_dir);
-        fs::create_dir_all(&dir)?;
-        let name = self
-            .resolve_note_name(&dir, name)
-            .unwrap_or_else(|| name.to_string());
-        let stem = safe_name(&name, 60);
+        let (category_dir, name, stem, path) = self.entity_target(book, category, name);
         let key = format!("{category_dir}/{stem}");
         let mut state = self.read_state(book);
         if state.deleted.iter().any(|k| k == &key) {
             tracing::debug!("[vault] 实体笔记已被删除，跳过重建: {book}/{key}");
             return Ok(false);
         }
-        let path = dir.join(format!("{stem}.md"));
         let text = if path.is_file() {
             fs::read_to_string(&path)?
         } else {
             format!(
-                "---\ntype: entity\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## 记忆\n",
+                "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n",
+                crate::freshness::today(),
                 escape(book),
-                escape(category),
-                escape(category),
+                escape(&category_dir),
+                escape(&category_dir),
                 escape(&name),
                 escape(&name),
-                name
+                name,
+                escape(book),
+                escape(&category_dir),
+                escape(&name)
             )
         };
         // 待确认和已确认共用一套去重键：同一条事实被确认之后，旧的待确认行不会
@@ -549,7 +620,7 @@ impl Vault {
         }
         let bullet = format!("- {line}");
         let next = insert_under_section(&text, PENDING_SECTION, &bullet);
-        write_atomic(&path, next.as_bytes())?;
+        self.write_entity_note(&path, &name, next)?;
         self.remember_note(book, &mut state, key)?;
         Ok(true)
     }
@@ -712,6 +783,49 @@ impl Vault {
             return out;
         }
         Vec::new()
+    }
+
+    /// 定一个实体的落点：同一个名字在整本书里只该有一页。
+    ///
+    /// 先看本类目有没有这张笔记；本类目没有，再去别的类目找同名/别名页，
+    /// 找到就沿用那一页。以前只看本类目，于是「苏菲 喜欢 糖葫芦」（喜好）
+    /// 和「苏菲 住在 冬堡」（设定）会长成 角色/苏菲.md 与 设定/苏菲.md
+    /// 两份，同一个人分居两处，翻书的人得自己拼。类别只是文件夹，人只有一位。
+    ///
+    /// 返回 `(类目目录名, 笔记名, 文件名主干, 文件路径)`。
+    fn entity_target(&self, book: &str, category: &str, name: &str) -> (String, String, String, PathBuf) {
+        let category_dir = safe_name(category, 20);
+        let dir = self.book_dir(book).join(&category_dir);
+        let _ = fs::create_dir_all(&dir);
+        let name = self
+            .resolve_note_name(&dir, name)
+            .unwrap_or_else(|| name.to_string());
+        let stem = safe_name(&name, 60);
+        let path = dir.join(format!("{stem}.md"));
+        if path.is_file() {
+            return (category_dir, name, stem, path);
+        }
+        // 本类目还没有这张笔记：别的类目里已经有人叫这个名字，就别再开第二份。
+        // 顺序按 CATEGORIES 走（角色在最前），同名的几份里优先认「角色」那一页。
+        let base = self.book_dir(book);
+        for cat in CATEGORIES {
+            if cat == category_dir.as_str() {
+                continue;
+            }
+            let other = base.join(cat);
+            if !other.is_dir() {
+                continue;
+            }
+            let Some(found) = self.resolve_note_name(&other, name.trim()) else {
+                continue;
+            };
+            let found_stem = safe_name(&found, 60);
+            let found_path = other.join(format!("{found_stem}.md"));
+            if found_path.is_file() {
+                return (cat.to_string(), found, found_stem, found_path);
+            }
+        }
+        (category_dir, name, stem, path)
     }
 
     /// 在同目录的已有笔记里找同一实体的别名：
@@ -1605,6 +1719,311 @@ impl Vault {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
+
+    /// 写一篇实体笔记：落盘前先把正文里的链接收成 `relations:` 类型化边。
+    ///
+    /// 所有实体笔记的写入都走这里，免得每个分支各写一遍。
+    fn write_entity_note(&self, path: &Path, name: &str, text: String) -> Result<()> {
+        let text = with_relations(&text, name).unwrap_or(text);
+        write_atomic(path, text.as_bytes())
+    }
+
+    /// 把一篇旧实体笔记补成 OKM 格式，返回是否真的改了文件。
+    ///
+    /// 只加不改：缺 `date` / `ai-first` 补进 frontmatter，缺前置摘要补在标题后。
+    /// 用户在 Obsidian 里手写的字段、顺序、正文一个字都不动。
+    /// 幂等：合规的笔记直接返回 false，跑第二遍不会二次插入。
+    pub fn upgrade_note_to_okm(
+        &self,
+        path: &Path,
+        book: &str,
+        category: &str,
+        name: &str,
+    ) -> Result<bool> {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Ok(false);
+        };
+        // 只认自己的实体笔记：`type: chat` 的正文和别人的笔记一概不碰
+        if !text.contains("type: entity") {
+            return Ok(false);
+        }
+        // 顺带补上类型化边：正文里提过的链接收进 relations:
+        let mut next = text;
+        let mut changed = false;
+        if let Some(n) = with_okm_fields(&next, book, category, name) {
+            next = n;
+            changed = true;
+        }
+        if let Some(n) = with_relations(&next, name) {
+            next = n;
+            changed = true;
+        }
+        if changed {
+            write_atomic(path, next.as_bytes())?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// 全库回填：把所有旧实体笔记补齐 OKM 字段，返回改了多少篇。
+    ///
+    /// 这要写进用户的 Obsidian 库，所以只在启动时跑一次、只做加法。
+    pub fn upgrade_notes_to_okm(&self) -> Result<usize> {
+        let mut changed = 0;
+        for (book, _) in self.list_books().unwrap_or_default() {
+            let dir = self.book_dir(&book);
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for cat_dir in entries.flatten() {
+                let path = cat_dir.path();
+                let Some(category) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                // 正文目录、归档、回收站、隐藏目录都不是实体笔记
+                if category.starts_with('_')
+                    || category.starts_with('.')
+                    || category == BODY_DIR
+                    || category == TRASH_DIR
+                    || !path.is_dir()
+                {
+                    continue;
+                }
+                let Ok(files) = fs::read_dir(&path) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let p = file.path();
+                    if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                        continue;
+                    }
+                    let Some(name) = p.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    match self.upgrade_note_to_okm(&p, &book, category, name) {
+                        Ok(true) => changed += 1,
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("[okm] 回填 {} 失败(已跳过): {e:#}", p.display()),
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
+/// 演化轨迹的二级标题：只追加，不参与检索，是给人看的「这篇笔记怎么变过来的」。
+const EVOLVE_SECTION: &str = "## 演化";
+
+/// 一篇笔记一轮自进化：返回（整理后的记忆区、整理后的待确认区、动作清单）。
+///
+/// 输入输出都是行正文（不带 `- `），和 `split_note_facts` 的契约一致。
+fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut actions: Vec<String> = Vec::new();
+    let mut mem: Vec<String> = Vec::new();
+
+    // —— 记忆区：去重复、近义合并、同槽位纠错 ——
+    for line in memory {
+        let body = fact_body(line);
+        // 双链索引行不是事实，原样保留，不参与任何合并
+        if !is_canonical_fact_line(line) {
+            mem.push(line.clone());
+            continue;
+        }
+        // 字面同句：直接去重，只留第一条
+        if mem.iter().any(|k| fact_body(k) == body) {
+            actions.push(format!("归档：重复事实行「{body}」只留一条"));
+            continue;
+        }
+        // 同一槽位的状态事实（同主语同谓语）：旧值让位给新值
+        if let Some(i) = mem.iter().position(|k| is_canonical_fact_line(k) && same_slot(k, line)) {
+            if fact_is_newer(line, &mem[i]) {
+                let old = mem[i].clone();
+                mem[i] = line.clone();
+                actions.push(format!(
+                    "纠错：「{}」更新为「{}」",
+                    fact_body(&old),
+                    body
+                ));
+            } else {
+                actions.push(format!(
+                    "纠错：「{body}」已被「{}」取代，只留最新",
+                    fact_body(&mem[i])
+                ));
+            }
+            continue;
+        }
+        // 近义事实：同一件事的两种说法，合成信息量更大的那一条
+        if let Some(i) = mem.iter().position(|k| {
+            is_canonical_fact_line(k) && near_same_fact(fact_body(k), body)
+        }) {
+            if fact_is_richer(line, &mem[i]) {
+                let old = mem[i].clone();
+                mem[i] = line.clone();
+                actions.push(format!(
+                    "合并：「{}」并入更完整的「{body}」",
+                    fact_body(&old)
+                ));
+            } else {
+                actions.push(format!(
+                    "合并：「{body}」并入更完整的「{}」",
+                    fact_body(&mem[i])
+                ));
+            }
+            continue;
+        }
+        mem.push(line.clone());
+    }
+
+    // —— 待确认区：能和记忆区对上的，自动晋升 ——
+    let mut pend: Vec<String> = Vec::new();
+    for line in pending {
+        let body = fact_body(line);
+        // 字面同句已在记忆区：这条其实已经确认过，直接摘掉
+        if mem.iter().any(|k| fact_body(k) == body) {
+            actions.push(format!("晋升：「{body}」已在记忆区，摘掉待确认"));
+            continue;
+        }
+        // 近义对上记忆区：信息更全就替换，否则并进已有的那条
+        if let Some(i) = mem.iter().position(|k| {
+            is_canonical_fact_line(k) && near_same_fact(fact_body(k), body)
+        }) {
+            if fact_is_richer(line, &mem[i]) {
+                let old = mem[i].clone();
+                mem[i] = line.clone();
+                actions.push(format!(
+                    "晋升：「{}」升级为更完整的「{body}」",
+                    fact_body(&old)
+                ));
+            } else {
+                actions.push(format!(
+                    "晋升：「{body}」与「{}」同义，并入记忆区",
+                    fact_body(&mem[i])
+                ));
+            }
+            continue;
+        }
+        pend.push(line.clone());
+    }
+
+    (mem, pend, actions)
+}
+
+/// 两条状态事实是不是同一个槽位（同主语同谓语，值不同）。
+fn same_slot(a: &str, b: &str) -> bool {
+    let (pa, pb) = (crate::freshness::parse(a), crate::freshness::parse(b));
+    if pa.text == pb.text {
+        return false;
+    }
+    match (
+        crate::freshness::slot(&pa.text),
+        crate::freshness::slot(&pb.text),
+    ) {
+        (Some(sa), Some(sb)) => sa == sb,
+        _ => false,
+    }
+}
+
+/// 带时间戳的事实谁更新：日期 / 轮次按字符串比（ISO 日期和「第N轮」都单调）。
+fn fact_is_newer(a: &str, b: &str) -> bool {
+    let (pa, pb) = (crate::freshness::parse(a), crate::freshness::parse(b));
+    match (pa.valid_from.trim(), pb.valid_from.trim()) {
+        ("", "") => fact_is_richer(a, b),
+        ("", _) => false,
+        (_, "") => true,
+        (va, vb) => va > vb || (va == vb && fact_is_richer(a, b)),
+    }
+}
+
+/// 信息量更大的那一条：先看正文长度，再看有没有时间戳。
+fn fact_is_richer(a: &str, b: &str) -> bool {
+    let (ba, bb) = (fact_body(a), fact_body(b));
+    if ba.chars().count() != bb.chars().count() {
+        return ba.chars().count() > bb.chars().count();
+    }
+    crate::freshness::parse(a).freshness != crate::freshness::Freshness::Timeless
+        && crate::freshness::parse(b).freshness == crate::freshness::Freshness::Timeless
+}
+
+/// 读 `## 演化` 区的行（不带 `- `）。
+fn split_note_evolution(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_sec = false;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.starts_with("## ") {
+            in_sec = t == EVOLVE_SECTION;
+            continue;
+        }
+        if !in_sec {
+            continue;
+        }
+        let Some(body) = t.trim().strip_prefix("- ") else {
+            continue;
+        };
+        let body = body.trim();
+        if !body.is_empty() {
+            out.push(body.to_string());
+        }
+    }
+    out
+}
+
+/// 整段替换一个 `##` 区块的列表行；行列表为空时连标题一起删掉。
+///
+/// 只动这几个受管区块（记忆 / 待确认 / 演化），frontmatter、`# 标题`、
+/// `## For future agent` 以及用户自己加的小节一个字都不碰。
+fn replace_section(text: &str, heading: &str, lines: &[String]) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut in_sec = false;
+    let mut seen = false;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.starts_with("## ") {
+            in_sec = false;
+            if t == heading {
+                seen = true;
+                // 空列表 = 整块不要了（待确认清空时不留空标题）
+                if lines.is_empty() {
+                    in_sec = true;
+                    continue;
+                }
+                out.push_str(heading);
+                out.push('\n');
+                out.push('\n');
+                for l in lines {
+                    out.push_str("- ");
+                    out.push_str(l.trim());
+                    out.push('\n');
+                }
+                in_sec = true;
+                continue;
+            }
+        }
+        if in_sec {
+            // 旧列表行和紧跟着的空行都丢掉，新列表已经写过了
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !seen && !lines.is_empty() {
+        out.push('\n');
+        out.push_str(heading);
+        out.push('\n');
+        out.push('\n');
+        for l in lines {
+            out.push_str("- ");
+            out.push_str(l.trim());
+            out.push('\n');
+        }
+    }
+    // 相邻空行收敛成一个，别让反复整理把文件越撑越松
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out
 }
 
 /// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。
@@ -1797,7 +2216,9 @@ fn fact_bigrams(chars: &[char]) -> std::collections::HashSet<(char, char)> {
 }
 
 /// 两句事实是否在说同一件事（字面不同、意思重合）。
-fn near_same_fact(a: &str, b: &str) -> bool {
+///
+/// 实体笔记与记忆表共用这一套判定，免得「笔记里算一条、检索里算两条」。
+pub fn near_same_fact(a: &str, b: &str) -> bool {
     let (ca, cb) = (fact_chars(a), fact_chars(b));
     // 太短的句子（「苏菲」「昨晚」）重合度噪声太大，交给精确比对
     if ca.len() < 4 || cb.len() < 4 {

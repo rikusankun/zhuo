@@ -189,6 +189,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/health", get(routes::health))
         .route("/api/cards", get(routes::cards).post(routes::create_card))
         .route("/api/cards/import", post(routes::import_card))
+        .route("/api/cards/import-many", post(routes::import_cards))
         .route("/api/cards/:id", axum::routing::delete(routes::delete_card))
         .route("/api/cards/:id/export", get(routes::export_card))
         .route(
@@ -204,6 +205,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/compatibility/preset", post(routes::import_preset))
         .route("/api/compatibility/regex", post(routes::import_regex))
+        .route("/api/compatibility/chat", post(routes::import_chat))
         .route("/api/chat", post(routes::chat::chat))
         .route("/api/warmup", post(routes::warmup))
         .route(
@@ -253,6 +255,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/entity-probe", post(routes::probe_entities))
         .route("/api/vault/notes", get(routes::list_notes))
         .route("/api/vault/promote", post(routes::promote_note))
+        .route("/api/vault/evolve", post(routes::evolve_notes))
         .route("/api/vault/import", post(routes::import_vault))
         // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
         .fallback(move |uri: Uri| {

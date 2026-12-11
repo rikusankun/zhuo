@@ -25,7 +25,7 @@ pub struct Card {
 /// 一条被拦下的事实，连同拦下它的原因。
 ///
 /// `reason` 用固定字符串而不是枚举，是为了日志好读、反例回流好分类；
-/// 取值只有四种：type / relation / empty / invented。
+/// 取值：type / relation / empty / invented / body / shape / generic。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rejected {
     pub reason: &'static str,
@@ -154,6 +154,85 @@ fn relation_is_typename(r: &str) -> bool {
         r,
         "身份" | "关系" | "喜好" | "事件" | "设定" | "立场" | "角色" | "人物" | "地点" | "道具"
     )
+}
+
+/// 形状校验：三元组必须是「短名字 + 短动词 + 短客体」，不能是半句话。
+///
+/// 实测 30B 会吐出 `陆行舟 从……来 盐场`、`苏菲 记 主角的名字，还答应了…` 这种
+/// 把整句塞进字段的记录。它不影响解析，但会一路写进 Obsidian：关系词里带省略号，
+/// 反链图上就多出一条永远配不上的边。提示词第 5 条已经写了「第三人称陈述」，
+/// 照样每几十条就漏一条，所以落盘前按形状再挡一次。
+///
+/// 只拦「明显是半句」的形态：标点、省略号、换行，以及以虚词收尾的关系词
+/// （「从……来」被切在「从」，读出来就是断的）。整句的判词不在这里管，
+/// 那是模型该负责的部分，程序硬判会误杀正常记录。
+fn shape_is_broken(s: &str, r: &str, o: &str) -> bool {
+    let has_punct = |t: &str| {
+        t.contains('…')
+            || t.contains('。')
+            || t.contains('，')
+            || t.contains('、')
+            || t.contains('；')
+            || t.contains('：')
+            || t.contains('\n')
+    };
+    if has_punct(s) || has_punct(r) || has_punct(o) {
+        return true;
+    }
+    // 关系词是空的，三元组读不成一句话（`苏菲  学生`），落盘后没法反查。
+    if r.is_empty() {
+        return true;
+    }
+    matches!(
+        r.chars().last(),
+        Some('的' | '在' | '从' | '把' | '被' | '和' | '与' | '对' | '向')
+    )
+}
+
+/// 通用称呼 / 泛称不算实体名。
+///
+/// `客人`、`旅人`、`陌生人` 这类词在对话里天天出现，但它们不是这本书里的某个人。
+/// 给它们建页面的结果是：书目录里长出一个 `设定/客人.md`，然后每个路过的 NPC
+/// 的事实都往这一页里堆，最后谁也不是。真正的人物用名字（苏菲、陆行舟）进来。
+const GENERIC_ROLES: [&str; 12] = [
+    "客人",
+    "旅人",
+    "旅客",
+    "陌生人",
+    "路人",
+    "对方",
+    "男子",
+    "女子",
+    "老人",
+    "小孩",
+    "众人",
+    "人群",
+];
+
+fn is_generic_role(name: &str) -> bool {
+    GENERIC_ROLES.contains(&name)
+}
+
+/// 提示词自己跑进卡片里的词。
+///
+/// 实测抓到的原话：`主角 担任 记忆管理员` —— 「记忆管理员」是系统提示词第一句
+/// 「你是这本书的记忆管理员」，模型把指令当剧情抄进了事实。这类词在小说正文里
+/// 永远不会出现，只要露头就说明这条是模型自言自语，不是剧情。
+const PROMPT_WORDS: [&str; 8] = [
+    "记忆管理员",
+    "记忆卡片",
+    "角色扮演",
+    "系统提示",
+    "主体",
+    "客体",
+    "recap",
+    "\"facts\"",
+];
+
+fn echoes_prompt(fields: [&str; 4]) -> bool {
+    fields
+        .iter()
+        .any(|f| PROMPT_WORDS.iter().any(|w| f.contains(w)))
 }
 
 fn clamp_chars(s: &str, n: usize) -> String {
@@ -322,6 +401,30 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
             if s.is_empty() || o.is_empty() {
                 rejected.push(Rejected {
                     reason: "empty",
+                    line,
+                });
+                continue;
+            }
+            // 形状：半句话塞进字段，落盘后是一条永远反查不到的脏边。
+            if shape_is_broken(s, r, o) {
+                rejected.push(Rejected {
+                    reason: "shape",
+                    line,
+                });
+                continue;
+            }
+            // 泛称：给「客人」建一页，等于给每个路过的人建同一页。
+            if is_generic_role(s) {
+                rejected.push(Rejected {
+                    reason: "generic",
+                    line,
+                });
+                continue;
+            }
+            // 提示词回声：模型把系统指令当成了剧情（`主角 担任 记忆管理员`）。
+            if echoes_prompt([s, r, o, q]) {
+                rejected.push(Rejected {
+                    reason: "echo",
                     line,
                 });
                 continue;
@@ -699,5 +802,52 @@ mod tests {
         assert_eq!(card.facts.len(), 1, "r 填类型名的两条要丢");
         assert_eq!(card.facts[0].r, "是");
         assert_eq!(card.facts[0].o, "冬堡学院的学生");
+    }
+
+    /// 回归：三元组必须是「名字 + 动词 + 客体」，不能是半句话。
+    /// 线上真实抽出来过 `陆行舟 从……来 盐场`、`苏菲 记 陆行舟的名字，还答应…`，
+    /// 写进 Obsidian 就是一条永远配不上的边。
+    #[test]
+    fn card_drops_half_sentence_triplets() {
+        let trans = "陆行舟：我从北边的盐场来，走了三天。苏菲：我记你名字，还答应你。苏菲爱吃糖葫芦。";
+        let raw = r#"{"facts":[
+            {"s":"陆行舟","r":"从……来","o":"盐场","t":"事件","q":"我从北边的盐场来"},
+            {"s":"苏菲","r":"记","o":"陆行舟的名字，还答应","t":"事件","q":"我记你名字"},
+            {"s":"苏菲","r":"","o":"糖葫芦","t":"喜好","q":"苏菲爱吃糖葫芦"},
+            {"s":"苏菲","r":"爱吃","o":"糖葫芦","t":"喜好","q":"苏菲爱吃糖葫芦"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 1, "只有最后一条形状是对的");
+        assert_eq!(card.facts[0].r, "爱吃");
+        let reasons: Vec<&str> = card.rejected.iter().map(|r| r.reason).collect();
+        assert_eq!(reasons, vec!["shape", "shape", "shape"]);
+    }
+
+    /// 回归：泛称不建实体页。线上真的长出过 `设定/客人.md`。
+    #[test]
+    fn card_rejects_generic_role_as_subject() {
+        let trans = "客人点了一串糖葫芦，苏菲递过去。";
+        let raw = r#"{"facts":[
+            {"s":"客人","r":"点了","o":"糖葫芦","t":"事件","q":"客人点了一串糖葫芦"},
+            {"s":"苏菲","r":"递","o":"糖葫芦","t":"事件","q":"苏菲递过去"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 1, "「客人」不该成为实体");
+        assert_eq!(card.facts[0].s, "苏菲");
+        assert_eq!(card.rejected[0].reason, "generic");
+    }
+
+    /// 回归：模型抄提示词。线上真的抽到过 `主角 担任 记忆管理员`。
+    #[test]
+    fn card_drops_prompt_echo_facts() {
+        let trans = "苏菲递过一串糖葫芦，陆行舟接了。";
+        let raw = r#"{"facts":[
+            {"s":"主角","r":"担任","o":"记忆管理员","t":"身份","q":"你是这本书的记忆管理员"},
+            {"s":"苏菲","r":"递给","o":"糖葫芦","t":"事件","q":"苏菲递过一串糖葫芦"}
+        ],"recap":""}"#;
+        let card = parse_card(raw, trans).unwrap();
+        assert_eq!(card.facts.len(), 1, "提示词里的话不该变成事实");
+        assert_eq!(card.facts[0].s, "苏菲");
+        assert_eq!(card.rejected[0].reason, "echo");
     }
 }

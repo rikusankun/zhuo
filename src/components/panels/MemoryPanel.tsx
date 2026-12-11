@@ -23,6 +23,8 @@ export type MemoryPanelProps = {
   /** 手动触发一次搬运 */
   onSummarize?: () => Promise<void>;
   summarizing?: boolean;
+  /** 跑一轮记忆自进化整理（合并 / 纠错 / 晋升），返回动作条数 */
+  onEvolve?: () => Promise<number>;
   /** 导出这个角色的长期记忆 */
   onExport?: () => Promise<boolean>;
 };
@@ -43,10 +45,11 @@ const dayLabel = (created: string) => {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
 
-export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onExport }: MemoryPanelProps) {
+export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onEvolve, onExport }: MemoryPanelProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [busyLine, setBusyLine] = useState('');
+  const [evolving, setEvolving] = useState(false);
 
   const groups = useMemo(() => {
     const q = query.trim();
@@ -81,6 +84,22 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
         </button>
         <span>手动跑一轮搬运，不管攒够没攒够</span>
       </div>
+      {onEvolve && (
+        <div className="memory-actions">
+          <button
+            className="secondary"
+            disabled={evolving}
+            title="合并近义事实、同槽位纠错、待确认晋升，动作写进笔记的「演化」区"
+            onClick={async () => {
+              setEvolving(true);
+              try { await onEvolve(); } finally { setEvolving(false); }
+            }}
+          >
+            <RefreshCw size={13} />{evolving ? '进化整理中…' : '自进化整理'}
+          </button>
+          <span>合并重复、纠正旧状态、自动晋升，可在 Obsidian「演化」区回看</span>
+        </div>
+      )}
       {unprocessed > 0 && (
         <div className="memory-note">
           还有 <strong>{unprocessed}</strong> 条对话没整理，攒够轮数会自动搬运。
@@ -118,6 +137,14 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
                     <summary>查看已确认的 {note.memory.length} 条</summary>
                     {note.memory.map(line => (
                       <div className="memory-item" key={line}><p>{factText(line)}</p></div>
+                    ))}
+                  </details>
+                )}
+                {(note.evolution?.length ?? 0) > 0 && (
+                  <details className="memory-more">
+                    <summary>演化轨迹 {note.evolution!.length} 条</summary>
+                    {note.evolution!.map((line, i) => (
+                      <div className="memory-item" key={`${i}-${line}`}><p>{line}</p></div>
                     ))}
                   </details>
                 )}

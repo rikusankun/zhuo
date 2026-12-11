@@ -11,7 +11,7 @@ pub const UNCERTAIN_TAG: &str = "〔待确认〕";
 /// 检索命中就把整批注入提示词。现在一条事实一行、提要单独一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryRow {
-    /// 正文：事实行是 `[类型] 主语 谓语 客体`，提要是 `提要：…`
+    /// 正文：事实行是 `[类型] 主语 谓语 客体`，提要是不带前缀的整段提要
     pub summary: String,
     /// `fact` / `summary`
     pub kind: &'static str,
@@ -19,6 +19,12 @@ pub struct MemoryRow {
     pub confirmed: bool,
     /// 检索用的补充关键词（实体名），可以为空
     pub keywords: String,
+    /// OKM 新鲜度：永恒 / 带时间戳 / 指针
+    pub freshness: crate::freshness::Freshness,
+    /// 带时间戳事实的「截至何时」（`2026-12-09` / `第12轮`）
+    pub valid_from: String,
+    /// 指针事实指向的真相源
+    pub pointer: String,
 }
 
 impl MemoryRow {
@@ -28,6 +34,44 @@ impl MemoryRow {
             kind: "fact",
             confirmed,
             keywords: keywords.into(),
+            freshness: crate::freshness::Freshness::Timeless,
+            valid_from: String::new(),
+            pointer: String::new(),
+        }
+    }
+
+    /// 从一行事实（笔记里那种带 `@恒/@于/@源:` 标记的行）构造。
+    ///
+    /// 标记在正文里保留：注入提示词时模型能看到「截至 2026-12-09」，
+    /// 就不会把三天前的状态当成此刻的事实继续往下编。
+    pub fn from_line(line: &str, confirmed: bool, keywords: impl Into<String>) -> Self {
+        let parsed = crate::freshness::parse(line);
+        Self {
+            summary: parsed.text,
+            kind: "fact",
+            confirmed,
+            keywords: keywords.into(),
+            freshness: parsed.freshness,
+            valid_from: parsed.valid_from,
+            pointer: parsed.pointer,
+        }
+    }
+
+    /// 带时间戳的事实。
+    pub fn dated(
+        summary: impl Into<String>,
+        when: impl Into<String>,
+        confirmed: bool,
+        keywords: impl Into<String>,
+    ) -> Self {
+        Self {
+            summary: summary.into(),
+            kind: "fact",
+            confirmed,
+            keywords: keywords.into(),
+            freshness: crate::freshness::Freshness::Dated,
+            valid_from: when.into(),
+            pointer: String::new(),
         }
     }
 
@@ -37,6 +81,34 @@ impl MemoryRow {
             kind: "summary",
             confirmed: true,
             keywords: String::new(),
+            freshness: crate::freshness::Freshness::Timeless,
+            valid_from: String::new(),
+            pointer: String::new(),
+        }
+    }
+
+    /// 会变的状态事实才有「槽位」：同主语同谓语只能有一条算数。
+    ///
+    /// 先解标记再算：待确认的正文尾巴挂着〔待确认〕，直接拿来做槽位
+    /// 会把它算成另一个主语。
+    pub fn slot(&self) -> Option<String> {
+        if self.kind != "fact" || self.freshness == crate::freshness::Freshness::Timeless {
+            return None;
+        }
+        let parsed = crate::freshness::parse(&self.summary);
+        crate::freshness::slot(&parsed.text)
+    }
+
+    /// 注入提示词时带的正文：带时间戳的补一句「截至」，免得被读成此刻。
+    pub fn prompt_text(&self) -> String {
+        match self.freshness {
+            crate::freshness::Freshness::Dated if !self.valid_from.trim().is_empty() => {
+                format!("{}（截至 {}）", self.summary, self.valid_from.trim())
+            }
+            crate::freshness::Freshness::Pointer if !self.pointer.trim().is_empty() => {
+                format!("{}（出处：{}）", self.summary, self.pointer.trim())
+            }
+            _ => self.summary.clone(),
         }
     }
 

@@ -17,7 +17,7 @@ export type SidebarProps = {
   newChat: () => void;
   setCreateDialog: React.Dispatch<React.SetStateAction<boolean>>;
   fileInput: React.RefObject<HTMLInputElement>;
-  importCard: (file?: File) => Promise<void>;
+  importCard: (files?: FileList | File[] | null) => Promise<void>;
   deleteCard: (item: Card) => Promise<void>;
   chats: Chat[];
   chatId: string;
@@ -25,6 +25,7 @@ export type SidebarProps = {
   deleteChat: (id: string) => void;
   renameChat: (id: string, title: string) => void;
   exportChat: (id: string, title: string) => void;
+  importChat: (file?: File | null) => Promise<void>;
   openSettings: () => void;
 };
 
@@ -48,6 +49,7 @@ export function Sidebar({
   deleteChat,
   renameChat,
   exportChat,
+  importChat,
   openSettings,
 }: SidebarProps) {
   return (
@@ -81,6 +83,7 @@ export function Sidebar({
         deleteChat={deleteChat}
         renameChat={renameChat}
         exportChat={exportChat}
+        importChat={importChat}
       />
       <UserMenu openSettings={openSettings} />
     </aside>

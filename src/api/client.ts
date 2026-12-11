@@ -30,12 +30,14 @@ export type Memory = {
   source_round: number;
   confidence?: 'high' | 'mid';
 };
-/** 一本实体笔记：md 里的「记忆」与「待确认」两区 */
+/** 一本实体笔记：md 里的「记忆」「待确认」「演化」三区 */
 export type EntityNote = {
   category: string;
   name: string;
   memory: string[];
   pending: string[];
+  /** 演化轨迹：合并 / 纠错 / 晋升 / 归档 的记录（带日期） */
+  evolution?: string[];
 };
 export type Connection = {
   provider: string;
@@ -138,6 +140,14 @@ export const api = {
         '/api/cards/import',
         jsonBody('POST', { filename, data }),
       ),
+    importAll: (files: { filename: string; data: string }[]) =>
+      requestJson<{
+        ok: boolean;
+        total: number;
+        created: number;
+        imported: { filename: string; id: string; name: string; created: boolean }[];
+        failed: { filename: string; error: string }[];
+      }>('/api/cards/import-many', jsonBody('POST', { files })),
     export: (id: string, format: 'json' | 'png') =>
       requestJson<{ filename: string; mime: string; data: string }>(
         `/api/cards/${encodeURIComponent(id)}/export?format=${format}`,
@@ -230,6 +240,14 @@ export const api = {
       }>(`/api/vault/notes?chat=${encodeURIComponent(chat)}`),
     promote: (payload: { chat: string; category: string; name: string; line: string }) =>
       requestJson<{ ok?: boolean; error?: string }>('/api/vault/promote', jsonBody('POST', payload)),
+    // 记忆自进化：合并近义事实、同槽位纠错、待确认晋升，动作写进笔记的「演化」区
+    evolve: (chat: string) =>
+      requestJson<{
+        ok?: boolean;
+        actions?: number;
+        notes?: { category: string; name: string; actions: string[] }[];
+        error?: string;
+      }>('/api/vault/evolve', jsonBody('POST', { chat })),
     // 长期记忆只存在全局库里。库被删了、换机器了，就靠 Markdown 现场重搭一遍：
     // 会话索引、正文、长期记忆都能重建，幂等（同一条事实不会写出两行）。
     rebuild: () =>
@@ -252,6 +270,14 @@ export const api = {
         entries?: number;
         scripts?: RegexScript[];
       }>(`/api/compatibility/${kind}`, jsonBody('POST', { filename, data })),
+    importChat: (card: string, filename: string, data: string, title = '') =>
+      requestJson<{
+        ok: boolean;
+        chat: { id: string; title: string; card: string };
+        messages: number;
+        skipped: number;
+        empty: number;
+      }>('/api/compatibility/chat', jsonBody('POST', { card, filename, data, title })),
   },
   connection: {
     get: () =>

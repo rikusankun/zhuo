@@ -38,6 +38,18 @@ pub async fn rebuild_recap(st: &ServerState, _card: &str, chat_id: &str) -> Resu
         "模型在复述原文而不是写提要，稍后再试"
     );
     st.hub.with_chat(chat_id, |c| c.set_summary(&recap))?;
+    // 重建出来的这段也留一章：注入侧优先读章，不落章的话这次重建等于没生效
+    let last_id = st.hub.with_chat(chat_id, |c| c.last_message_id())?;
+    if let Err(e) = st.hub.with_chat(chat_id, |c| {
+        let start = c
+            .recent_chapters(1)?
+            .last()
+            .map(|(_, end, _)| *end + 1)
+            .unwrap_or(1);
+        c.append_chapter(start, last_id, &recap).map(|_| ())
+    }) {
+        tracing::warn!("[recap] 分章提要落库失败(已跳过): {e:#}");
+    }
     // 提要同时写进 Markdown 的 摘要/，Obsidian 里也能直接看到「前面发生了什么」
     if let Err(e) = st.hub.sync_vault_recap(chat_id) {
         tracing::warn!("[vault] 提要落盘失败(已跳过): {e:#}");
@@ -164,7 +176,10 @@ pub async fn run_extraction(
     } else {
         crate::services::summarize::model::BusyWait::Quiet
     };
-    let raw = call_summary_model(st, &msgs, 512, wait).await?;
+    // 320 是「5 条事实 + 一句话提要」的单行 JSON 实测上限（约 260 token），留一点余量。
+    // 原来给 512，模型会拿多出来的额度写缩进和空行 —— 生成时间直接翻倍，
+    // 而缩进对解析毫无用处（serde 不认缩进，只认逗号）。
+    let raw = call_summary_model(st, &msgs, 320, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
     let (summary, fallback, facts, recap) = match parse_card_with(&raw, &transcript, &known_cats) {
@@ -205,7 +220,7 @@ pub async fn run_extraction(
     //
     // 一条事实一行入库（提要单独一行）。以前是把 `render_card` 的整段塞进一行，
     // 检索命中一条就把整批事实连同〔待确认〕一起塞进提示词。
-    let rows = memory_rows(&facts, &recap);
+    let rows = memory_rows(&facts, &recap, &zhuo_memory::freshness::today());
     let (inserted, total_rows) = {
         let hub = &st.hub;
         if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
@@ -222,7 +237,27 @@ pub async fn run_extraction(
     // 记一条数：重放时 inserted 会小于 total（唯一索引拦下），这行就是证据
     tracing::info!("[summarize] {card}: 记忆入库 {inserted}/{total_rows} 条（message {upto_id}）");
 
-    // 6) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
+    // 6) 提要分章保存：每整理一批留一章，各章互不顶替。
+    //
+    // 以前只有 chat_meta 里一格 summary，每轮覆盖，于是「第三章那会儿」
+    // 一定查不到。这一步失败只记日志：提要没落成不该把记忆写坏的整轮推翻。
+    if !recap.trim().is_empty() {
+        let chapter = st.hub.with_chat(chat_id, |c| {
+            let start = c
+                .recent_chapters(1)?
+                .last()
+                .map(|(_, end, _)| *end + 1)
+                .unwrap_or(1);
+            c.append_chapter(start, upto_id, recap.trim())
+        });
+        match chapter {
+            Ok(Some(_)) => tracing::info!("[recap] {card}: 新增一章提要（{upto_id}）"),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("[recap] 分章提要落库失败(已跳过): {e:#}"),
+        }
+    }
+
+    // 7) 角色类事实顺手落进 `角色/<主体>.md`：文件即数据库，Obsidian 里能直接看到。
     //
     // 这里刻意不看 `inserted`：记忆行是幂等的（ON CONFLICT DO NOTHING），
     // 一旦某一轮把记忆行提交了、笔记却因为目录写失败等原因没落成，
@@ -237,7 +272,7 @@ pub async fn run_extraction(
 /// 待确认的事实照样入库（面板上要能看见模型在猜什么），但 `confirmed=false`，
 /// 不进 FTS、不进提示词。以前整段一起写，命中一条就把待确认的猜测喂回模型，
 /// 猜错的地方下一轮继续被"证实"。
-pub(crate) fn memory_rows(facts: &[Fact], recap: &str) -> Vec<MemoryRow> {
+pub(crate) fn memory_rows(facts: &[Fact], recap: &str, stamp: &str) -> Vec<MemoryRow> {
     let mut rows = Vec::with_capacity(facts.len() + 1);
     for fact in facts {
         let subject = fact.s.trim();
@@ -252,14 +287,16 @@ pub(crate) fn memory_rows(facts: &[Fact], recap: &str) -> Vec<MemoryRow> {
             fact.o.trim().trim_end_matches('。')
         );
         let confirmed = fact.c != "中";
+        // OKM 新鲜度：谓语会漂的事实（位于/持有/穿着/好感…）当场盖上日期，
+        // 不写日期的状态断言过两天就是谎话，而且读起来还像真话。
         let body = if confirmed {
-            body
+            zhuo_memory::freshness::auto_tag_line(&body, stamp)
         } else {
             format!("{body} {UNCERTAIN_TAG}")
         };
         // 主语和客体都进关键词：玩家可能只提到其中一侧
         let keywords = format!("{} {}", subject, fact.o.trim());
-        rows.push(MemoryRow::fact(body, confirmed, keywords));
+        rows.push(MemoryRow::from_line(&body, confirmed, keywords));
     }
     let recap = recap.trim();
     if !recap.is_empty() {
@@ -363,6 +400,7 @@ fn save_pending(st: &ServerState, chat_id: &str, notes: &[PendingNote]) {
 /// 那批事实只留在记忆表里、Obsidian 里永远没有，重跑也补不上——
 /// 「两个月零落盘」的另一半原因就是这个。
 fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
+    let stamp = zhuo_memory::freshness::today();
     // 先取上轮欠的，再拼本轮新的；两边都按行去重，重复调用不会写重
     let mut queue: Vec<PendingNote> = load_pending(st, chat_id);
     if facts.is_empty() && queue.is_empty() {
@@ -398,14 +436,19 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
         } else {
             subject
         };
-        // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查
-        let line = format!(
-            "[{}] {} {} {} #{}",
-            fact.t,
-            subject,
-            fact.r.trim(),
-            fact.o.trim(),
-            category
+        // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查。
+        // 会变的状态事实由 `auto_tag_line` 补 `@于<今天>`：笔记是真相源，
+        // 索引能重建，标记丢了就再也补不回来，所以必须在落盘这一层盖上。
+        let line = zhuo_memory::freshness::auto_tag_line(
+            &format!(
+                "[{}] {} {} {} #{}",
+                fact.t,
+                subject,
+                fact.r.trim(),
+                fact.o.trim(),
+                category
+            ),
+            &stamp,
         );
         queue.push(PendingNote {
             book: book.clone(),

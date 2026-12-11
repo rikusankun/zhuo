@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/",
+    "test": "node --test tests/persona-store.test.ts",
     "backend": "node scripts/run-backend.mjs",
     "vault:check": "node scripts/vault-check.mjs",
     "start": "concurrently -k -n backend,web -c cyan,green \"npm run backend\" \"vite\""

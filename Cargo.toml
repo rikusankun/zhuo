@@ -15,6 +15,11 @@ members = [
 [profile.release]
 lto = "thin"
 codegen-units = 1
+debug = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
 
 # 来源：beautifulrust 的 lints.toml，按本仓实际情况取了子集。
 # 没搬过来的：pedantic 全组（4 个 crate 会炸出几百条噪声）、

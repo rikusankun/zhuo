@@ -39,6 +39,20 @@ CREATE TABLE IF NOT EXISTS memories (
     confirmed    INTEGER NOT NULL DEFAULT 1,
     -- 归一化后的事实正文，用于同批次 / 重放去重
     fact_key     TEXT    NOT NULL DEFAULT '',
+    -- OKM 新鲜度三态：timeless 永恒 / dated 带时间戳 / pointer 指向真相源。
+    -- 会变的事实（位置、状态、持有物）不写时间戳就是「一写就过期的裸断言」。
+    freshness    TEXT    NOT NULL DEFAULT 'timeless',
+    -- dated 事实的「截至何时」（2026-12-09 / 第12轮）
+    valid_from   TEXT    NOT NULL DEFAULT '',
+    -- pointer 事实指向的真相源（正文片段、世界书条目）
+    pointer      TEXT    NOT NULL DEFAULT '',
+    -- 同槽位唯一：主语+谓语相同的会变事实，旧的那条被新的顶掉。
+    -- 永恒事实留空，不参与顶替（两道菜可以同时成立）。
+    fact_slot    TEXT    NOT NULL DEFAULT '',
+    -- stable 生效 / superseded 被更新的事实顶掉（保留可追溯，不删）
+    status       TEXT    NOT NULL DEFAULT 'stable',
+    -- 顶掉本行的那条记忆 id
+    superseded_by INTEGER,
     created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_memories_card ON memories(card_name, id);
@@ -118,6 +132,24 @@ CREATE VIRTUAL TABLE IF NOT EXISTS vault_chunks_fts USING fts5(
     body,
     tokenize = 'unicode61'
 );
+
+-- 记忆提取任务队列：持久化后台提取作业，避免重启丢失。
+-- status: pending/running/completed/failed
+-- priority: 数字越大越优先（手动触发=10，自动触发=1）
+CREATE TABLE IF NOT EXISTS extraction_jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_name       TEXT    NOT NULL,
+    chat_id         TEXT    NOT NULL,
+    force           INTEGER NOT NULL DEFAULT 0,
+    status          TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed')),
+    priority        INTEGER NOT NULL DEFAULT 1,
+    error_message   TEXT    NOT NULL DEFAULT '',
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    started_at      TEXT,
+    completed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_extraction_jobs_status ON extraction_jobs(status, priority DESC, created_at);
+CREATE INDEX IF NOT EXISTS idx_extraction_jobs_card_chat ON extraction_jobs(card_name, chat_id, status);
 "#;
 
 /// 单会话库 schema：一条剧情一个文件，删除/损坏互不影响。
@@ -188,6 +220,12 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'summary'",
     "ALTER TABLE memories ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE memories ADD COLUMN fact_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN freshness TEXT NOT NULL DEFAULT 'timeless'",
+    "ALTER TABLE memories ADD COLUMN valid_from TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN pointer TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN fact_slot TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'stable'",
+    "ALTER TABLE memories ADD COLUMN superseded_by INTEGER",
 ];
 
 pub const INDEX_MIGRATIONS: &str = r#"
@@ -201,6 +239,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_card_chat_source_fact
     ON memories(card_name, source_chat_id, source_message_id, fact_key)
     WHERE source_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_memories_confirmed ON memories(card_name, confirmed, id);
+-- 槽位覆盖：新状态进来时按 (卡, 槽位, stable) 找旧的那条顶掉，必须走索引
+CREATE INDEX IF NOT EXISTS idx_memories_slot ON memories(card_name, fact_slot, status);
 "#;
 
 /// 中文/无意义虚词停用表：分词后过滤，避免 FTS5 查询被噪音 token 稀释。

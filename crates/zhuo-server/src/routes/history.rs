@@ -121,7 +121,33 @@ pub async fn rebuild_recap(
     }
 }
 
-/// GET /api/recap?chat= —— 读该会话的前情提要（更早剧情的压缩摘要）。
+/// 读这个会话的前情提要：优先分章（最近的几章拼起来），老会话没有章就用 meta 那一段。
+fn read_recap(st: &crate::state::ServerState, chat: &str) -> anyhow::Result<String> {
+    const RECAP_TOTAL_CHARS: usize = 600;
+    let (chapters, legacy) = st.hub.with_chat(chat, |c| {
+        let chapters = c.recent_chapters(12)?;
+        let legacy = c.meta()?.map(|m| m.summary).unwrap_or_default();
+        Ok((chapters, legacy))
+    })?;
+    let mut picked: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for (_, _, text) in chapters.iter().rev() {
+        let n = text.chars().count();
+        if !picked.is_empty() && used + n > RECAP_TOTAL_CHARS {
+            break;
+        }
+        used += n;
+        picked.push(text.clone());
+    }
+    picked.reverse();
+    if picked.is_empty() {
+        Ok(legacy.trim().to_string())
+    } else {
+        Ok(picked.join("\n"))
+    }
+}
+
+/// GET /api/recap?chat= —— 读该会话的前情提要（更早剧情的分章摘要）。
 pub async fn get_recap(
     State(st): State<ServerState>,
     Query(q): Query<HashMap<String, String>>,
@@ -133,8 +159,8 @@ pub async fn get_recap(
     else {
         return bad_request("缺少 chat 参数");
     };
-    match st.hub.with_chat(&chat, |c| c.meta()) {
-        Ok(meta) => ok_json(json!({"summary": meta.map(|m| m.summary).unwrap_or_default()})),
+    match read_recap(&st, &chat) {
+        Ok(summary) => ok_json(json!({"summary": summary})),
         Err(e) => internal(format!("{e:#}")),
     }
 }
@@ -147,6 +173,9 @@ pub struct RecapEditRequest {
 }
 
 /// PUT /api/recap —— 手写/清空前情提要（清空后等下次自动摘要重新生成）。
+///
+/// 手写的那段算作「最新一章」，这样它下一轮真的会被注入；
+/// 只写进 meta 而不落章，用户会以为改了没用（注入侧优先读章）。
 pub async fn put_recap(
     State(st): State<ServerState>,
     Json(req): Json<RecapEditRequest>,
@@ -154,8 +183,24 @@ pub async fn put_recap(
     if req.chat.trim().is_empty() {
         return bad_request("缺少 chat 参数");
     }
+    let chat = req.chat.trim().to_string();
     let text: String = req.text.trim().chars().take(600).collect();
-    match st.hub.with_chat(&req.chat, |c| c.set_summary(&text)) {
+    let result = st.hub.with_chat(&chat, |c| {
+        c.set_summary(&text)?;
+        if text.is_empty() {
+            c.clear_chapters()?;
+            return Ok(());
+        }
+        let start = c
+            .recent_chapters(1)?
+            .last()
+            .map(|(_, end, _)| *end + 1)
+            .unwrap_or(1);
+        let end = c.last_message_id()?.max(start);
+        c.append_chapter(start, end, &text)?;
+        Ok(())
+    });
+    match result {
         Ok(_) => ok_json(json!({"ok": true, "summary": text})),
         Err(e) => internal(format!("{e:#}")),
     }

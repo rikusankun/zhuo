@@ -54,7 +54,16 @@ impl ChatStore {
         }
         let conn =
             Connection::open(path).with_context(|| format!("open chat db: {}", path.display()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA mmap_size=268435456;
+             PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;",
+        )?;
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)
@@ -62,6 +71,15 @@ impl ChatStore {
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;",
+        )?;
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)
@@ -445,44 +463,64 @@ impl ChatStore {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    // ---------- memory_summaries（分段摘要版本链） ----------
+    // ---------- memory_summaries（分章提要） ----------
+    //
+    // 一章 = 一段消息区间（range_start..=range_end）对应的一段提要。
+    // 以前只留「最新一段」，第三章那会儿发生过什么就查不到了；改成每整理
+    // 一批留一章，各章互不顶替，读的时候按需要取最近几章。
 
-    pub fn add_summary(&self, range_start: i64, range_end: i64, content: &str) -> Result<i64> {
-        let tx = self.conn.unchecked_transaction()?;
-        // 新摘要覆盖旧区间时，旧版本标记 replaced_by
-        tx.execute(
-            "UPDATE memory_summaries SET replaced_by = 0
-             WHERE replaced_by IS NULL AND range_start <= ?2 AND range_end >= ?1",
-            params![range_start, range_end],
-        )?;
-        tx.execute(
+    /// 追加一章提要。同一段区间重复整理时不写第二份（返回 `None`）。
+    pub fn append_chapter(
+        &self,
+        range_start: i64,
+        range_end: i64,
+        content: &str,
+    ) -> Result<Option<i64>> {
+        if content.trim().is_empty() {
+            return Ok(None);
+        }
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM memory_summaries
+                  WHERE range_start = ?1 AND range_end = ?2 LIMIT 1",
+                params![range_start, range_end],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if exists {
+            return Ok(None);
+        }
+        self.conn.execute(
             "INSERT INTO memory_summaries (range_start, range_end, content)
              VALUES (?1, ?2, ?3)",
-            params![range_start, range_end, content],
+            params![range_start, range_end, content.trim()],
         )?;
-        let id = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE memory_summaries SET replaced_by = ?1
-             WHERE replaced_by = 0",
-            [id],
-        )?;
-        tx.commit()?;
-        Ok(id)
+        Ok(Some(self.conn.last_insert_rowid()))
     }
 
-    pub fn summaries(&self, limit: usize) -> Result<Vec<(i64, i64, String)>> {
+    /// 最近 `limit` 章，按消息区间正序返回（最早的在前面）。
+    pub fn recent_chapters(&self, limit: usize) -> Result<Vec<(i64, i64, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT range_start, range_end, content FROM memory_summaries
-             WHERE replaced_by IS NULL ORDER BY summary_id ASC LIMIT ?1",
+             ORDER BY summary_id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit as i64], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        let mut rows = stmt
+            .query_map([limit as i64], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// 清掉所有章（用户手写清空前情时用，等下次整理重新分章）。
+    pub fn clear_chapters(&self) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM memory_summaries", [])?)
     }
 }
 
@@ -565,21 +603,29 @@ mod tests {
     }
 
     #[test]
-    fn summaries_supersede_overlapping_ranges() {
+    fn chapters_accumulate_instead_of_replacing() {
         let s = seeded();
-        let old = s.add_summary(1, 10, "前十轮摘要").unwrap();
-        let new = s.add_summary(1, 20, "扩展到二十轮").unwrap();
-        let live = s.summaries(10).unwrap();
-        assert_eq!(live.len(), 1, "旧区间被新版本取代");
-        assert_eq!(live[0].2, "扩展到二十轮");
-        let old_state: Option<i64> = s
-            .conn
-            .query_row(
-                "SELECT replaced_by FROM memory_summaries WHERE summary_id = ?1",
-                [old],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(old_state, Some(new));
+        let a = s.append_chapter(1, 20, "第一章：初遇").unwrap();
+        let b = s.append_chapter(21, 40, "第二章：试炼").unwrap();
+        assert!(a.is_some() && b.is_some());
+        let chapters = s.recent_chapters(10).unwrap();
+        assert_eq!(chapters.len(), 2, "两章都在，谁也没顶掉谁");
+        assert_eq!(chapters[0].2, "第一章：初遇");
+        assert_eq!(chapters[1].2, "第二章：试炼");
+
+        // 同一段区间重复整理：不写第二份
+        assert!(s
+            .append_chapter(1, 20, "第一章：初遇（重跑）")
+            .unwrap()
+            .is_none());
+        assert_eq!(s.recent_chapters(10).unwrap().len(), 2);
+
+        // 只要最近一章时按需取
+        let last = s.recent_chapters(1).unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].2, "第二章：试炼");
+
+        // 空提要不算一章
+        assert!(s.append_chapter(41, 60, "   ").unwrap().is_none());
     }
 }

@@ -10,6 +10,134 @@ fn row(id: i64, role: &str, content: &str) -> MessageRow {
 }
 
 #[test]
+fn new_entity_note_carries_okm_frontmatter_and_preamble() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_note_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+        .unwrap();
+
+    let path = vault.book_dir("翁法书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+
+    // 通用 frontmatter：date / type / ai-first 三件套
+    assert!(text.contains("date: "), "缺 date: {text}");
+    assert!(text.contains("type: entity"));
+    assert!(text.contains("ai-first: true"));
+    // 规范要求的前置摘要段落，未来 agent 靠它 10 秒判断相关性
+    assert!(text.contains("## For future agent"), "缺前置摘要: {text}");
+    // 原有内容一个字都不能丢
+    assert!(text.contains("[身份] 苏菲 是 学徒 #角色"));
+}
+
+/// 老笔记没有 date / ai-first / 前置摘要，读的时候不能因此认不出来。
+#[test]
+fn legacy_note_gets_okm_fields_backfilled_once() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_backfill_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let dir = vault.book_dir("旧书").join("角色");
+    fs::create_dir_all(&dir).unwrap();
+    let legacy = "---\ntype: entity\nbook: \"旧书\"\ncategory: \"角色\"\ntags: [\"entity\", \"角色\"]\nname: \"林恩\"\naliases: []\n---\n\n# 林恩\n\n## 记忆\n\n- [身份] 林恩 是 剑修 #角色\n";
+    fs::write(dir.join("林恩.md"), legacy).unwrap();
+    // 正文笔记不是实体笔记，回填时必须一个字都不动
+    let chat = "---\ntype: chat\nbook: \"旧书\"\n---\n\n# 正文\n";
+    fs::write(dir.join("正文.md"), chat).unwrap();
+
+    let changed = vault.upgrade_notes_to_okm().unwrap();
+    assert_eq!(changed, 1, "只有那篇实体笔记该被改");
+
+    let text = fs::read_to_string(dir.join("林恩.md")).unwrap();
+    assert!(text.contains("date: "), "缺 date: {text}");
+    assert!(text.contains("ai-first: true"), "缺 ai-first: {text}");
+    assert_eq!(
+        text.matches("## For future agent").count(),
+        1,
+        "摘要只该有一段"
+    );
+    // 只做加法：原有 frontmatter 字段和事实行全在
+    assert!(text.contains("name: \"林恩\""));
+    assert!(text.contains("- [身份] 林恩 是 剑修 #角色"));
+    assert!(text.contains("type: entity"), "原有字段被弄丢: {text}");
+    assert!(
+        text.starts_with("---\n"),
+        "frontmatter 开头被改动了: {text}"
+    );
+
+    // 幂等：第二遍不该再改，也不该插第二段摘要
+    assert_eq!(vault.upgrade_notes_to_okm().unwrap(), 0);
+    let again = fs::read_to_string(dir.join("林恩.md")).unwrap();
+    assert_eq!(again, text);
+
+    assert_eq!(fs::read_to_string(dir.join("正文.md")).unwrap(), chat);
+}
+
+#[test]
+fn links_become_relations_edges_once() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_rel_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[关系] 苏菲 亲吻 [[林恩]] #角色")
+        .unwrap();
+    vault
+        .append_entity_fact("翁法书", "角色", "苏菲", "[关系] 苏菲 师从 [[卡尔]] #角色")
+        .unwrap();
+    // 指向自己、指向同一个人的重复链接都不该重复成边
+    vault
+        .append_entity_fact(
+            "翁法书",
+            "角色",
+            "苏菲",
+            "[关系] 苏菲 看向 [[林恩]] 又看 [[苏菲]] #角色",
+        )
+        .unwrap();
+
+    let path = vault.book_dir("翁法书").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("relations:"), "缺 relations: {text}");
+    assert_eq!(
+        text.matches("[[林恩]]\"]]").count() + text.matches("\"[[林恩]]\"").count(),
+        1,
+        "林恩 只该有一条边: {text}"
+    );
+    assert!(text.contains("\"[[卡尔]]\""));
+    assert!(!text.contains("\"[[苏菲]]\""), "自己不该成边: {text}");
+    // 事实行原样保留，链接没被吃掉
+    assert!(text.contains("- [关系] 苏菲 亲吻 [[林恩]] #角色"));
+}
+
+#[test]
+fn legacy_note_without_okm_fields_still_parses() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_okm_legacy_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let dir = vault.book_dir("旧书").join("角色");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("林恩.md"),
+        "---\ntype: entity\nbook: \"旧书\"\ncategory: \"角色\"\ntags: [\"entity\", \"角色\"]\nname: \"林恩\"\naliases: []\n---\n\n# 林恩\n\n## 记忆\n\n- [身份] 林恩 是 剑修 #角色\n",
+    )
+    .unwrap();
+
+    let notes = vault.list_entity_notes("旧书");
+    let note = notes
+        .iter()
+        .find(|n| n.name == "林恩")
+        .expect("老笔记要能读到");
+    assert!(note.memory.iter().any(|l| l.contains("剑修")));
+}
+
+#[test]
 fn entity_note_moves_between_categories_without_losing_facts() {
     let mut p = std::env::temp_dir();
     p.push(format!("zhuo_move_entity_{}", std::process::id()));
@@ -1241,4 +1369,131 @@ fn book_key_is_a_stable_directory_name() {
             .to_string();
         assert_eq!(dir_name, key, "键必须就是目录名：{title} / {chat}");
     }
+}
+
+#[test]
+fn one_entity_keeps_one_page_across_categories() {
+    // 同一个人的事实会分属不同类目（喜好归角色、住处归设定）。
+    // 类别只是文件夹，人只有一位：第二类事实必须回到第一页，不能再开一张。
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_one_page_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    vault
+        .append_entity_fact("冬堡的雪", "角色", "苏菲", "[喜好] 苏菲 喜欢 糖葫芦 #角色")
+        .unwrap();
+    let second = vault
+        .append_entity_fact("冬堡的雪", "设定", "苏菲", "[设定] 苏菲 住在 冬堡 #设定")
+        .unwrap();
+    assert!(second, "第二条事实应当写进已有的那一页");
+
+    let first_page = p.join("冬堡的雪").join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&first_page).unwrap();
+    assert!(text.contains("喜欢 糖葫芦"), "第一页要留着原来的事实：{text}");
+    assert!(text.contains("住在 冬堡"), "第二条事实要并进来：{text}");
+    assert!(
+        !p.join("冬堡的雪").join("设定").join("苏菲.md").exists(),
+        "不允许为同一个人再开一份设定页"
+    );
+    assert_eq!(vault.note_category("冬堡的雪", "苏菲").as_deref(), Some("角色"));
+
+    // 待确认的行也不能另开页：中置信事实要落回同一张笔记的待确认区
+    let pending_second = vault
+        .append_entity_pending("冬堡的雪", "地点", "苏菲", "[地点] 苏菲 守着 旧钟楼")
+        .unwrap();
+    assert!(pending_second, "待确认事实也应写进已有那一页");
+    let text = fs::read_to_string(&first_page).unwrap();
+    assert!(text.contains("守着 旧钟楼"), "{text}");
+    assert!(!p.join("冬堡的雪").join("地点").join("苏菲.md").exists());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 自进化：同一件事的两种说法合成一条，动作写进 `## 演化`。
+#[test]
+fn evolve_merges_near_duplicate_facts() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_evolve_merge_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = "---\ntype: entity\n---\n\n# 苏菲\n\n## 记忆\n\n- [喜好] 苏菲 喜欢 冬堡的糖葫芦 #角色\n- [喜好] 苏菲 爱 冬堡的糖葫芦 #角色\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    let out = vault.evolve_book(book).unwrap();
+    assert_eq!(out.len(), 1, "一篇笔记应当发生动作");
+    assert!(!out[0].actions.is_empty());
+
+    let next = fs::read_to_string(&path).unwrap();
+    let section = next.split("## 演化").next().unwrap();
+    let facts: Vec<&str> = section
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("- ["))
+        .collect();
+    assert_eq!(facts.len(), 1, "近义两句要合成一条：{next}");
+    assert!(facts[0].contains("喜欢 冬堡的糖葫芦"), "留下信息更全的那条：{next}");
+    assert!(next.contains("## 演化"), "动作要落进演化区：{next}");
+    assert!(next.contains("合并："), "{next}");
+
+    // 再跑一遍什么都不该做：幂等
+    let again = vault.evolve_book(book).unwrap();
+    assert!(again.is_empty(), "第二次整理不应再产生动作：{again:?}");
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 自进化：同一槽位的旧状态被新状态顶掉，旧值不再算有效事实。
+#[test]
+fn evolve_corrects_stale_state_facts() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_evolve_slot_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = "---\ntype: entity\n---\n\n# 苏菲\n\n## 记忆\n\n- [状态] 苏菲 住在 冬堡 @于2026-12-01 #角色\n- [状态] 苏菲 住在 白塔 @于2026-12-05 #角色\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    vault.evolve_book(book).unwrap();
+    let next = fs::read_to_string(&path).unwrap();
+    assert!(next.contains("白塔"), "新状态要留下：{next}");
+    assert!(
+        !next.contains("- [状态] 苏菲 住在 冬堡"),
+        "旧状态要从记忆区移走：{next}"
+    );
+    assert!(next.contains("纠错："), "要记下这次纠错：{next}");
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 自进化：待确认的句子已经能和记忆区对上，自动晋升，不再让读者手点。
+#[test]
+fn evolve_promotes_pending_that_matches_confirmed() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_evolve_promote_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = "---\ntype: entity\n---\n\n# 苏菲\n\n## 记忆\n\n- [身份] 苏菲 是 剑修 #角色\n\n## 待确认\n\n- [身份] 苏菲 是 剑修 #角色\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    vault.evolve_book(book).unwrap();
+    let next = fs::read_to_string(&path).unwrap();
+    assert!(!next.contains("## 待确认"), "待确认区被搬空后不该留空标题：{next}");
+    assert!(next.contains("晋升："), "{next}");
+    let notes = vault.list_entity_notes(book);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].pending.is_empty());
+    assert_eq!(notes[0].memory.len(), 1);
+    assert!(!notes[0].evolution.is_empty(), "演化轨迹要能被列表接口读到");
+    let _ = fs::remove_dir_all(&p);
 }

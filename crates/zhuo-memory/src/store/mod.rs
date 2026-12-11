@@ -36,8 +36,17 @@ impl MemoryStore {
         }
         let conn =
             Connection::open(path).with_context(|| format!("open sqlite: {}", path.display()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
-            .context("configure sqlite concurrency")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA mmap_size=268435456;
+             PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;",
+        )
+        .context("configure sqlite concurrency")?;
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)
@@ -45,8 +54,16 @@ impl MemoryStore {
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().context("open in-memory sqlite")?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
-            .context("configure in-memory sqlite")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;",
+        )
+        .context("configure in-memory sqlite")?;
         let me = Self { conn };
         me.init_schema()?;
         Ok(me)
@@ -65,8 +82,13 @@ impl MemoryStore {
         let path = path.as_ref();
         let conn = Connection::open(path)
             .with_context(|| format!("open sqlite reader: {}", path.display()))?;
-        conn.execute_batch("PRAGMA busy_timeout=5000;")
-            .context("configure sqlite reader")?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout=5000;
+             PRAGMA cache_size=-32768;
+             PRAGMA temp_store=memory;
+             PRAGMA mmap_size=268435456;",
+        )
+        .context("configure sqlite reader")?;
         Ok(Self { conn })
     }
 

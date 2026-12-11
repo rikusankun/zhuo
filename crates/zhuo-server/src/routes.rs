@@ -13,8 +13,8 @@ pub mod state;
 pub mod vault;
 
 pub use cards::{
-    cards, create_card, delete_card, export_card, get_overrides, import_card, import_preset,
-    import_regex, import_worldbook, put_overrides,
+    cards, create_card, delete_card, export_card, get_overrides, import_card, import_cards,
+    import_chat, import_preset, import_regex, import_worldbook, put_overrides,
 };
 pub use chats::{create_chat, delete_chat, list_chats, rename_chat, warmup};
 pub use compatibility::compatibility;
@@ -22,7 +22,7 @@ pub use connection::{connection_models, get_connection, ollama_tags, set_connect
 pub use history::{clear_history, history, reset};
 pub use state::{get_state, set_state};
 pub use vault::{
-    checkpoint_vault, export_vault, get_vault, import_vault, list_notes, probe_entities,
+    checkpoint_vault, evolve_notes, export_vault, get_vault, import_vault, list_notes, probe_entities,
     promote_note, rebuild_vault, reclassify_vault, retag_vault, set_vault,
 };
 
@@ -96,6 +96,25 @@ pub struct RenameChatRequest {
 pub struct ImportCardRequest {
     pub filename: String,
     pub data: String,
+}
+
+/// 批量导入：一次拖一堆卡（一张一个 `{filename, data}`）
+#[derive(Deserialize)]
+pub struct ImportCardsRequest {
+    pub files: Vec<ImportCardRequest>,
+}
+
+/// ST 聊天记录导入（`.jsonl`）
+#[derive(Deserialize)]
+pub struct ImportChatRequest {
+    /// 目标角色卡 id
+    pub card: String,
+    pub filename: String,
+    /// 文件内容的 Base64
+    pub data: String,
+    /// 可选标题，空则用文件名
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Deserialize)]
