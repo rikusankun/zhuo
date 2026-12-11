@@ -255,6 +255,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/entity-probe", post(routes::probe_entities))
         .route("/api/vault/notes", get(routes::list_notes))
         .route("/api/vault/promote", post(routes::promote_note))
+        .route("/api/vault/evolve", post(routes::evolve_notes))
         .route("/api/vault/import", post(routes::import_vault))
         // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
         .fallback(move |uri: Uri| {

@@ -176,7 +176,10 @@ pub async fn run_extraction(
     } else {
         crate::services::summarize::model::BusyWait::Quiet
     };
-    let raw = call_summary_model(st, &msgs, 512, wait).await?;
+    // 320 是「5 条事实 + 一句话提要」的单行 JSON 实测上限（约 260 token），留一点余量。
+    // 原来给 512，模型会拿多出来的额度写缩进和空行 —— 生成时间直接翻倍，
+    // 而缩进对解析毫无用处（serde 不认缩进，只认逗号）。
+    let raw = call_summary_model(st, &msgs, 320, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
     let (summary, fallback, facts, recap) = match parse_card_with(&raw, &transcript, &known_cats) {

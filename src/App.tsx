@@ -50,7 +50,7 @@ function AppContent() {
     lore_entries: lore,
   }), [activePersona.name, activePersona.description, lore]);
   const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat } } = useConversation(cardId, context, regexScripts);
-  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, exportMemory } } = useMemory(cardId, chatId);
+  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, evolveNotes, exportMemory } } = useMemory(cardId, chatId);
 
   const [summarizing, setSummarizing] = useState(false);
   const handleSummarize = useCallback(async () => {
@@ -256,6 +256,10 @@ function AppContent() {
               entityNotes={entityNotes} pendingCount={pendingCount} unprocessed={unprocessed}
               onSummarize={handleSummarize} summarizing={summarizing}
               onExport={exportMemory}
+              onEvolve={() => evolveNotes().then(n => {
+                addToast(n > 0 ? 'success' : 'info', n > 0 ? `进化整理完成：${n} 个动作` : '没有需要整理的内容');
+                return n;
+              })}
               promoteFact={(note, line) => promoteFact(note, line).then(ok => { addToast(ok ? 'success' : 'error', ok ? '这条已确认' : '确认失败，请重试'); return ok; })}
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
               removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}

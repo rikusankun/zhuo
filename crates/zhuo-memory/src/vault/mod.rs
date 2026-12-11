@@ -142,6 +142,17 @@ pub struct EntityNote {
     pub memory: Vec<String>,
     /// `## 待确认` 区的行
     pub pending: Vec<String>,
+    /// `## 演化` 区的行：这篇笔记被合并 / 纠错 / 晋升过的轨迹
+    pub evolution: Vec<String>,
+}
+
+/// 一次「自进化」整理里某篇笔记发生的动作。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EvolveOutcome {
+    pub category: String,
+    pub name: String,
+    /// 形如 `合并：「苏菲 是 学生」并入「苏菲 是 住在宿舍楼顶的学生」`
+    pub actions: Vec<String>,
 }
 
 impl Vault {
@@ -413,11 +424,77 @@ impl Vault {
                     name: stem.to_string(),
                     memory,
                     pending,
+                    evolution: split_note_evolution(&text),
                 });
             }
         }
         out.sort_by(|a, b| a.category.cmp(&b.category).then(a.name.cmp(&b.name)));
         out
+    }
+
+    /// 对这本书的每篇实体笔记跑一轮「自进化」整理，返回发生了动作的笔记。
+    ///
+    /// 四类动作，全部是**可解释、可回滚**的文本整理，不调模型、不改正文层：
+    ///
+    /// 1. **晋升**：`## 待确认` 里已经能和 `## 记忆` 对上（同句或近义）的行，
+    ///    说明这条已经被别处证实，直接并进记忆区，不再让读者手动点确认。
+    /// 2. **合并**：`## 记忆` 内部近义重复（同一件事换个说法）只留信息量最大的
+    ///    一条，其余并入它 —— 这就是演示里的「几条碎片合成一条更完整的事实」。
+    /// 3. **纠错**：带 `@于` 时间戳的状态事实，同一槽位（同主谓）只留最新的
+    ///    那条，旧值不再当有效事实留在记忆区。
+    /// 4. **演化**：以上每一个动作都追加一行 `## 演化` 记录（带日期），
+    ///    在 Obsidian 里能直接看到这篇笔记是怎么一步步变过来的。
+    ///
+    /// 全部动作都是幂等的：整理过的笔记再跑一遍不会产生新动作、也不会加行。
+    pub fn evolve_book(&self, book: &str) -> Result<Vec<EvolveOutcome>> {
+        let dir = self.book_dir(book);
+        let mut out = Vec::new();
+        for cat in ["角色", "地点", "道具", "事件"] {
+            let Ok(files) = fs::read_dir(dir.join(cat)) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let p = file.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Ok(text) = fs::read_to_string(&p) else {
+                    continue;
+                };
+                let (memory, pending) = split_note_facts(&text);
+                if memory.is_empty() && pending.is_empty() {
+                    continue;
+                }
+                let (kept_memory, kept_pending, actions) =
+                    evolve_note(&memory, &pending);
+                if actions.is_empty() {
+                    continue;
+                }
+                let mut next = replace_section(&text, "## 记忆", &kept_memory);
+                next = replace_section(&next, PENDING_SECTION, &kept_pending);
+                // 演化区：新动作放最上面（最近发生的最先看到），最多留 200 行
+                let mut history = split_note_evolution(&next);
+                let today = crate::freshness::today();
+                let mut fresh: Vec<String> = actions
+                    .iter()
+                    .map(|a| format!("[{today}] {a}"))
+                    .collect();
+                fresh.extend(history);
+                fresh.truncate(200);
+                history = fresh;
+                next = replace_section(&next, EVOLVE_SECTION, &history);
+                self.write_entity_note(&p, stem, next)?;
+                out.push(EvolveOutcome {
+                    category: cat.to_string(),
+                    name: stem.to_string(),
+                    actions,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
@@ -1734,6 +1811,219 @@ impl Vault {
         }
         Ok(changed)
     }
+}
+
+/// 演化轨迹的二级标题：只追加，不参与检索，是给人看的「这篇笔记怎么变过来的」。
+const EVOLVE_SECTION: &str = "## 演化";
+
+/// 一篇笔记一轮自进化：返回（整理后的记忆区、整理后的待确认区、动作清单）。
+///
+/// 输入输出都是行正文（不带 `- `），和 `split_note_facts` 的契约一致。
+fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut actions: Vec<String> = Vec::new();
+    let mut mem: Vec<String> = Vec::new();
+
+    // —— 记忆区：去重复、近义合并、同槽位纠错 ——
+    for line in memory {
+        let body = fact_body(line);
+        // 双链索引行不是事实，原样保留，不参与任何合并
+        if !is_canonical_fact_line(line) {
+            mem.push(line.clone());
+            continue;
+        }
+        // 字面同句：直接去重，只留第一条
+        if mem.iter().any(|k| fact_body(k) == body) {
+            actions.push(format!("归档：重复事实行「{body}」只留一条"));
+            continue;
+        }
+        // 同一槽位的状态事实（同主语同谓语）：旧值让位给新值
+        if let Some(i) = mem.iter().position(|k| is_canonical_fact_line(k) && same_slot(k, line)) {
+            if fact_is_newer(line, &mem[i]) {
+                let old = mem[i].clone();
+                mem[i] = line.clone();
+                actions.push(format!(
+                    "纠错：「{}」更新为「{}」",
+                    fact_body(&old),
+                    body
+                ));
+            } else {
+                actions.push(format!(
+                    "纠错：「{body}」已被「{}」取代，只留最新",
+                    fact_body(&mem[i])
+                ));
+            }
+            continue;
+        }
+        // 近义事实：同一件事的两种说法，合成信息量更大的那一条
+        if let Some(i) = mem.iter().position(|k| {
+            is_canonical_fact_line(k) && near_same_fact(fact_body(k), body)
+        }) {
+            if fact_is_richer(line, &mem[i]) {
+                let old = mem[i].clone();
+                mem[i] = line.clone();
+                actions.push(format!(
+                    "合并：「{}」并入更完整的「{body}」",
+                    fact_body(&old)
+                ));
+            } else {
+                actions.push(format!(
+                    "合并：「{body}」并入更完整的「{}」",
+                    fact_body(&mem[i])
+                ));
+            }
+            continue;
+        }
+        mem.push(line.clone());
+    }
+
+    // —— 待确认区：能和记忆区对上的，自动晋升 ——
+    let mut pend: Vec<String> = Vec::new();
+    for line in pending {
+        let body = fact_body(line);
+        // 字面同句已在记忆区：这条其实已经确认过，直接摘掉
+        if mem.iter().any(|k| fact_body(k) == body) {
+            actions.push(format!("晋升：「{body}」已在记忆区，摘掉待确认"));
+            continue;
+        }
+        // 近义对上记忆区：信息更全就替换，否则并进已有的那条
+        if let Some(i) = mem.iter().position(|k| {
+            is_canonical_fact_line(k) && near_same_fact(fact_body(k), body)
+        }) {
+            if fact_is_richer(line, &mem[i]) {
+                let old = mem[i].clone();
+                mem[i] = line.clone();
+                actions.push(format!(
+                    "晋升：「{}」升级为更完整的「{body}」",
+                    fact_body(&old)
+                ));
+            } else {
+                actions.push(format!(
+                    "晋升：「{body}」与「{}」同义，并入记忆区",
+                    fact_body(&mem[i])
+                ));
+            }
+            continue;
+        }
+        pend.push(line.clone());
+    }
+
+    (mem, pend, actions)
+}
+
+/// 两条状态事实是不是同一个槽位（同主语同谓语，值不同）。
+fn same_slot(a: &str, b: &str) -> bool {
+    let (pa, pb) = (crate::freshness::parse(a), crate::freshness::parse(b));
+    if pa.text == pb.text {
+        return false;
+    }
+    match (
+        crate::freshness::slot(&pa.text),
+        crate::freshness::slot(&pb.text),
+    ) {
+        (Some(sa), Some(sb)) => sa == sb,
+        _ => false,
+    }
+}
+
+/// 带时间戳的事实谁更新：日期 / 轮次按字符串比（ISO 日期和「第N轮」都单调）。
+fn fact_is_newer(a: &str, b: &str) -> bool {
+    let (pa, pb) = (crate::freshness::parse(a), crate::freshness::parse(b));
+    match (pa.valid_from.trim(), pb.valid_from.trim()) {
+        ("", "") => fact_is_richer(a, b),
+        ("", _) => false,
+        (_, "") => true,
+        (va, vb) => va > vb || (va == vb && fact_is_richer(a, b)),
+    }
+}
+
+/// 信息量更大的那一条：先看正文长度，再看有没有时间戳。
+fn fact_is_richer(a: &str, b: &str) -> bool {
+    let (ba, bb) = (fact_body(a), fact_body(b));
+    if ba.chars().count() != bb.chars().count() {
+        return ba.chars().count() > bb.chars().count();
+    }
+    crate::freshness::parse(a).freshness != crate::freshness::Freshness::Timeless
+        && crate::freshness::parse(b).freshness == crate::freshness::Freshness::Timeless
+}
+
+/// 读 `## 演化` 区的行（不带 `- `）。
+fn split_note_evolution(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_sec = false;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.starts_with("## ") {
+            in_sec = t == EVOLVE_SECTION;
+            continue;
+        }
+        if !in_sec {
+            continue;
+        }
+        let Some(body) = t.trim().strip_prefix("- ") else {
+            continue;
+        };
+        let body = body.trim();
+        if !body.is_empty() {
+            out.push(body.to_string());
+        }
+    }
+    out
+}
+
+/// 整段替换一个 `##` 区块的列表行；行列表为空时连标题一起删掉。
+///
+/// 只动这几个受管区块（记忆 / 待确认 / 演化），frontmatter、`# 标题`、
+/// `## For future agent` 以及用户自己加的小节一个字都不碰。
+fn replace_section(text: &str, heading: &str, lines: &[String]) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut in_sec = false;
+    let mut seen = false;
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.starts_with("## ") {
+            in_sec = false;
+            if t == heading {
+                seen = true;
+                // 空列表 = 整块不要了（待确认清空时不留空标题）
+                if lines.is_empty() {
+                    in_sec = true;
+                    continue;
+                }
+                out.push_str(heading);
+                out.push('\n');
+                out.push('\n');
+                for l in lines {
+                    out.push_str("- ");
+                    out.push_str(l.trim());
+                    out.push('\n');
+                }
+                in_sec = true;
+                continue;
+            }
+        }
+        if in_sec {
+            // 旧列表行和紧跟着的空行都丢掉，新列表已经写过了
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !seen && !lines.is_empty() {
+        out.push('\n');
+        out.push_str(heading);
+        out.push('\n');
+        out.push('\n');
+        for l in lines {
+            out.push_str("- ");
+            out.push_str(l.trim());
+            out.push('\n');
+        }
+    }
+    // 相邻空行收敛成一个，别让反复整理把文件越撑越松
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out
 }
 
 /// 把笔记正文按 `## 记忆` / `## 待确认` 拆成两组事实行。

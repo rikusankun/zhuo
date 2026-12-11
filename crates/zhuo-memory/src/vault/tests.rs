@@ -1410,3 +1410,90 @@ fn one_entity_keeps_one_page_across_categories() {
 
     let _ = fs::remove_dir_all(&p);
 }
+
+/// 自进化：同一件事的两种说法合成一条，动作写进 `## 演化`。
+#[test]
+fn evolve_merges_near_duplicate_facts() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_evolve_merge_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = "---\ntype: entity\n---\n\n# 苏菲\n\n## 记忆\n\n- [喜好] 苏菲 喜欢 冬堡的糖葫芦 #角色\n- [喜好] 苏菲 爱 冬堡的糖葫芦 #角色\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    let out = vault.evolve_book(book).unwrap();
+    assert_eq!(out.len(), 1, "一篇笔记应当发生动作");
+    assert!(!out[0].actions.is_empty());
+
+    let next = fs::read_to_string(&path).unwrap();
+    let section = next.split("## 演化").next().unwrap();
+    let facts: Vec<&str> = section
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("- ["))
+        .collect();
+    assert_eq!(facts.len(), 1, "近义两句要合成一条：{next}");
+    assert!(facts[0].contains("喜欢 冬堡的糖葫芦"), "留下信息更全的那条：{next}");
+    assert!(next.contains("## 演化"), "动作要落进演化区：{next}");
+    assert!(next.contains("合并："), "{next}");
+
+    // 再跑一遍什么都不该做：幂等
+    let again = vault.evolve_book(book).unwrap();
+    assert!(again.is_empty(), "第二次整理不应再产生动作：{again:?}");
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 自进化：同一槽位的旧状态被新状态顶掉，旧值不再算有效事实。
+#[test]
+fn evolve_corrects_stale_state_facts() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_evolve_slot_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = "---\ntype: entity\n---\n\n# 苏菲\n\n## 记忆\n\n- [状态] 苏菲 住在 冬堡 @于2026-12-01 #角色\n- [状态] 苏菲 住在 白塔 @于2026-12-05 #角色\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    vault.evolve_book(book).unwrap();
+    let next = fs::read_to_string(&path).unwrap();
+    assert!(next.contains("白塔"), "新状态要留下：{next}");
+    assert!(
+        !next.contains("- [状态] 苏菲 住在 冬堡"),
+        "旧状态要从记忆区移走：{next}"
+    );
+    assert!(next.contains("纠错："), "要记下这次纠错：{next}");
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// 自进化：待确认的句子已经能和记忆区对上，自动晋升，不再让读者手点。
+#[test]
+fn evolve_promotes_pending_that_matches_confirmed() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_evolve_promote_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = "---\ntype: entity\n---\n\n# 苏菲\n\n## 记忆\n\n- [身份] 苏菲 是 剑修 #角色\n\n## 待确认\n\n- [身份] 苏菲 是 剑修 #角色\n";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+
+    vault.evolve_book(book).unwrap();
+    let next = fs::read_to_string(&path).unwrap();
+    assert!(!next.contains("## 待确认"), "待确认区被搬空后不该留空标题：{next}");
+    assert!(next.contains("晋升："), "{next}");
+    let notes = vault.list_entity_notes(book);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].pending.is_empty());
+    assert_eq!(notes[0].memory.len(), 1);
+    assert!(!notes[0].evolution.is_empty(), "演化轨迹要能被列表接口读到");
+    let _ = fs::remove_dir_all(&p);
+}

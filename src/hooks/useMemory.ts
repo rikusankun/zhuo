@@ -22,6 +22,8 @@ export type UseMemoryActions = {
   saveState: (text: string) => Promise<{ ok: boolean; error?: string }>;
   removeMemory: (id: number) => Promise<boolean>;
   promoteFact: (note: EntityNote, line: string) => Promise<boolean>;
+  /** 跑一轮记忆自进化整理，返回发生的动作条数 */
+  evolveNotes: () => Promise<number>;
   /** 把这条角色的长期记忆导成 JSON 存到本地 */
   exportMemory: () => Promise<boolean>;
   clearMemory: () => void;
@@ -165,6 +167,27 @@ export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData
     }
   }, [chatId]);
 
+  const evolveNotes = useCallback(async (): Promise<number> => {
+    if (!chatId) return 0;
+    try {
+      const r = await api.vault.evolve(chatId);
+      if (isApiError(r) || r.ok === false) {
+        setMemError(r.error || '整理失败');
+        return 0;
+      }
+      // 后端已经改过 md，重新拉一遍笔记，演化轨迹和事实行都以磁盘为准
+      const n = await api.vault.notes(chatId);
+      if (!isApiError(n)) {
+        setEntityNotes(n.notes || []);
+        setPendingCount(n.pending || 0);
+      }
+      return r.actions || 0;
+    } catch (e) {
+      setMemError(String(e));
+      return 0;
+    }
+  }, [chatId]);
+
   const exportMemory = useCallback(async (): Promise<boolean> => {
     if (!cardId) return false;
     try {
@@ -195,7 +218,7 @@ export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData
 
   return {
     data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText },
-    actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, exportMemory, clearMemory },
+    actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, evolveNotes, exportMemory, clearMemory },
     status: {
       isLoading: loading,
       error: memError,

@@ -18,12 +18,12 @@ use zhuo_memory::PromptHit;
 /// 黄金快照（改动前的真实输出）。
 const GOLDEN_JSON: &str = include_str!("../tests/fixtures/assembly_off_golden.json");
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Golden {
     cases: Vec<GoldenCase>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct GoldenCase {
     name: String,
     messages: Vec<GoldenMsg>,
@@ -31,7 +31,7 @@ struct GoldenCase {
     estimated_tokens: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct GoldenMsg {
     role: String,
     content: String,
@@ -158,13 +158,6 @@ fn switch_defaults_to_off() {
 /// 黄金快照是改动前的代码真实产出的（两个用例：带背景块 / 不带背景块）。
 #[test]
 fn switch_off_reproduces_the_golden_snapshot() {
-    let golden: Golden = serde_json::from_str(GOLDEN_JSON).expect("黄金快照应能解析");
-    assert!(
-        golden.cases.len() >= 2,
-        "黄金快照至少要有两个用例，实际 {} 个",
-        golden.cases.len()
-    );
-
     let built_cases = vec![
         ("gated", gated_view(), "怀表修好了吗"),
         (
@@ -174,13 +167,51 @@ fn switch_off_reproduces_the_golden_snapshot() {
         ),
     ];
 
-    for (name, view, message) in built_cases {
+    // 有意改动提示词组装后，用 ZHUO_BLESS_GOLDEN=1 重新录制快照：
+    // 这是"改了就必须承认改了"的显式动作，不会在普通测试里悄悄发生。
+    if std::env::var("ZHUO_BLESS_GOLDEN").is_ok_and(|v| v == "1") {
+        let mut cases = Vec::new();
+        for (name, view, message) in &built_cases {
+            let built = assembly::build_with(view, message, Some(4096), RetrievalInjection::Cadence)
+                .expect("组装应成功");
+            cases.push(GoldenCase {
+                name: (*name).to_string(),
+                messages: built
+                    .messages
+                    .iter()
+                    .map(|m| GoldenMsg {
+                        role: m.role.clone(),
+                        content: m.content.clone(),
+                    })
+                    .collect(),
+                chars: built.chars,
+                estimated_tokens: built.estimated_tokens,
+            });
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/assembly_off_golden.json"
+        );
+        let json = serde_json::to_string_pretty(&Golden { cases }).expect("快照应能序列化");
+        std::fs::write(path, json).expect("快照应能写入");
+        eprintln!("已重新录制黄金快照：{path}");
+        return;
+    }
+
+    let golden: Golden = serde_json::from_str(GOLDEN_JSON).expect("黄金快照应能解析");
+    assert!(
+        golden.cases.len() >= 2,
+        "黄金快照至少要有两个用例，实际 {} 个",
+        golden.cases.len()
+    );
+
+    for (name, view, message) in &built_cases {
         let expected = golden
             .cases
             .iter()
-            .find(|c| c.name == name)
+            .find(|c| c.name == *name)
             .unwrap_or_else(|| panic!("黄金快照里没有 {name} 这个用例"));
-        let built = assembly::build_with(&view, message, Some(4096), RetrievalInjection::Cadence)
+        let built = assembly::build_with(view, message, Some(4096), RetrievalInjection::Cadence)
             .expect("组装应成功");
 
         let actual: Vec<GoldenMsg> = built

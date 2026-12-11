@@ -551,6 +551,40 @@ pub async fn promote_note(
     }
 }
 
+/// POST /api/vault/evolve —— 让这本书的实体笔记跑一轮「自进化」整理
+///
+/// 动作全是文本层的确定性整理（合并近义、同槽位纠错、待确认晋升），
+/// 每步都写进笔记的 `## 演化` 区，Obsidian 里能直接看到轨迹。
+#[derive(Debug, serde::Deserialize)]
+pub struct EvolveRequest {
+    #[serde(default)]
+    pub chat: String,
+}
+
+pub async fn evolve_notes(
+    State(st): State<ServerState>,
+    Json(req): Json<EvolveRequest>,
+) -> Response {
+    let book = book_of(&st, req.chat.trim());
+    if book.trim().is_empty() {
+        return not_found("找不到这条会话").into_response();
+    }
+    let vault = st.hub.vault();
+    match tokio::task::spawn_blocking(move || vault.evolve_book(&book)).await {
+        Ok(Ok(notes)) => {
+            let actions: usize = notes.iter().map(|n| n.actions.len()).sum();
+            ok_json(json!({
+                "ok": true,
+                "notes": notes,
+                "actions": actions,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => internal(format!("{e:#}")).into_response(),
+        Err(e) => internal(format!("整理任务异常退出：{e}")).into_response(),
+    }
+}
+
 /// POST /api/vault/export { chat? } —— 把已有对话写成 Markdown
 pub async fn export_vault(
     State(st): State<ServerState>,

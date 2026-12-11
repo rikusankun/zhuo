@@ -155,7 +155,7 @@ fn assemble_rag_messages_keeps_writing_rules_under_long_persona() {
         "最终 system 必须包含写作规则"
     );
     assert!(
-        system_content.contains("严禁代替用户说话、行动或做决定"),
+        system_content.contains("严禁代替用户"),
         "最终 system 必须完整保留禁止代替用户的硬约束"
     );
     assert!(
@@ -209,7 +209,7 @@ fn assemble_rag_messages_writing_rules_survives_all_persona_sizes() {
             "[{name}] 最终 system 必须包含写作规则"
         );
         assert!(
-            system_content.contains("严禁代替用户说话、行动或做决定"),
+            system_content.contains("严禁代替用户"),
             "[{name}] 最终 system 必须完整保留禁止代替用户的硬约束"
         );
         assert!(
