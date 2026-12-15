@@ -11,6 +11,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use crate::config::connection_settings;
 use crate::routes::{sse_error, unfold_rx, ChatRequest, SseStream};
 use crate::services::context::{assembly, generate, view};
+use crate::services::everos::{self, EverosConfig};
 use crate::state::ServerState;
 
 pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -> Sse<SseStream> {
@@ -52,6 +53,29 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
         }
     }
     let t_view = t0.elapsed();
+
+    // EverOS 旁挂：只在「这一轮本来就要带背景块」时才去问它。
+    // 不注入的轮次去问等于白多一次往返——那些轮次要的正是纯追加、接上前缀缓存。
+    if let Some(cfg) = EverosConfig::from_env() {
+        let inject = assembly::needs_context(view.history.len(), &req.message)
+            || matches!(
+                assembly::RetrievalInjection::from_env(),
+                assembly::RetrievalInjection::Always
+            );
+        if inject {
+            let started = std::time::Instant::now();
+            if let Some(block) = everos::recall_block(&cfg, &view.chat_id, &req.message).await {
+                tracing::info!(
+                    ms = started.elapsed().as_millis() as u64,
+                    chars = block.chars().count(),
+                    chat = view.chat_id.as_str(),
+                    "everos 检索命中"
+                );
+                view.everos = Some(block);
+            }
+        }
+    }
+
     let assembled = match assembly::build(&view, &req.message, connection.context_tokens) {
         Ok(assembled) => assembled,
         Err(message) => return sse_error(message),

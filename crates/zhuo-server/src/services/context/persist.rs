@@ -3,6 +3,7 @@
 //! 后台那条链故意不 await：它跑几十秒，挡住的是玩家下一条消息。
 
 use crate::config::connection_settings;
+use crate::services::everos;
 use crate::services::memory_service;
 use crate::services::summarize;
 use crate::state::ServerState;
@@ -61,33 +62,43 @@ pub async fn commit_turn_blocking(
 
 /// 落库成功后踢一轮后台搬运。
 ///
-/// 前置条件：至少配了一个模型（后台模型留空即跟随主模型）。一个都没有才整段跳过。
+/// 前置条件：至少配了一个模型（后台模型留空即跟随主模型），或者开了 EverOS
+/// 旁挂（它自己带模型，不占这里的配置）。两条都没有才整段跳过。
 /// 提取完成且「提要是空的」或「已落后 24 条以上」时，顺带重压前情提要。
 pub fn spawn_after_turn(st: ServerState, card_key: String, chat_id: String) {
-    if connection_settings(&st).extraction_model().is_empty() {
+    let has_extraction = !connection_settings(&st).extraction_model().is_empty();
+    let everos_cfg = everos::EverosConfig::from_env().filter(|c| c.write);
+    if !has_extraction && everos_cfg.is_none() {
         return;
     }
     tokio::spawn(async move {
-        let card = card_key.clone();
-        let chat = chat_id.clone();
-        let result = memory_service::summarize_card(&st, &card, &chat, false).await;
-        match result {
-            Ok(memory_service::SummaryOutcome::Completed(summary)) => {
-                tracing::info!("[summarize] {card}: 自动提取 -> {summary}");
-                if needs_recap(&st, &chat) {
-                    match summarize::rebuild_recap(&st, &card, &chat).await {
-                        Ok(recap) => tracing::info!(
-                            "[recap] {card}: 更新 -> {}",
-                            recap.chars().take(40).collect::<String>()
-                        ),
-                        Err(e) => tracing::warn!("[recap] {card}: 更新失败(已跳过): {e:#}"),
+        if has_extraction {
+            let card = card_key.clone();
+            let chat = chat_id.clone();
+            let result = memory_service::summarize_card(&st, &card, &chat, false).await;
+            match result {
+                Ok(memory_service::SummaryOutcome::Completed(summary)) => {
+                    tracing::info!("[summarize] {card}: 自动提取 -> {summary}");
+                    if needs_recap(&st, &chat) {
+                        match summarize::rebuild_recap(&st, &card, &chat).await {
+                            Ok(recap) => tracing::info!(
+                                "[recap] {card}: 更新 -> {}",
+                                recap.chars().take(40).collect::<String>()
+                            ),
+                            Err(e) => tracing::warn!("[recap] {card}: 更新失败(已跳过): {e:#}"),
+                        }
                     }
                 }
+                Ok(memory_service::SummaryOutcome::Disabled)
+                | Ok(memory_service::SummaryOutcome::Busy)
+                | Ok(memory_service::SummaryOutcome::Skipped) => {}
+                Err(e) => tracing::warn!("[summarize] {card}: 提取失败(已跳过): {e:#}"),
             }
-            Ok(memory_service::SummaryOutcome::Disabled)
-            | Ok(memory_service::SummaryOutcome::Busy)
-            | Ok(memory_service::SummaryOutcome::Skipped) => {}
-            Err(e) => tracing::warn!("[summarize] {card}: 提取失败(已跳过): {e:#}"),
+        }
+        // EverOS 自己抽自己的：排在本地提取之后，同样等场上安静再动，
+        // 免得两套抽取和聊天抢同一份权重。
+        if let Some(cfg) = everos_cfg {
+            everos::flush_when_quiet(&st, &cfg, &chat_id).await;
         }
     });
 }

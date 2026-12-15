@@ -8,6 +8,7 @@
 //! service wrappers that only forward arguments to existing route code.
 
 pub mod context;
+pub mod everos;
 pub mod lore;
 pub mod memory_service;
 pub mod summarize;

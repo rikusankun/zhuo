@@ -130,7 +130,13 @@ pub fn build_with(
     } else {
         (None, None, None)
     };
-    let retrieval = merge_context(recap, entity, hits_block);
+    // EverOS 的块跟背景块同一节奏：它每轮都可能变，每轮都带等于每轮都重算前缀。
+    let everos = if inject {
+        view.everos.as_deref()
+    } else {
+        None
+    };
+    let retrieval = merge_context(recap, entity, everos, hits_block);
 
     let messages = assemble_rag_messages_with_budget(
         &system,
@@ -254,8 +260,9 @@ const CONTEXT_CUES: [&str; 10] = [
     "她", "他", "它", "这个", "那个", "刚才", "上次", "然后", "接着", "呢",
 ];
 
-/// 这一轮要不要带背景块。
-fn needs_context(history_len: usize, message: &str) -> bool {
+/// 这一轮要不要带背景块。对外可见是为了让 `routes::chat` 用同一把尺子
+/// 判断「值不值得为 EverOS 的一次远程检索多等一次往返」。
+pub fn needs_context(history_len: usize, message: &str) -> bool {
     // 开场前两轮必须带：模型还不知道这是谁、在哪
     if history_len < 4 {
         return true;
@@ -267,17 +274,19 @@ fn needs_context(history_len: usize, message: &str) -> bool {
     chars <= 12 || CONTEXT_CUES.iter().any(|cue| message.contains(cue))
 }
 
-/// 前情提要 / 实体档案 / 检索块合成一段背景文本。
-/// 分隔符沿用拆分前的规则：提要块与后面用空行隔开，实体与检索块之间只换一行。
+/// 前情提要 / 实体档案 / EverOS 旧事 / 检索块合成一段背景文本。
+/// 分隔符沿用拆分前的规则：提要块与后面用空行隔开，其余相邻块只换一行。
 fn merge_context(
     recap: Option<&str>,
     entity: Option<&str>,
+    everos: Option<&str>,
     retrieval: Option<String>,
 ) -> Option<String> {
-    // 预估容量：recap + entity + retrieval + 分隔符
+    // 预估容量：recap + entity + everos + retrieval + 分隔符
     let mut out = String::with_capacity(
         recap.map_or(0, |s| s.len())
             + entity.map_or(0, |s| s.len())
+            + everos.map_or(0, |s| s.len())
             + retrieval.as_deref().map_or(0, |s| s.len())
             + 10, // 分隔符预留
     );
@@ -289,6 +298,13 @@ fn merge_context(
             out.push_str("\n\n");
         }
         out.push_str(entity);
+    }
+    // EverOS 的块自带抬头，直接换行接在实体档案后面
+    if let Some(everos) = everos {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(everos);
     }
     if let Some(retrieval) = retrieval {
         if !out.is_empty() {
@@ -401,6 +417,7 @@ mod tests {
             recap: recap.map(str::to_string),
             state: None,
             entity: entity.map(str::to_string),
+            everos: None,
             user_name: "旅人".into(),
         }
     }

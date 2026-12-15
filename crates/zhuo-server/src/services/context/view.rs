@@ -37,6 +37,12 @@ pub struct ChatView {
     pub state: Option<String>,
     /// 实体档案块
     pub entity: Option<String>,
+    /// EverOS 旁挂检索回来的块。
+    ///
+    /// 在 `view::load` 里永远是 `None`——它要发 HTTP，而这里是同步的文件读。
+    /// 由 `routes::chat` 在装配之前填：没开 EverOS、这一轮不该带背景、或
+    /// 检索超时，都保持 `None`，提示词因此与开关引入前逐字节一致。
+    pub everos: Option<String>,
     /// 玩家显示名（决定 stop 串与 {{user}} 替换）
     pub user_name: String,
 }
@@ -288,6 +294,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         recap,
         state,
         entity,
+        everos: None,
         user_name,
     })
 }

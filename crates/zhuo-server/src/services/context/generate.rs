@@ -15,6 +15,7 @@ use zhuo_memory::PromptHit;
 use crate::config::{api_base_url, uses_native_ollama, ConnectionSettings, RegexScript};
 use crate::providers::vendor_request;
 use crate::services::context::{persist, view::ChatView};
+use crate::services::everos;
 use crate::services::lore;
 
 /// 批量发送 token 的缓冲区：累积到一定大小或间隔时间到达时一次性 flush，
@@ -301,6 +302,20 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                     let _ = tx.send(serde_json::json!({ "usage": u }).to_string());
                 }
 
+                // EverOS 旁挂：把这轮塞进它的缓冲区（只写缓冲，不调模型）。
+                // regenerate 不推：同一句话重新生成一遍，推进去就是两条一样的记忆。
+                if !regenerate {
+                    if let Some(cfg) = everos::EverosConfig::from_env() {
+                        everos::spawn_push(
+                            cfg,
+                            chat_id.clone(),
+                            user_name.clone(),
+                            card_key.clone(),
+                            input.clone(),
+                            processed.clone(),
+                        );
+                    }
+                }
                 persist::spawn_after_turn(st2.clone(), card_key, chat_id);
             }
             Ok(_) => {

@@ -160,6 +160,7 @@ fn view_for(card_name: &str, hits: Vec<PromptHit>) -> ChatView {
         recap: Some("她刚修好一只怀表。".into()),
         state: None,
         entity: Some("【实体档案】苏菲(角色)\n年龄：17".into()),
+        everos: None,
         user_name: "旅人".into(),
     }
 }
