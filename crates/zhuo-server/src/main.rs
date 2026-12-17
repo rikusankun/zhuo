@@ -47,6 +47,9 @@ mod contract_tests;
 mod injection_measure;
 
 #[cfg(test)]
+mod memory_eval;
+
+#[cfg(test)]
 mod prompt_tests;
 
 use axum::body::Body;

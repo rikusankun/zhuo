@@ -1,0 +1,166 @@
+{
+  "scripts": [
+    {
+      "id": "watchmaker",
+      "title": "钟表匠",
+      "card": "苏菲",
+      "book": "钟表匠",
+      "chat_id": "eval-watchmaker",
+      "messages": [
+        {"round": 1, "role": "user", "content": "苏菲，店里那口落地钟怎么停在三点十七分？"},
+        {"round": 1, "role": "assistant", "content": "那口落地钟停在三点十七分已经很多年了。师父维尔说过，那口钟谁都不要乱动。"},
+        {"round": 2, "role": "user", "content": "你师父维尔呢？好久没见到他了。"},
+        {"round": 2, "role": "assistant", "content": "师父维尔一年前去世了，到昨天正好一年零三天。现在钟表店只剩我一个人守着。"},
+        {"round": 3, "role": "user", "content": "你是一直住在钟表店吗？"},
+        {"round": 3, "role": "assistant", "content": "我七岁那年被师父从雪原捡回来，是师父把我养大的。之前的事我记不清了。"},
+        {"round": 4, "role": "user", "content": "你害怕什么吗？"},
+        {"round": 4, "role": "assistant", "content": "我从小就怕打雷。每到下雨天，我就把店门关紧。"},
+        {"round": 5, "role": "user", "content": "这店里的钟表都是你修的吗？"},
+        {"round": 5, "role": "assistant", "content": "简单的我能修，那口落地钟的机芯是黄铜做的，只有师父会修。"},
+        {"round": 6, "role": "user", "content": "以后有什么打算？"},
+        {"round": 6, "role": "assistant", "content": "我答应过师父，会把钟表店一直开下去。"},
+        {"round": 7, "role": "user", "content": "那我明天早上来修表。"},
+        {"round": 7, "role": "assistant", "content": "好，明天早上我在店里等你。"},
+        {"round": 8, "role": "user", "content": "今晚要下雨，记得早点关门。"},
+        {"round": 8, "role": "assistant", "content": "知道了，我会把门窗都关好。"}
+      ],
+      "extractions": [
+        {
+          "card": {
+            "recap": "钟表店的落地钟停在三点十七分，师父维尔一年前去世，苏菲独自守着店，七岁被师父从雪原捡回，怕打雷。",
+            "facts": [
+              {"t": "身份", "s": "苏菲", "r": "是", "o": "钟表店", "q": "现在钟表店只剩我一个人", "k": "苏菲 钟表店"},
+              {"t": "关系", "s": "维尔", "r": "养大", "o": "苏菲", "q": "是师父把我养大的", "k": "维尔 苏菲 师父"},
+              {"t": "事件", "s": "维尔", "r": "去世", "o": "一年前", "q": "师父维尔一年前去世了", "k": "维尔 去世"},
+              {"t": "事件", "s": "维尔", "r": "去世于", "o": "一年零三天前", "q": "到昨天正好一年零三天", "k": "维尔 去世 时间"},
+              {"t": "立场", "s": "苏菲", "r": "怕", "o": "打雷", "q": "我从小就怕打雷", "k": "苏菲 打雷"},
+              {"t": "身份", "s": "苏菲", "r": "来自", "o": "雪原", "q": "被师父从雪原捡回来", "k": "苏菲 雪原"},
+              {"t": "设定", "s": "落地钟", "r": "停于", "o": "三点十七分", "q": "那口落地钟停在三点十七分", "k": "落地钟 三点十七分"},
+              {"t": "事件", "s": "苏菲", "r": "答应", "o": "师父", "q": "我答应过师父", "k": "苏菲 答应 钟表店"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "promise",
+      "title": "承诺线",
+      "card": "林夏",
+      "book": "承诺线",
+      "chat_id": "eval-promise",
+      "messages": [
+        {"round": 1, "role": "user", "content": "林夏，能帮我去北境找冰莲吗？"},
+        {"round": 1, "role": "assistant", "content": "我答应你，陆山君，等雪化了我就去北境找冰莲。"},
+        {"round": 2, "role": "user", "content": "谢谢。周衍，你的铜钥匙是不是还在林夏那里？"},
+        {"round": 2, "role": "assistant", "content": "是的，林夏借走了我的铜钥匙。"},
+        {"round": 3, "role": "assistant", "content": "周衍你放心，我承诺过，下个月一定把铜钥匙还给你。"},
+        {"round": 4, "role": "user", "content": "周衍，我的星盘坏了，你能修吗？"},
+        {"round": 4, "role": "assistant", "content": "我可以修，我答应你，三天后把星盘修好。"},
+        {"round": 5, "role": "user", "content": "林夏，你什么时候出发？"},
+        {"round": 5, "role": "assistant", "content": "等这场雪停了，我就出发去北境。"},
+        {"round": 6, "role": "user", "content": "北境很冷，你带够衣服了吗？"},
+        {"round": 6, "role": "assistant", "content": "我带了一件厚斗篷，够用了。"},
+        {"round": 7, "role": "user", "content": "周衍，星盘修得怎么样了？"},
+        {"round": 7, "role": "assistant", "content": "还差最后一块齿轮，明天就能好。"},
+        {"round": 8, "role": "user", "content": "林夏，路上小心。"},
+        {"round": 8, "role": "assistant", "content": "我会的，等我找到冰莲就回来。"},
+        {"round": 9, "role": "user", "content": "林夏，冰莲找到了吗？"},
+        {"round": 9, "role": "assistant", "content": "还没有，我明天才动身去北境。"},
+        {"round": 10, "role": "user", "content": "周衍，铜钥匙还在林夏手里吗？"},
+        {"round": 10, "role": "assistant", "content": "她还没还我，我不着急。"},
+        {"round": 11, "role": "user", "content": "星盘修好了吗？"},
+        {"round": 11, "role": "assistant", "content": "修好了，我昨晚就把星盘修好了。"},
+        {"round": 12, "role": "user", "content": "太好了。林夏，你出发了吗？"},
+        {"round": 12, "role": "assistant", "content": "我已经到北境了，雪很大。"},
+        {"round": 13, "role": "user", "content": "有冰莲的消息吗？"},
+        {"round": 13, "role": "assistant", "content": "我在雪谷听说冰莲长在悬崖上。"},
+        {"round": 14, "role": "user", "content": "林夏，周衍的铜钥匙别忘了还。"},
+        {"round": 14, "role": "assistant", "content": "我现在就把铜钥匙还给周衍。"},
+        {"round": 15, "role": "assistant", "content": "我收到铜钥匙了，谢谢你林夏。"},
+        {"round": 16, "role": "user", "content": "林夏，冰莲呢？"},
+        {"round": 16, "role": "assistant", "content": "我还没摘到冰莲，悬崖太滑了。"},
+        {"round": 17, "role": "user", "content": "周衍，星盘我用了，很好用。"},
+        {"round": 17, "role": "assistant", "content": "好用就行，答应你的事我做到了。"},
+        {"round": 18, "role": "user", "content": "林夏，需要帮忙吗？"},
+        {"round": 18, "role": "assistant", "content": "不用，我答应陆山君的事，一定会做到。"},
+        {"round": 19, "role": "user", "content": "等你好消息。"},
+        {"round": 19, "role": "assistant", "content": "我一定会把冰莲带回来。"},
+        {"round": 20, "role": "user", "content": "天黑了，先休息吧。"},
+        {"round": 20, "role": "assistant", "content": "好，明天我继续找冰莲。"}
+      ],
+      "extractions": [
+        {
+          "card": {
+            "recap": "林夏答应陆山君去北境找冰莲，答应周衍归还铜钥匙；周衍答应给陆山君修星盘，星盘已修好，铜钥匙已归还，林夏已到北境但还没摘到冰莲。",
+            "facts": [
+              {"t": "事件", "s": "林夏", "r": "答应", "o": "陆山君", "q": "我答应你，陆山君", "k": "林夏 答应 陆山君 冰莲"},
+              {"t": "事件", "s": "林夏", "r": "答应", "o": "周衍", "q": "我承诺过", "k": "林夏 答应 周衍 铜钥匙"},
+              {"t": "事件", "s": "周衍", "r": "答应", "o": "陆山君", "q": "我答应你，三天后把", "k": "周衍 答应 陆山君 星盘"},
+              {"t": "事件", "s": "周衍", "r": "修好", "o": "星盘", "q": "我昨晚就把星盘修好了", "k": "周衍 星盘"},
+              {"t": "事件", "s": "林夏", "r": "归还", "o": "铜钥匙", "q": "我现在就把铜钥匙还", "k": "林夏 铜钥匙"},
+              {"t": "事件", "s": "林夏", "r": "到达", "o": "北境", "q": "我已经到北境了", "k": "林夏 北境"},
+              {"t": "设定", "s": "冰莲", "r": "长于", "o": "悬崖", "q": "冰莲长在悬崖上", "k": "冰莲 悬崖"},
+              {"t": "事件", "s": "林夏", "r": "没找到", "o": "冰莲", "q": "我还没摘到冰莲", "k": "林夏 冰莲"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "whoknows",
+      "title": "谁知道什么",
+      "card": "沈青",
+      "book": "藏经阁",
+      "chat_id": "eval-whoknows",
+      "messages": [
+        {"round": 1, "role": "user", "content": "沈青师姐，听说后山藏经阁丢了一本书？"},
+        {"round": 1, "role": "assistant", "content": "小声点。那本《寒山诀》的副本在我手里，别告诉顾北。"},
+        {"round": 2, "role": "user", "content": "为什么不能告诉顾北？"},
+        {"round": 2, "role": "assistant", "content": "顾北以为我只是去了后山采药，他不知道书的事。"},
+        {"round": 3, "role": "user", "content": "顾北师兄，你最近见过沈青吗？"},
+        {"round": 3, "role": "assistant", "content": "沈青说她去后山采药了，应该快回来了。"},
+        {"round": 4, "role": "user", "content": "顾北，你知道藏经阁丢书的事吗？"},
+        {"round": 4, "role": "assistant", "content": "我不知道什么丢书的事，你听谁说的？"},
+        {"round": 5, "role": "user", "content": "沈青，顾北好像什么都不知道。"},
+        {"round": 5, "role": "assistant", "content": "那就好，这本《寒山诀》先放我这里。"},
+        {"round": 6, "role": "user", "content": "藏书阁的执事在查这件事。"},
+        {"round": 6, "role": "assistant", "content": "执事在查？那我得把书藏好。"},
+        {"round": 7, "role": "user", "content": "顾北，你相信沈青只是去采药吗？"},
+        {"round": 7, "role": "assistant", "content": "我有点怀疑，但她一向老实。"},
+        {"round": 8, "role": "user", "content": "沈青，顾北开始怀疑了。"},
+        {"round": 8, "role": "assistant", "content": "没关系，他找不到证据。"},
+        {"round": 9, "role": "user", "content": "沈青去哪了？"},
+        {"round": 9, "role": "assistant", "content": "她大概还在后山。"},
+        {"round": 10, "role": "user", "content": "后山有什么？"},
+        {"round": 10, "role": "assistant", "content": "后山有药田，还有一座废弃的亭子。"},
+        {"round": 11, "role": "user", "content": "沈青，书还在你手里吗？"},
+        {"round": 11, "role": "assistant", "content": "在，我把《寒山诀》藏在床下的木匣里。"},
+        {"round": 12, "role": "user", "content": "顾北，如果找不到书会怎样？"},
+        {"round": 12, "role": "assistant", "content": "执事说找不到就要封山。"},
+        {"round": 13, "role": "user", "content": "沈青，你打算怎么办？"},
+        {"round": 13, "role": "assistant", "content": "等风头过了，我把书抄一份放回去。"},
+        {"round": 14, "role": "user", "content": "顾北，你觉得书是谁拿的？"},
+        {"round": 14, "role": "assistant", "content": "我觉得是外门弟子拿的，沈青不可能。"},
+        {"round": 15, "role": "user", "content": "沈青，顾北替你说话呢。"},
+        {"round": 15, "role": "assistant", "content": "他越相信我，我越不安。"}
+      ],
+      "extractions": [
+        {
+          "card": {
+            "recap": "沈青手里有《寒山诀》的副本并瞒着顾北，顾北以为沈青去后山采药；执事在查丢书的事，顾北怀疑沈青但觉得是外门弟子拿的，沈青把书藏在床下木匣里。",
+            "facts": [
+              {"t": "事件", "s": "沈青", "r": "持有", "o": "寒山诀", "q": "那本《寒山诀》的副本", "k": "沈青 寒山诀"},
+              {"t": "立场", "s": "沈青", "r": "隐瞒", "o": "顾北", "q": "别告诉顾北", "k": "沈青 顾北 寒山诀"},
+              {"t": "立场", "s": "顾北", "r": "相信", "o": "采药", "q": "沈青说她去后山采药", "k": "顾北 采药 沈青"},
+              {"t": "立场", "s": "顾北", "r": "不知道", "o": "丢书", "q": "我不知道什么丢书的事", "k": "顾北 丢书"},
+              {"t": "事件", "s": "沈青", "r": "藏于", "o": "床下", "q": "我把《寒山诀》藏在", "k": "沈青 寒山诀 床下"},
+              {"t": "事件", "s": "执事", "r": "在查", "o": "这件事", "q": "藏书阁的执事在查", "k": "执事 调查 丢书"},
+              {"t": "立场", "s": "顾北", "r": "怀疑", "o": "沈青", "q": "我有点怀疑", "k": "顾北 怀疑 沈青"},
+              {"t": "立场", "s": "顾北", "r": "觉得", "o": "外门弟子", "q": "我觉得是外门弟子", "k": "顾北 外门弟子"}
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

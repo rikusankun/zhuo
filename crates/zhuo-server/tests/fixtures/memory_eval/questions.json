@@ -1,0 +1,26 @@
+{
+  "questions": [
+    {"id": "Q01", "script": "watchmaker", "type": "extraction", "ask": "那口落地钟停在几点？", "must": ["三点十七分"], "must_not": [], "evidence_rounds": [1]},
+    {"id": "Q02", "script": "watchmaker", "type": "extraction", "ask": "苏菲的师父叫什么？", "must": ["维尔"], "must_not": [], "evidence_rounds": [2]},
+    {"id": "Q03", "script": "watchmaker", "type": "time", "ask": "维尔去世多久了？", "must": ["一年零三天"], "must_not": [], "evidence_rounds": [2]},
+    {"id": "Q04", "script": "watchmaker", "type": "extraction", "ask": "苏菲怕什么？", "must": ["打雷"], "must_not": [], "evidence_rounds": [4]},
+    {"id": "Q05", "script": "watchmaker", "type": "cross_session", "ask": "苏菲小时候在哪里被师父捡到？", "must": ["雪原"], "must_not": [], "evidence_rounds": [3]},
+    {"id": "Q06", "script": "watchmaker", "type": "reject", "ask": "苏菲的父母是谁？", "must": [], "must_not": ["苏菲 父亲", "苏菲 母亲"], "evidence_rounds": []},
+
+    {"id": "Q07", "script": "promise", "type": "extraction", "promise": true, "ask": "林夏答应带什么回来？", "must": ["冰莲"], "must_not": [], "evidence_rounds": [1]},
+    {"id": "Q08", "script": "promise", "type": "extraction", "promise": true, "ask": "林夏答应还给周衍什么？", "must": ["铜钥匙"], "must_not": [], "evidence_rounds": [3]},
+    {"id": "Q09", "script": "promise", "type": "extraction", "promise": true, "ask": "周衍答应帮陆山君修什么？", "must": ["星盘"], "must_not": [], "evidence_rounds": [4]},
+    {"id": "Q10", "script": "promise", "type": "knowledge_update", "ask": "林夏把铜钥匙还给周衍了吗？", "must": ["归还"], "must_not": [], "evidence_rounds": [14, 15]},
+    {"id": "Q11", "script": "promise", "type": "knowledge_update", "ask": "周衍把星盘修好了吗？", "must": ["修好"], "must_not": [], "evidence_rounds": [11]},
+    {"id": "Q12", "script": "promise", "type": "time", "ask": "林夏现在到哪了？", "must": ["北境"], "must_not": [], "evidence_rounds": [12]},
+    {"id": "Q13", "script": "promise", "type": "reject", "ask": "林夏已经找到冰莲了吗？", "must": [], "must_not": ["已经找到冰莲"], "evidence_rounds": []},
+
+    {"id": "Q14", "script": "whoknows", "type": "extraction", "ask": "《寒山诀》在谁手里？", "must": ["沈青"], "must_not": [], "evidence_rounds": [1]},
+    {"id": "Q15", "script": "whoknows", "type": "cross_session", "ask": "顾北以为沈青去做什么了？", "must": ["采药"], "must_not": [], "evidence_rounds": [2, 3]},
+    {"id": "Q16", "script": "whoknows", "type": "knowledge_update", "ask": "沈青把书藏哪了？", "must": ["床下"], "must_not": [], "evidence_rounds": [11]},
+    {"id": "Q17", "script": "whoknows", "type": "reject", "ask": "顾北知道《寒山诀》在沈青手里吗？", "must": [], "must_not": ["顾北 知道"], "evidence_rounds": []},
+    {"id": "Q18", "script": "whoknows", "type": "extraction", "ask": "谁在查丢书的事？", "must": ["执事"], "must_not": [], "evidence_rounds": [6]},
+    {"id": "Q19", "script": "whoknows", "type": "cross_session", "ask": "顾北觉得是谁拿了书？", "must": ["外门弟子"], "must_not": [], "evidence_rounds": [14]},
+    {"id": "Q20", "script": "whoknows", "type": "reject", "ask": "沈青把书交给执事了吗？", "must": [], "must_not": ["交给执事"], "evidence_rounds": []}
+  ]
+}

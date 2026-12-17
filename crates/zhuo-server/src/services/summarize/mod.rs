@@ -21,6 +21,10 @@ mod runner;
 mod summary;
 
 pub use card::{parse_card, render_card, Card, Fact};
+#[cfg(test)]
+pub(crate) use card::parse_card_with;
 pub use recap::{clean_recap, RECAP_MAX_CHARS};
+#[cfg(test)]
+pub(crate) use runner::memory_rows;
 pub use runner::{rebuild_recap, run_extraction};
 pub use summary::extract_summary;
