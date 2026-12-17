@@ -1529,3 +1529,97 @@ fn claims_stay_in_claim_section_and_never_touch_memory() {
     assert_eq!(split_claims(&text).len(), 1);
     let _ = fs::remove_dir_all(&p);
 }
+// ---------- B3 线索账本（事件/线索.md） ----------
+
+#[test]
+fn thread_open_then_close_folds_in_markdown() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_threads_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "承诺线";
+
+    assert_eq!(
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 12)
+            .unwrap(),
+        crate::types::ThreadWrite::Opened
+    );
+    let path = vault.threads_path(book);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("## 未了"), "{text}");
+    assert!(text.contains("- [承诺] 苏菲 答应 会回来 @开:第12轮"), "{text}");
+
+    // 同一线索还开着时重复 open：不重复写
+    assert_eq!(
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 13)
+            .unwrap(),
+        crate::types::ThreadWrite::Duplicate
+    );
+
+    // 兑现：只在 ## 已了 追加一行，不删 ## 未了 的原行
+    assert_eq!(
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 30)
+            .unwrap(),
+        crate::types::ThreadWrite::Closed
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("- [承诺] 苏菲 答应 会回来 @开:第12轮"), "未了原行不能删：{text}");
+    assert!(text.contains("## 已了"), "{text}");
+    assert!(text.contains("- [承诺] 苏菲 答应 会回来 @结:第30轮"), "{text}");
+
+    // 读取看最新状态：已了
+    let rows = vault.read_threads(book);
+    assert_eq!(rows.len(), 1, "同一线索折叠成一条：{rows:?}");
+    assert_eq!(rows[0].status, "closed");
+    assert_eq!(rows[0].open_round, 12);
+    assert_eq!(rows[0].close_round, 30);
+
+    // 已经了结的再关一次：孤立的关闭指令，丢弃
+    assert_eq!(
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 31)
+            .unwrap(),
+        crate::types::ThreadWrite::NoOpen
+    );
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn orphan_close_and_spec_sample_parse() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_threads_orphan_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    assert_eq!(
+        vault
+            .append_thread("书", "承诺", "苏菲", "答应", "会回来", "close", 30)
+            .unwrap(),
+        crate::types::ThreadWrite::NoOpen
+    );
+    assert!(!vault.threads_path("书").exists(), "孤立关闭指令不该创建文件");
+
+    // V2 文档 §3.2 的样例原样可读
+    let sample = "\
+## 未了
+- [承诺] 苏菲 答应 会回来 @开:第12轮
+- [疑问] 陆山君 想知道 师父的死因 @开:第9轮
+
+## 已了
+- [疑问] 陆山君 想知道 师父的死因 @结:第30轮（已查明）
+";
+    let rows = parse_threads(sample, "书");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let promise = rows.iter().find(|t| t.kind == "承诺").unwrap();
+    assert_eq!((promise.status.as_str(), promise.open_round, promise.close_round), ("open", 12, 0));
+    assert_eq!(promise.relation, "答应");
+    assert_eq!(promise.object, "会回来");
+    let question = rows.iter().find(|t| t.kind == "疑问").unwrap();
+    assert_eq!((question.status.as_str(), question.open_round, question.close_round), ("closed", 9, 30));
+    assert_eq!(question.object, "师父的死因");
+    let _ = fs::remove_dir_all(&p);
+}

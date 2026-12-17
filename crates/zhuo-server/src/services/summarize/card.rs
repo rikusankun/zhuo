@@ -30,12 +30,32 @@ pub struct Claim {
     pub c: String,
 }
 
+/// 一条「线索」（B3）：悬而未决的承诺 / 疑问 / 目标。
+///
+/// 关掉 `ZHUO_THREADS` 时永远为空，旧行为不变。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadDraft {
+    /// 承诺 / 疑问 / 目标（已归一）
+    pub kind: String,
+    pub s: String,
+    pub r: String,
+    pub o: String,
+    /// 原文引证
+    pub q: String,
+    /// open = 新许下 / 新出现；close = 兑现或解开
+    pub op: String,
+    /// 置信度：高 / 中（与事实同一套证据规则）
+    pub c: String,
+}
+
 /// 一张记忆卡片：若干事实 + 本段剧情推进 + 本轮被校验拦下的条目。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Card {
     pub facts: Vec<Fact>,
     /// 角色说出口的话（`ZHUO_CLAIM_SPLIT` 开启时才解析，默认空）
     pub claims: Vec<Claim>,
+    /// 悬而未决的线索（`ZHUO_THREADS` 开启时才解析，默认空）
+    pub threads: Vec<ThreadDraft>,
     pub recap: String,
     /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
     /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
@@ -382,6 +402,36 @@ pub fn parse_card_with_claims(
     known: &[(String, String)],
     claim_split: bool,
 ) -> Option<Card> {
+    parse_card_with_options(raw, transcript, known, claim_split, false)
+}
+
+/// 线索类型归一（B3）：只认承诺 / 疑问 / 目标三类，常见别名归并。
+fn normalize_thread_kind(raw: &str) -> Option<&'static str> {
+    Some(match raw.trim() {
+        "承诺" | "约定" | "答应" | "诺言" | "许诺" => "承诺",
+        "疑问" | "谜团" | "悬念" | "问题" | "疑惑" | "未知" => "疑问",
+        "目标" | "计划" | "打算" | "愿望" | "心愿" => "目标",
+        _ => return None,
+    })
+}
+
+/// 线索动作归一：open（许下/出现）/ close（兑现/解开）。
+fn normalize_thread_op(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_lowercase().as_str() {
+        "" | "open" | "opened" | "开" | "开始" => Some("open"),
+        "close" | "closed" | "关" | "关闭" | "了结" | "done" => Some("close"),
+        _ => None,
+    }
+}
+
+/// 带话中 / 线索两个开关的解析（B3）。两个都 `false` 时与 [`parse_card_with`] 完全等价。
+pub fn parse_card_with_options(
+    raw: &str,
+    transcript: &str,
+    known: &[(String, String)],
+    claim_split: bool,
+    threads: bool,
+) -> Option<Card> {
     let v = extract_json(raw)?;
 
     let mut facts: Vec<Fact> = Vec::new();
@@ -579,17 +629,119 @@ pub fn parse_card_with_claims(
         }
     }
 
+    // B3 线索：只有开关打开时才读 `threads`；关着时整段不存在，旧卡片解析结果逐字节不变。
+    let mut threads_out: Vec<ThreadDraft> = Vec::new();
+    if threads {
+        if let Some(arr) = v.get("threads").and_then(|x| x.as_array()) {
+            for item in arr.iter().take(8) {
+                let raw_kind = item.get("t").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let s = item.get("s").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let r = item.get("r").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let raw_op = item.get("op").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let line = format!("{s} {r} {o}").trim().to_string();
+                let Some(kind) = normalize_thread_kind(raw_kind) else {
+                    rejected.push(Rejected {
+                        reason: "type",
+                        line,
+                    });
+                    continue;
+                };
+                if s.is_empty() || o.is_empty() {
+                    rejected.push(Rejected {
+                        reason: "empty",
+                        line,
+                    });
+                    continue;
+                }
+                let Some(op) = normalize_thread_op(raw_op) else {
+                    rejected.push(Rejected {
+                        reason: "op",
+                        line,
+                    });
+                    continue;
+                };
+                let s = canonical_actor(s);
+                let o = canonical_actor(o);
+                let s = s.as_str();
+                let o = o.as_str();
+                if mentions_body(&line) {
+                    rejected.push(Rejected {
+                        reason: "body",
+                        line,
+                    });
+                    continue;
+                }
+                if shape_is_broken(s, r, o) {
+                    rejected.push(Rejected {
+                        reason: "shape",
+                        line,
+                    });
+                    continue;
+                }
+                if is_generic_role(s) {
+                    rejected.push(Rejected {
+                        reason: "generic",
+                        line,
+                    });
+                    continue;
+                }
+                if echoes_prompt([s, r, o, q]) {
+                    rejected.push(Rejected {
+                        reason: "echo",
+                        line,
+                    });
+                    continue;
+                }
+                let s_seen = name_seen(s, transcript);
+                let o_seen = name_seen(o, transcript);
+                if !s_seen && !o_seen {
+                    rejected.push(Rejected {
+                        reason: "invented",
+                        line,
+                    });
+                    continue;
+                }
+                let q_head: String = q.chars().take(MAX_QUOTE_HEAD).collect();
+                let has_proof = !q_head.is_empty() && transcript.contains(&q_head) && s_seen;
+                let draft = ThreadDraft {
+                    kind: kind.to_string(),
+                    s: clamp_chars(s, MAX_SUBJECT),
+                    r: clamp_chars(r, 8),
+                    o: clamp_chars(o, MAX_OBJECT),
+                    q: clamp_chars(q, MAX_QUOTE),
+                    op: op.to_string(),
+                    c: if has_proof { "高" } else { "中" }.to_string(),
+                };
+                match threads_out
+                    .iter_mut()
+                    .find(|t| t.kind == draft.kind && t.s == draft.s && t.r == draft.r && t.o == draft.o && t.op == draft.op)
+                {
+                    Some(old) => {
+                        if old.c == "中" && draft.c == "高" {
+                            *old = draft;
+                        }
+                    }
+                    None => threads_out.push(draft),
+                }
+            }
+        }
+    }
+
     let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
     );
     // 只要模型给了 facts 数组（哪怕全被拦下），就算可解析 —— 拦下的条目要留给日志看。
-    if facts.is_empty() && recap.is_empty() && v.get("facts").is_none() {
+    // 只有线索、没有事实/提要的卡片也算可解析（B3）。
+    if facts.is_empty() && recap.is_empty() && v.get("facts").is_none() && threads_out.is_empty() {
         return None;
     }
     Some(Card {
         facts,
         claims,
+        threads: threads_out,
         recap,
         rejected,
     })
@@ -984,5 +1136,50 @@ mod tests {
         assert!(off.claims.is_empty());
         assert!(off.facts.is_empty());
         assert_eq!(render_card(&off), "提要：苏菲说她还会回来。");
+    }
+}
+
+#[cfg(test)]
+mod b3_thread_tests {
+    use super::*;
+
+    const TRANS: &str = "苏菲：我答应你，一定会回来。";
+
+    #[test]
+    fn threads_parse_only_when_switch_on() {
+        let raw = r#"{"facts":[],"recap":"苏菲答应回来。","threads":[
+            {"t":"承诺","s":"苏菲","r":"答应","o":"会回来","q":"我答应你，一定会回来","op":"open"},
+            {"t":"胡扯","s":"苏菲","r":"是","o":"学生","q":"一定会回来","op":"open"},
+            {"t":"疑问","s":"苏菲","r":"想知道","o":"师父的死因","q":"师父死因不明","op":"close"}
+        ]}"#;
+        let off = parse_card(raw, TRANS).expect("关着时按旧逻辑解析");
+        assert!(off.threads.is_empty(), "开关关着时不该解析 threads");
+
+        let on = parse_card_with_options(raw, TRANS, &[], false, true).expect("开着时可解析");
+        assert_eq!(on.threads.len(), 2, "{:?}", on.threads);
+        let p = &on.threads[0];
+        assert_eq!((p.kind.as_str(), p.s.as_str(), p.r.as_str(), p.o.as_str()), ("承诺", "苏菲", "答应", "会回来"));
+        assert_eq!(p.op, "open");
+        assert_eq!(p.c, "高", "q 在原文且当事人出现在原文");
+        let q = &on.threads[1];
+        assert_eq!(q.kind, "疑问");
+        assert_eq!(q.op, "close");
+        assert_eq!(q.c, "中", "q 对不上原文，只能是中置信");
+        assert!(on.rejected.iter().any(|r| r.reason == "type"), "未知类型应进 rejected：{:?}", on.rejected);
+    }
+
+    #[test]
+    fn threads_alias_kind_and_dedupe() {
+        let raw = r#"{"facts":[],"recap":"","threads":[
+            {"t":"约定","s":"苏菲","r":"答应","o":"会回来","q":"我答应你，一定会回来","op":"open"},
+            {"t":"承诺","s":"苏菲","r":"答应","o":"会回来","q":"一定会回来","op":"open"},
+            {"t":"目标","s":"苏菲","r":"要","o":"找到师父","q":"师父死因不明","op":"close"}
+        ]}"#;
+        let on = parse_card_with_options(raw, TRANS, &[], false, true).expect("可解析");
+        assert_eq!(on.threads.len(), 2, "同一条线索不写两遍：{:?}", on.threads);
+        assert_eq!(on.threads[0].kind, "承诺", "约定归一为承诺");
+        assert_eq!(on.threads[0].c, "高", "后一条高置信应顶替前一条中置信");
+        assert_eq!(on.threads[1].kind, "目标");
+        assert_eq!(on.threads[1].op, "close");
     }
 }

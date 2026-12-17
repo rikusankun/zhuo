@@ -168,6 +168,22 @@ CREATE TABLE IF NOT EXISTS injection_log (
     created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_injection_log_chat_round ON injection_log(chat_id, round);
+
+-- 线索索引（B3）：悬而未决的承诺 / 疑问 / 目标。真相在 `事件/线索.md`，
+-- 表只是可随时重建的目录（`vault rebuild` 从 Markdown 全量重灌）。
+CREATE TABLE IF NOT EXISTS threads (
+    key         TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    relation    TEXT NOT NULL DEFAULT '',
+    object      TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open',
+    open_round  INTEGER NOT NULL DEFAULT 0,
+    close_round INTEGER NOT NULL DEFAULT 0,
+    book        TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (book, key)
+);
+CREATE INDEX IF NOT EXISTS idx_threads_book_status ON threads(book, status, open_round);
 "#;
 
 /// 单会话库 schema：一条剧情一个文件，删除/损坏互不影响。

@@ -37,6 +37,8 @@ pub struct ChatView {
     pub state: Option<String>,
     /// 实体档案块
     pub entity: Option<String>,
+    /// 【未完的事】线索块（B3）：只在 `ZHUO_THREADS=1` 且句中提到当事人时才有。
+    pub threads: Option<String>,
     /// EverOS 旁挂检索回来的块。
     ///
     /// 在 `view::load` 里永远是 `None`——它要发 HTTP，而这里是同步的文件读。
@@ -162,6 +164,12 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         None
     } else {
         lore::entity_block(&st.hub.vault(), &book_title, &req.message, 2, 800)
+    };
+    // B3：开关默认关 → `threads_block` 直接返回 None，下面这条路径与引入前逐字节一致。
+    let threads = if book_title.trim().is_empty() {
+        None
+    } else {
+        lore::threads_block(&st.hub.vault(), &book_title, &req.message, 800)
     };
 
     let overrides = with_memory(st, |mem| {
@@ -294,6 +302,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         recap,
         state,
         entity,
+        threads,
         everos: None,
         user_name,
     })

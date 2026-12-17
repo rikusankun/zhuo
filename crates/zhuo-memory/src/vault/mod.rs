@@ -25,6 +25,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::chat_store::MessageRow;
+use crate::types::{ThreadRow, ThreadWrite};
 
 /// 数据根目录下的默认库名。
 pub const VAULT_DIR: &str = "vault";
@@ -526,6 +527,104 @@ impl Vault {
             }
         }
         found.unwrap_or(1)
+    }
+
+    /// 线索账本的路径：`事件/线索.md`（B3）。
+    pub fn threads_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book).join("事件").join(THREAD_FILE)
+    }
+
+    /// 读出一本书的线索（按文件顺序，同一线索折叠成最新状态）。
+    ///
+    /// 真相是 `事件/线索.md`：文件不存在或读不出来时返回空，不报错——没有线索也是正常状态。
+    pub fn read_threads(&self, book: &str) -> Vec<ThreadRow> {
+        match fs::read_to_string(self.threads_path(book)) {
+            Ok(text) => parse_threads(&text, book),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// 把一条线索写进 `事件/线索.md`。
+    ///
+    /// - `op = "open"`：在 `## 未了` 末尾追加 `- [承诺] 苏菲 答应 会回来 @开:第12轮`；
+    ///   同一条已经 open 就不重复写（返回 [`ThreadWrite::Duplicate`]）。
+    /// - `op = "close"`：只在 `## 已了` 追加一行 `… @结:第30轮`，**不删** `## 未了` 的原行；
+    ///   找不到对应的未了线索 → 孤立的关闭指令，原文一字不动，返回 [`ThreadWrite::NoOpen`]。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "kind/subject/relation/object/op/round 是线索行本身的六个字段，拆结构体反而绕"
+    )]
+    pub fn append_thread(
+        &self,
+        book: &str,
+        kind: &str,
+        subject: &str,
+        relation: &str,
+        object: &str,
+        op: &str,
+        round: i64,
+    ) -> Result<ThreadWrite> {
+        let kind = kind.trim();
+        let subject = subject.trim();
+        let relation = relation.trim();
+        let object = object.trim();
+        anyhow::ensure!(
+            !kind.is_empty() && !subject.is_empty() && !object.is_empty(),
+            "线索字段为空"
+        );
+        let dir = self.book_dir(book).join("事件");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(THREAD_FILE);
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let text = if existing.trim().is_empty() {
+            "# 线索\n\n## 未了\n\n## 已了\n".to_string()
+        } else {
+            existing
+        };
+        let current = parse_threads(&text, book);
+        let key = crate::types::thread_key(kind, subject, relation, object);
+        let closing = matches!(
+            op.trim().to_ascii_lowercase().as_str(),
+            "close" | "closed" | "关" | "关闭"
+        );
+        if closing {
+            let Some(found) = current.iter().find(|t| t.key == key) else {
+                return Ok(ThreadWrite::NoOpen);
+            };
+            if found.status != "open" {
+                return Ok(ThreadWrite::NoOpen);
+            }
+            let body = render_thread_line(kind, subject, relation, object);
+            let line = if round > 0 {
+                format!("- {body} @结:第{round}轮")
+            } else {
+                format!("- {body}")
+            };
+            if text.lines().any(|l| l.trim() == line) {
+                return Ok(ThreadWrite::Duplicate);
+            }
+            let next = insert_under_section(&text, THREAD_CLOSED_SECTION, &line);
+            write_atomic(&path, next.as_bytes())?;
+            return Ok(ThreadWrite::Closed);
+        }
+        if current
+            .iter()
+            .any(|t| t.key == key && t.status == "open")
+        {
+            return Ok(ThreadWrite::Duplicate);
+        }
+        let body = render_thread_line(kind, subject, relation, object);
+        let line = if round > 0 {
+            format!("- {body} @开:第{round}轮")
+        } else {
+            format!("- {body}")
+        };
+        if text.lines().any(|l| l.trim() == line) {
+            return Ok(ThreadWrite::Duplicate);
+        }
+        let next = insert_under_section(&text, THREAD_OPEN_SECTION, &line);
+        write_atomic(&path, next.as_bytes())?;
+        Ok(ThreadWrite::Opened)
     }
 
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
@@ -2404,6 +2503,126 @@ fn contains_same_fact(text: &str, line: &str) -> bool {
     text.lines()
         .filter(|l| l.trim_start().starts_with("- "))
         .any(|l| fact_body(l) == want)
+}
+
+// ---------- 线索账本（B3：`事件/线索.md`） ----------
+
+const THREAD_FILE: &str = "线索.md";
+const THREAD_OPEN_SECTION: &str = "## 未了";
+const THREAD_CLOSED_SECTION: &str = "## 已了";
+
+/// 一行线索的正文部分：`[承诺] 苏菲 答应 会回来`（不含 `@开:/@结:` 尾巴）。
+fn render_thread_line(kind: &str, subject: &str, relation: &str, object: &str) -> String {
+    let mut parts = vec![format!("[{kind}]"), subject.trim().to_string()];
+    if !relation.trim().is_empty() {
+        parts.push(relation.trim().to_string());
+    }
+    parts.push(object.trim().to_string());
+    parts.join(" ")
+}
+
+/// 从 `第12轮` / `12` 这类片段里取轮次数字；取不到返回 0。
+fn parse_round(s: &str) -> i64 {
+    let t = s.trim();
+    let rest = t.find('第').map(|i| &t[i + '第'.len_utf8()..]).unwrap_or(t);
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// 把 `线索.md` 全文解析成线索列表（同一条线索折叠成最后出现的状态）。
+///
+/// 格式（`##` 标题标状态，行尾标记轮次）：
+/// ```text
+/// ## 未了
+/// - [承诺] 苏菲 答应 会回来 @开:第12轮
+/// ## 已了
+/// - [承诺] 苏菲 答应 会回来 @结:第30轮
+/// ```
+/// 读完 `## 已了` 的行不会删掉 `## 未了` 的原行；状态以文件里靠后的那一行为准。
+fn parse_threads(text: &str, book: &str) -> Vec<ThreadRow> {
+    let mut out: Vec<ThreadRow> = Vec::new();
+    let mut section = 0u8; // 0 = 区块外，1 = 未了，2 = 已了
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("## ") {
+            section = if t.starts_with(THREAD_OPEN_SECTION) {
+                1
+            } else if t.starts_with(THREAD_CLOSED_SECTION) {
+                2
+            } else {
+                0
+            };
+            continue;
+        }
+        if section == 0 {
+            continue;
+        }
+        let Some(rest) = t.strip_prefix("- ") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let Some(after) = rest.strip_prefix('[') else {
+            continue;
+        };
+        let Some((kind, after_kind)) = after.split_once(']') else {
+            continue;
+        };
+        let kind = kind.trim();
+        let mut body = after_kind.trim().to_string();
+        let mut round = 0i64;
+        // 行尾标记：当前区块对应的标记优先；另一种也顺手剥掉，免得被当成客体的一部分
+        for marker in ["@开:", "@结:"] {
+            if let Some(pos) = body.find(marker) {
+                let tail = body[pos + marker.len()..].trim().to_string();
+                if marker == "@开:" && section == 1 || marker == "@结:" && section == 2 {
+                    round = parse_round(&tail);
+                }
+                body = body[..pos].trim().to_string();
+                break;
+            }
+        }
+        let parts: Vec<&str> = body.split_whitespace().collect();
+        if kind.is_empty() || parts.len() < 2 {
+            continue;
+        }
+        let (subject, relation, object) = if parts.len() == 2 {
+            (parts[0].to_string(), String::new(), parts[1].to_string())
+        } else {
+            (
+                parts[0].to_string(),
+                parts[1].to_string(),
+                parts[2..].join(" "),
+            )
+        };
+        let key = crate::types::thread_key(kind, &subject, &relation, &object);
+        if let Some(existing) = out.iter_mut().find(|x| x.key == key) {
+            if section == 1 {
+                existing.status = "open".to_string();
+                if round > 0 {
+                    existing.open_round = round;
+                }
+                existing.close_round = 0;
+            } else {
+                existing.status = "closed".to_string();
+                if round > 0 {
+                    existing.close_round = round;
+                }
+            }
+            continue;
+        }
+        out.push(ThreadRow {
+            key,
+            kind: kind.to_string(),
+            subject,
+            relation,
+            object,
+            status: if section == 1 { "open" } else { "closed" }.to_string(),
+            open_round: if section == 1 { round } else { 0 },
+            close_round: if section == 2 { round } else { 0 },
+            book: book.to_string(),
+        });
+    }
+    out
 }
 
 mod chunks;

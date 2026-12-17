@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use crate::jieba::seg;
 use crate::lore_engine::activated_entries_internal;
 use crate::repositories::memory_repo::MemoryRepo;
-use crate::types::{LoreEntry, PromptHit};
+use crate::types::{LoreEntry, PromptHit, ThreadRow};
 
 pub struct LoreRepo;
 
@@ -125,6 +125,62 @@ impl LoreRepo {
         let entries = Self::load_lore_entries(conn, card_name)?;
         let history_text: Vec<String> = history.iter().map(|m| m.content.clone()).collect();
         Ok(activated_entries_internal(&entries, &history_text))
+    }
+
+    /// 用一份从 `事件/线索.md` 解析出来的线索全量替换某本书的 `threads` 索引。
+    ///
+    /// Markdown 是唯一真相：这里先删掉该书旧索引再重灌，重建跑几遍都幂等。
+    pub fn replace_threads(conn: &Connection, book: &str, threads: &[ThreadRow]) -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM threads WHERE book = ?1", [book])?;
+        for t in threads {
+            tx.execute(
+                "INSERT OR REPLACE INTO threads
+                    (key, kind, subject, relation, object, status, open_round, close_round, book)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    t.key,
+                    t.kind,
+                    t.subject,
+                    t.relation,
+                    t.object,
+                    t.status,
+                    t.open_round,
+                    t.close_round,
+                    book,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_threads(conn: &Connection, book: &str) -> Result<Vec<ThreadRow>> {
+        let mut stmt = conn.prepare(
+            "SELECT key, kind, subject, relation, object, status, open_round, close_round, book
+             FROM threads WHERE book = ?1 ORDER BY open_round ASC, key ASC",
+        )?;
+        let rows = stmt.query_map([book], |r| {
+            Ok(ThreadRow {
+                key: r.get(0)?,
+                kind: r.get(1)?,
+                subject: r.get(2)?,
+                relation: r.get(3)?,
+                object: r.get(4)?,
+                status: r.get(5)?,
+                open_round: r.get(6)?,
+                close_round: r.get(7)?,
+                book: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_open_threads(conn: &Connection, book: &str) -> Result<Vec<ThreadRow>> {
+        Ok(Self::list_threads(conn, book)?
+            .into_iter()
+            .filter(|t| t.status == "open")
+            .collect())
     }
 
     /// 检索通道：世界书条目。

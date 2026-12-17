@@ -24,6 +24,9 @@ pub(crate) const ENV_CLAIM_SPLIT: &str = "ZHUO_CLAIM_SPLIT";
 /// 话中是否进提示词（B1 注入侧）。默认关。
 pub(crate) const ENV_INJECT_CLAIMS: &str = "ZHUO_INJECT_CLAIMS";
 
+/// 线索（B3）：解析 `threads`、写 `事件/线索.md` + `threads` 表，并注入【未完的事】。默认关。
+pub(crate) const ENV_THREADS: &str = "ZHUO_THREADS";
+
 /// 引证标记落盘（B2）：打开后在事实行尾写 `@证:<位置>「<原文>」`。默认关。
 pub(crate) const ENV_MEMORY_PROOF: &str = "ZHUO_MEMORY_PROOF";
 

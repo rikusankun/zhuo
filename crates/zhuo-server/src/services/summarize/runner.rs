@@ -6,10 +6,11 @@ use zhuo_memory::{MemoryRow, UNCERTAIN_TAG};
 
 use crate::state::ServerState;
 
-use super::card::{parse_card_with_claims, render_card, Card, Claim, Fact};
+use super::card::{parse_card_with_options, render_card, Card, Claim, Fact, ThreadDraft};
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{
-    claim_split_enabled, extract_prompt_with, quote_lines, recap_prompt, EXTRACT_SYSTEM_LEGACY,
+    claim_split_enabled, extract_prompt_with_all, quote_lines, recap_prompt, threads_enabled,
+    EXTRACT_SYSTEM_LEGACY,
 };
 use super::recap::{clean_recap, looks_like_transcript};
 use super::summary::extract_summary;
@@ -172,7 +173,8 @@ pub async fn run_extraction(
     // 类型判不准的根因不在步数，是模型看不到这句话在整个故事里的位置。
     // 但 q 这个「原文证据」机制是实收益，所以保留，收进单步。
     let claim_split = claim_split_enabled();
-    let msgs = extract_prompt_with(&transcript, &entities, claim_split);
+    let threads_on = threads_enabled();
+    let msgs = extract_prompt_with_all(&transcript, &entities, claim_split, threads_on);
     // 手动「立即整理」是用户明确指令：只避开正在生成的回复，不再多等 6 秒安静
     let wait = if force {
         crate::services::summarize::model::BusyWait::Idle
@@ -182,23 +184,41 @@ pub async fn run_extraction(
     // 320 是「5 条事实 + 一句话提要」的单行 JSON 实测上限（约 260 token），留一点余量。
     // 原来给 512，模型会拿多出来的额度写缩进和空行 —— 生成时间直接翻倍，
     // 而缩进对解析毫无用处（serde 不认缩进，只认逗号）。
-    let max_tokens = if claim_split { 560 } else { 320 };
+    let max_tokens = if threads_on {
+        800
+    } else if claim_split {
+        560
+    } else {
+        320
+    };
     let raw = call_summary_model(st, &msgs, max_tokens, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, mut facts, claims, recap) =
-        match parse_card_with_claims(&raw, &transcript, &known_cats, claim_split) {
-            Some(parsed) => {
-                report_card_quality(card, &parsed);
-                let rendered = render_card(&parsed);
-                if rendered.trim().is_empty() {
-                    // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
-                    st.hub.mark_processed(chat_id, upto_id)?;
-                    return Ok(None);
-                }
-                (rendered, false, parsed.facts, parsed.claims, parsed.recap)
+    let (summary, fallback, mut facts, claims, threads, recap) = match parse_card_with_options(
+        &raw,
+        &transcript,
+        &known_cats,
+        claim_split,
+        threads_on,
+    ) {
+        Some(parsed) => {
+            report_card_quality(card, &parsed);
+            let rendered = render_card(&parsed);
+            if rendered.trim().is_empty() && parsed.threads.is_empty() {
+                // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
+                st.hub.mark_processed(chat_id, upto_id)?;
+                return Ok(None);
             }
-            None => {
+            (
+                rendered,
+                false,
+                parsed.facts,
+                parsed.claims,
+                parsed.threads,
+                parsed.recap,
+            )
+        }
+        None => {
             let head: String = raw.chars().take(80).collect();
             tracing::warn!("[summarize] {card}: 卡片不可解析，回退纯文本: {head:?}");
             let legacy = format!(
@@ -208,15 +228,15 @@ pub async fn run_extraction(
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
             let raw2 = call_summary_model(st, &msgs, 512, wait).await?;
             match extract_summary(&raw2) {
-                Some(s) => (s, true, Vec::new(), Vec::new(), String::new()),
+                Some(s) => (s, true, Vec::new(), Vec::new(), Vec::new(), String::new()),
                 None => {
                     let head: String = raw2.chars().take(80).collect();
                     tracing::warn!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
                     return Ok(None);
                 }
             }
-            }
-        };
+        }
+    };
     if fallback {
         tracing::warn!("[summarize] {card}: 本次走纯文本回退");
     }
@@ -241,7 +261,11 @@ pub async fn run_extraction(
         let total = rows.len();
         let inserted = {
             let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
-            mem.commit_memory_batch_in(card, chat_id, &rows, upto_id)?
+            if rows.is_empty() {
+                0
+            } else {
+                mem.commit_memory_batch_in(card, chat_id, &rows, upto_id)?
+            }
         };
         hub.mark_processed(chat_id, upto_id)?;
         (inserted, total)
@@ -280,7 +304,54 @@ pub async fn run_extraction(
     } else {
         write_entity_notes(st, chat_id, &facts, &[]);
     }
+    // B3 线索：开关打开时把本轮线索追加进 `事件/线索.md`，并刷新 threads 索引。
+    if threads_on && !threads.is_empty() {
+        apply_threads(st, &book, &threads, upto_id);
+    }
     Ok(Some(summary))
+}
+
+/// 把本轮线索写进 `事件/线索.md`（B3）并刷新这本书的 `threads` 索引。
+///
+/// 只写高置信（有原文证据）的线索；中置信的只留日志，不让猜测变成「悬案」。
+/// 孤立的关闭指令由 `append_thread` 返回 `NoOpen`，这里记一行日志后丢弃。
+fn apply_threads(st: &ServerState, book: &str, threads: &[ThreadDraft], round: i64) {
+    if book.trim().is_empty() {
+        return;
+    }
+    let vault = st.hub.vault();
+    for th in threads {
+        if th.c != "高" {
+            tracing::info!(
+                "[threads] {book}: 中置信线索不落盘：{} {} {} {}",
+                th.kind,
+                th.s,
+                th.r,
+                th.o
+            );
+            continue;
+        }
+        let label = format!("{} {} {} {}", th.kind, th.s, th.r, th.o);
+        match vault.append_thread(book, &th.kind, &th.s, &th.r, &th.o, &th.op, round) {
+            Ok(zhuo_memory::ThreadWrite::Opened) => {
+                tracing::info!("[threads] {book}: 新线索 {label}")
+            }
+            Ok(zhuo_memory::ThreadWrite::Closed) => {
+                tracing::info!("[threads] {book}: 线索已了 {label}")
+            }
+            Ok(zhuo_memory::ThreadWrite::Duplicate) => {}
+            Ok(zhuo_memory::ThreadWrite::NoOpen) => {
+                tracing::info!("[threads] {book}: 孤立的关闭指令已丢弃（没有对应的未了线索）：{label}")
+            }
+            Err(e) => tracing::warn!("[threads] {book}: 线索落盘失败(已跳过): {e:#}"),
+        }
+    }
+    // 索引跟着 Markdown 刷新：真相永远以文件为准
+    let rows = vault.read_threads(book);
+    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = mem.replace_threads(book, &rows) {
+        tracing::warn!("[threads] {book}: 线索索引刷新失败(已跳过): {e:#}");
+    }
 }
 
 /// 把一张卡片摊成入库行：每条事实一行，提要单独一行。

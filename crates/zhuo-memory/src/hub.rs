@@ -735,7 +735,22 @@ impl StoreHub {
         Ok(report)
     }
 
-    /// 全量重建：会话索引 → 正文回灌 → 长期记忆 → 正文分块索引。
+    /// 从 Markdown 线索账本（`事件/线索.md`）重建 `threads` 索引表（B3）。
+    ///
+    /// 和记忆索引一样：Markdown 是唯一真相，索引坏了可以整套重灌；返回写入的线索行数。
+    pub fn rebuild_threads_from_vault(&self) -> Result<usize> {
+        let vault = self.vault();
+        let books = vault.list_books().unwrap_or_default();
+        let mut total = 0usize;
+        for (book, _) in books {
+            let rows = vault.read_threads(&book);
+            total += rows.len();
+            self.global().replace_threads(&book, &rows)?;
+        }
+        Ok(total)
+    }
+
+    /// 全量重建：会话索引 → 正文回灌 → 长期记忆 → 线索索引 → 正文分块索引。
     ///
     /// 顺序有讲究：先把索引搭起来，回灌才有会话可认；正文回灌完，
     /// 记忆才有「消息 id」可挂。少一步都会留下半截状态。
@@ -743,6 +758,7 @@ impl StoreHub {
         let index = self.rebuild_chat_index_from_vault()?;
         let import = self.import_from_vault()?;
         let memories = self.rebuild_memories_from_vault()?;
+        let _threads = self.rebuild_threads_from_vault()?;
         let chunks = self.rebuild_vault_index()?;
         Ok(RebuildReport {
             index,
@@ -1588,6 +1604,50 @@ mod tests {
         );
         let note = std::fs::read_to_string(vault.book_dir("书").join("角色").join("苏菲.md")).unwrap();
         assert_eq!(note.matches("[身份] 苏菲 是 学徒").count(), 1, "不该写重：{note}");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// B3 验收：`threads` 索引能从 `事件/线索.md` 全量重建，状态以 Markdown 为准。
+    #[test]
+    fn threads_index_is_rebuilt_from_vault() {
+        let layout = temp_layout("rebuild_threads");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        let vault = hub.vault();
+        vault.ensure().unwrap();
+        let book = "承诺线";
+        let w1 = vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 12)
+            .unwrap();
+        assert_eq!(w1, crate::types::ThreadWrite::Opened);
+        let w2 = vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 30)
+            .unwrap();
+        assert_eq!(w2, crate::types::ThreadWrite::Closed);
+        let w3 = vault
+            .append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 9)
+            .unwrap();
+        assert_eq!(w3, crate::types::ThreadWrite::Opened);
+
+        // 模拟索引丢失：表清空后再重建
+        hub.global().replace_threads(book, &[]).unwrap();
+        let n = hub.rebuild_threads_from_vault().unwrap();
+        assert_eq!(n, 2, "两条线索都应从 Markdown 重建回来");
+
+        let rows = hub.global().list_threads(book).unwrap();
+        let promise = rows
+            .iter()
+            .find(|t| t.kind == "承诺")
+            .unwrap_or_else(|| panic!("承诺线索缺失：{rows:?}"));
+        assert_eq!(promise.status, "closed");
+        assert_eq!(promise.open_round, 12);
+        assert_eq!(promise.close_round, 30);
+        let question = rows.iter().find(|t| t.kind == "疑问").unwrap();
+        assert_eq!(question.status, "open");
+        assert_eq!(question.open_round, 9);
+
+        // 重建跑第二遍幂等，不写重
+        hub.rebuild_threads_from_vault().unwrap();
+        assert_eq!(hub.global().list_threads(book).unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

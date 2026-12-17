@@ -269,6 +269,47 @@ pub struct InjectionEntry {
     pub chars: usize,
 }
 
+/// 线索（B3）：悬而未决的承诺 / 疑问 / 目标。
+///
+/// 真相在书库 `事件/线索.md`，这张结构只是内存形态与 `threads` 索引表的行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ThreadRow {
+    /// 稳定键：`thread_key(kind, subject, relation, object)`
+    pub key: String,
+    /// 承诺 / 疑问 / 目标
+    pub kind: String,
+    pub subject: String,
+    pub relation: String,
+    pub object: String,
+    /// open / closed
+    pub status: String,
+    /// 许下时的轮次（`@开:第N轮`），0 = 没记
+    pub open_round: i64,
+    /// 了结时的轮次（`@结:第N轮`），0 = 未结
+    pub close_round: i64,
+    /// 书键（vault 目录名）
+    pub book: String,
+}
+
+/// 线索键：同一线索的开、结行必须算出同一个键，才能折叠成最新状态。
+pub fn thread_key(kind: &str, subject: &str, relation: &str, object: &str) -> String {
+    let joined = format!("{} {} {}", subject.trim(), relation.trim(), object.trim());
+    format!("{}:{}", kind.trim(), normalized_key(&joined))
+}
+
+/// 写一条线索到 `线索.md` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadWrite {
+    /// 新开了一条悬而未决的线索
+    Opened,
+    /// 给已有线索补上了 `## 已了`
+    Closed,
+    /// 同一句已经存在 / 这条线索已经是 open，不重复写
+    Duplicate,
+    /// 孤立的关闭指令：找不到对应的未了线索，丢弃
+    NoOpen,
+}
+
 /// 从 `injection_log` 读出的一行（带轮次与时间）。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct InjectionLogRow {

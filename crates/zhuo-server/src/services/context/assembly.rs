@@ -155,7 +155,15 @@ pub fn build_with(
     } else {
         None
     };
-    let retrieval = merge_context(recap, entity, everos, hits_block);
+    // B3【未完的事】：跟背景块同一节奏；份额固定 5%，只按整行切（契约 R10）。
+    let threads = if inject {
+        view.threads
+            .as_deref()
+            .and_then(|t| cap_threads_share(t, budget))
+    } else {
+        None
+    };
+    let retrieval = merge_context(recap, entity, threads.as_deref(), everos, hits_block);
 
     let messages = assemble_rag_messages_with_budget(
         &system,
@@ -236,9 +244,10 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
     if ctx.is_empty() {
         return Vec::new();
     }
-    const MARKERS: [(&str, &str); 5] = [
+    const MARKERS: [(&str, &str); 6] = [
         ("【前情提要】", "前情提要"),
         ("【实体档案】", "实体档案"),
+        ("【未完的事】", "未完的事"),
         ("【久远旧事】", "久远旧事"),
         ("[检索到的设定与记忆]", "检索命中"),
         ("[当前状态]", "角色状态"),
@@ -293,6 +302,35 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
                         channel: label.to_string(),
                         hit_key: "entity".into(),
                         title: "实体档案".into(),
+                        chars: segment.chars().count(),
+                    });
+                }
+            }
+            // B3 线索：每条 `- [承诺] …` 是一个条目
+            "未完的事" => {
+                let mut any = false;
+                for line in segment.lines().skip(1) {
+                    let line = line.trim();
+                    let Some(rest) = line.strip_prefix("- ") else {
+                        continue;
+                    };
+                    let rest = rest.trim();
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: format!("thread:{}", zhuo_memory::normalized_key(rest)),
+                        title: rest.to_string(),
+                        chars: line.chars().count(),
+                    });
+                    any = true;
+                }
+                if !any {
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: "threads".into(),
+                        title: "未完的事".into(),
                         chars: segment.chars().count(),
                     });
                 }
@@ -398,9 +436,10 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         let ctx = &last.content[..last.content.len() - tail.len()];
         push(&mut found, "本轮输入", input);
         if !ctx.is_empty() {
-            const MARKERS: [(&str, &str); 5] = [
+            const MARKERS: [(&str, &str); 6] = [
                 ("【前情提要】", "前情提要"),
                 ("【实体档案】", "实体档案"),
+                ("【未完的事】", "未完的事"),
                 ("【久远旧事】", "久远旧事"),
                 ("[检索到的设定与记忆]", "检索命中"),
                 ("[当前状态]", "角色状态"),
@@ -435,11 +474,12 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         push(&mut found, "本轮输入（含背景）", last.content.as_str());
     }
 
-    const ORDER: [&str; 10] = [
+    const ORDER: [&str; 11] = [
         "系统提示",
         "角色状态",
         "前情提要",
         "实体档案",
+        "未完的事",
         "久远旧事",
         "检索命中",
         "历史对话",
@@ -545,18 +585,48 @@ pub fn needs_context(history_len: usize, message: &str) -> bool {
     chars <= 12 || CONTEXT_CUES.iter().any(|cue| message.contains(cue))
 }
 
-/// 前情提要 / 实体档案 / EverOS 旧事 / 检索块合成一段背景文本。
+/// 【未完的事】占本轮字数预算的百分比（B3，契约 R10 / V2 §6 份额表）。
+pub const THREADS_SHARE_PCT: usize = 5;
+
+/// 把【未完的事】块裁到本轮预算的 5% 以内：只按整行切；连一个条目都放不下就整块不注入。
+fn cap_threads_share(text: &str, budget: usize) -> Option<String> {
+    let cap = budget * THREADS_SHARE_PCT / 100;
+    if text.chars().count() <= cap {
+        return Some(text.to_string());
+    }
+    let mut out = String::new();
+    for line in text.lines() {
+        let extra = if out.is_empty() { 0 } else { 1 };
+        if out.chars().count() + extra + line.chars().count() > cap {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    // 只有标题「【未完的事】」、一条都没装下：不算注入
+    if out.lines().count() >= 2 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// 前情提要 / 实体档案 /【未完的事】/ EverOS 旧事 / 检索块合成一段背景文本。
 /// 分隔符沿用拆分前的规则：提要块与后面用空行隔开，其余相邻块只换一行。
 fn merge_context(
     recap: Option<&str>,
     entity: Option<&str>,
+    threads: Option<&str>,
     everos: Option<&str>,
     retrieval: Option<String>,
 ) -> Option<String> {
-    // 预估容量：recap + entity + everos + retrieval + 分隔符
+    // 预估容量：recap + entity + threads + everos + retrieval + 分隔符
     let mut out = String::with_capacity(
         recap.map_or(0, |s| s.len())
             + entity.map_or(0, |s| s.len())
+            + threads.map_or(0, |s| s.len())
             + everos.map_or(0, |s| s.len())
             + retrieval.as_deref().map_or(0, |s| s.len())
             + 10, // 分隔符预留
@@ -569,6 +639,13 @@ fn merge_context(
             out.push_str("\n\n");
         }
         out.push_str(entity);
+    }
+    // B3【未完的事】自带抬头，直接换行接在实体档案后面
+    if let Some(threads) = threads {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(threads);
     }
     // EverOS 的块自带抬头，直接换行接在实体档案后面
     if let Some(everos) = everos {
@@ -688,6 +765,7 @@ mod tests {
             recap: recap.map(str::to_string),
             state: None,
             entity: entity.map(str::to_string),
+            threads: None,
             everos: None,
             user_name: "旅人".into(),
         }
@@ -952,5 +1030,88 @@ mod tests {
         assert_eq!(strip_speaker("苏菲今天冷吗？", "苏菲"), None);
         // 大小写不敏感
         assert_eq!(strip_speaker("SOPHIE: hi", "sophie"), Some(": hi"));
+    }
+
+    #[test]
+    fn threads_share_never_exceeds_five_percent_and_is_in_ledger() {
+        // 超过 5% 的线索块：整行切到预算 5% 以内，且块计量 / 台账都认【未完的事】
+        let mut raw = String::from("【未完的事】");
+        for i in 1..=10 {
+            raw.push_str(&format!("\n- [承诺] 苏菲 答应 会回来第{i}次（第{i}轮起）"));
+        }
+        let mut view = view_with(None, None, vec![]);
+        view.threads = Some(raw);
+        let out = build_with(&view, "苏菲呢", None, RetrievalInjection::Cadence).unwrap();
+        let prompt = out.messages.last().unwrap().content.clone();
+        assert!(prompt.contains("【未完的事】"), "{prompt}");
+        let start = prompt.find("【未完的事】").unwrap();
+        let tail = &prompt[start..];
+        let end = tail.find("\n\n苏菲呢").unwrap_or(tail.len());
+        let block = &tail[..end];
+        let budget = budget_chars(None);
+        let cap = budget * THREADS_SHARE_PCT / 100;
+        assert_eq!(THREADS_SHARE_PCT, 5);
+        assert!(block.chars().count() <= cap, "【未完的事】{} 字 > 5% 上限 {cap} 字：{block}", block.chars().count());
+        assert!(block.lines().count() >= 2, "至少应装下标题 + 一条：{block}");
+        assert!(block.contains("会回来第1次"));
+        for line in block.lines().skip(1) {
+            assert!(line.starts_with("- [承诺] 苏菲"), "只按整行切，不留半行：{line}");
+        }
+
+        let usage = out.blocks.iter().find(|b| b.label == "未完的事").expect("块计量应有未完的事");
+        assert_eq!(usage.chars, block.chars().count());
+        let led: Vec<_> = out.ledger.iter().filter(|e| e.channel == "未完的事").collect();
+        assert!(!led.is_empty(), "台账应记下线索条目：{:?}", out.ledger);
+        assert!(led[0].title.starts_with("[承诺] 苏菲"), "{:?}", led[0]);
+    }
+
+    #[test]
+    fn twenty_round_promise_is_injected_then_gone_after_kept() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_b3_accept_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        let book = "钟表店";
+
+        // 第 2 轮许下承诺
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 2)
+            .unwrap();
+        // 20 条历史（第 10 轮对话之后）——历史 20 条不是 6 的倍数，靠句中出现当事人名字/指代词触发背景
+        let history: Vec<Msg> = (0..20)
+            .map(|i| {
+                if i % 2 == 0 {
+                    Msg::user("今天钟表店开门吗，外面风好大")
+                } else {
+                    Msg::assistant("开着呢，进来坐一会儿吧。")
+                }
+            })
+            .collect();
+        let ask = "苏菲，上次你答应我的事呢？";
+        let mut view = view_with(None, None, history);
+        view.threads = crate::services::lore::threads_block_with(&vault, book, ask, 800, true);
+        assert!(view.threads.is_some(), "许下后问得到");
+        let out = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
+        let prompt = out.messages.last().unwrap().content.clone();
+        assert!(prompt.contains("【未完的事】") && prompt.contains("苏菲 答应 会回来"), "{prompt}");
+
+        // 默认关（enabled=false）不注入
+        assert!(crate::services::lore::threads_block_with(&vault, book, ask, 800, false).is_none());
+
+        // 第 16 轮兑现：只在 ## 已了 追加 @结:
+        assert_eq!(
+            vault
+                .append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 16)
+                .unwrap(),
+            zhuo_memory::ThreadWrite::Closed
+        );
+        view.threads = crate::services::lore::threads_block_with(&vault, book, ask, 800, true);
+        assert!(view.threads.is_none(), "兑现后不再注入");
+        let out2 = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
+        let prompt2 = out2.messages.last().unwrap().content.clone();
+        assert!(!prompt2.contains("【未完的事】"), "兑现后提示词里不该再有【未完的事】：{prompt2}");
+        assert!(!prompt2.contains("答应 会回来"));
+        let _ = std::fs::remove_dir_all(&p);
     }
 }

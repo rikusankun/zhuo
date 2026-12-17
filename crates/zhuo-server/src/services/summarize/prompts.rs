@@ -33,12 +33,45 @@ pub(crate) fn claim_split_enabled() -> bool {
     crate::config::env_truthy(crate::config::ENV_CLAIM_SPLIT)
 }
 
-/// 带话中话分离开关的提取 prompt 组装。`false` 时与旧 `extract_prompt` 完全相同。
+/// 线索开关（B3，默认关）。
+pub(crate) fn threads_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_THREADS)
+}
+
+/// 线索（B3）的额外提示词：只在 `ZHUO_THREADS=1` 时拼在提取系统提示词后面。
+/// 关着时提示词与引入前逐字节一致。
+pub(crate) const EXTRACT_THREADS_ADDON: &str = "\n\n12. 另加一个 threads 数组，只记悬而未决的事：承诺（答应要做的事）、疑问（想知道还没答案的事）、目标（正在追求的事）。每项格式 {\"t\":\"承诺\",\"s\":\"当事人\",\"r\":\"关系词\",\"o\":\"内容\",\"q\":\"原话\",\"op\":\"open\"}；兑现或解开时再写一条 op:\"close\" 的，t/s/r/o 和许下时保持一致。这些不算 facts，不要写进 facts。没有就输出 []。整个 JSON 结构为 {\"recap\":\"一句话\",\"facts\":[...],\"threads\":[...]}。";
+
+/// 话中 + 线索同时打开时的版本：编号接在 claims 的第 12 条后面。
+pub(crate) const EXTRACT_THREADS_ADDON_WITH_CLAIMS: &str = "\n\n13. 另加一个 threads 数组，只记悬而未决的事：承诺（答应要做的事）、疑问（想知道还没答案的事）、目标（正在追求的事）。每项格式 {\"t\":\"承诺\",\"s\":\"当事人\",\"r\":\"关系词\",\"o\":\"内容\",\"q\":\"原话\",\"op\":\"open\"}；兑现或解开时再写一条 op:\"close\" 的，t/s/r/o 和许下时保持一致。这些不算 facts，不要写进 claims，也不要写进 facts。没有就输出 []。整个 JSON 结构为 {\"recap\":\"一句话\",\"facts\":[...],\"claims\":[...],\"threads\":[...]}。";
+
+/// 带话中话分离开关的提取 prompt 组装（单测用）。`false` 时与旧 `extract_prompt` 完全相同。
+#[cfg(test)]
 pub(crate) fn extract_prompt_with(transcript: &str, entities: &[String], claim_split: bool) -> Vec<Msg> {
-    if !claim_split {
+    extract_prompt_with_all(transcript, entities, claim_split, false)
+}
+
+/// 带话中 / 线索两个开关的提取 prompt 组装（B3）。两个都是 `false` 时与旧 `extract_prompt` 逐字节一致。
+pub(crate) fn extract_prompt_with_all(
+    transcript: &str,
+    entities: &[String],
+    claim_split: bool,
+    threads: bool,
+) -> Vec<Msg> {
+    if !claim_split && !threads {
         return extract_prompt(transcript, entities);
     }
-    let system = format!("{EXTRACT_SYSTEM}{EXTRACT_CLAIMS_ADDON}");
+    let mut system = String::from(EXTRACT_SYSTEM);
+    if claim_split {
+        system.push_str(EXTRACT_CLAIMS_ADDON);
+    }
+    if threads {
+        system.push_str(if claim_split {
+            EXTRACT_THREADS_ADDON_WITH_CLAIMS
+        } else {
+            EXTRACT_THREADS_ADDON
+        });
+    }
     prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
 }
 
@@ -163,5 +196,25 @@ mod tests {
         assert!(on[0].content.starts_with(EXTRACT_SYSTEM));
         assert!(on[0].content.contains("claims"));
         assert!(on[0].content.contains("不算 facts"));
+    }
+
+    #[test]
+    fn threads_prompt_is_opt_in_and_composes_with_claims() {
+        let off = extract_prompt_with_all("苏菲：我会回来的。", &[], false, false);
+        let plain = extract_prompt("苏菲：我会回来的。", &[]);
+        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(off[1].content, plain[1].content);
+
+        let on = extract_prompt_with_all("苏菲：我会回来的。", &[], false, true);
+        assert!(on[0].content.starts_with(EXTRACT_SYSTEM));
+        assert!(on[0].content.contains("threads"));
+        assert!(on[0].content.contains("\"op\":\"open\""));
+        assert!(on[0].content.contains("threads\":[...]"));
+        assert!(!on[0].content.contains("claims"));
+
+        let both = extract_prompt_with_all("苏菲：我会回来的。", &[], true, true);
+        assert!(both[0].content.contains("claims"));
+        assert!(both[0].content.contains("threads"));
+        assert!(both[0].content.contains("\"claims\":[...],\"threads\":[...]"));
     }
 }

@@ -537,3 +537,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
     }
 }
+
+/// B3：同一当事人在【未完的事】里最多注入 3 条线索（契约 R10）。
+pub const THREADS_MAX_PER_PARTY: usize = 3;
+
+/// B3：线索块注入的标题（`injection_measure` / 台账 / 测试都认这个标记）。
+pub const THREADS_BLOCK_HEAD: &str = "【未完的事】";
+
+/// 【未完的事】注入块（B3）：开关读 `ZHUO_THREADS`，默认关 → 永远返回 `None`。
+pub fn threads_block(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    query: &str,
+    max_chars: usize,
+) -> Option<String> {
+    threads_block_with(
+        vault,
+        book,
+        query,
+        max_chars,
+        crate::config::env_truthy(crate::config::ENV_THREADS),
+    )
+}
+
+/// 【未完的事】注入块（B3，契约 R10）：
+///
+/// - 只取 `事件/线索.md` 里最新状态为 `open` 的线索；`## 已了`（或之后被 `@结:` 了结）的一条都不注入；
+/// - 句中必须出现当事人名字（主体或客体）才触发；
+/// - 同一当事人最多 [`THREADS_MAX_PER_PARTY`] 条；
+/// - 只按整行切，超 `max_chars` 的行跳过。
+pub fn threads_block_with(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    query: &str,
+    max_chars: usize,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled || query.trim().is_empty() || max_chars <= THREADS_BLOCK_HEAD.chars().count() {
+        return None;
+    }
+    let mut open: Vec<zhuo_memory::ThreadRow> = vault
+        .read_threads(book)
+        .into_iter()
+        .filter(|t| t.status == "open")
+        .filter(|t| query.contains(t.subject.trim()) || query.contains(t.object.trim()))
+        .collect();
+    open.sort_by(|a, b| {
+        a.open_round
+            .cmp(&b.open_round)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out = String::from(THREADS_BLOCK_HEAD);
+    let mut added = 0usize;
+    for t in open {
+        let s = t.subject.trim();
+        let o = t.object.trim();
+        if counts.get(s).copied().unwrap_or(0) >= THREADS_MAX_PER_PARTY
+            || counts.get(o).copied().unwrap_or(0) >= THREADS_MAX_PER_PARTY
+        {
+            continue;
+        }
+        let line = thread_line(&t);
+        if out.chars().count() + 1 + line.chars().count() > max_chars {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(&line);
+        *counts.entry(s.to_string()).or_insert(0) += 1;
+        *counts.entry(o.to_string()).or_insert(0) += 1;
+        added += 1;
+    }
+    if added == 0 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 注入行：`- [承诺] 苏菲 答应 会回来（第12轮起）`。
+fn thread_line(t: &zhuo_memory::ThreadRow) -> String {
+    let mut parts = vec![format!("[{}]", t.kind), t.subject.clone()];
+    if !t.relation.trim().is_empty() {
+        parts.push(t.relation.clone());
+    }
+    parts.push(t.object.clone());
+    let mut line = format!("- {}", parts.join(" "));
+    if t.open_round > 0 {
+        line.push_str(&format!("（第{}轮起）", t.open_round));
+    }
+    line
+}
+
+#[cfg(test)]
+mod b3_thread_tests {
+    use super::*;
+
+    fn temp_vault(tag: &str) -> (zhuo_memory::Vault, std::path::PathBuf) {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_lore_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        (vault, p)
+    }
+
+    #[test]
+    fn threads_block_only_open_and_triggered_by_party_name() {
+        let (vault, p) = temp_vault("open");
+        let book = "书";
+        vault.append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 12).unwrap();
+        vault.append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 9).unwrap();
+
+        // 开关关：永远不注入
+        assert!(threads_block_with(&vault, book, "苏菲答应什么了", 800, false).is_none());
+        // 没提当事人名字：不触发
+        assert!(threads_block_with(&vault, book, "今天天气真好", 800, true).is_none());
+        // 提了苏菲：只出苏菲那条，带轮次，不带陆山君的
+        let block = threads_block_with(&vault, book, "苏菲答应什么了", 800, true).unwrap();
+        assert!(block.starts_with(THREADS_BLOCK_HEAD), "{block}");
+        assert!(block.contains("- [承诺] 苏菲 答应 会回来（第12轮起）"), "{block}");
+        assert!(!block.contains("师父的死因"), "没提到陆山君，不该带他的线索：{block}");
+        // 客体也触发……但要出现完整的客体名字
+        let q = threads_block_with(&vault, book, "死因查到了吗", 800, true);
+        assert!(q.is_none(), "没出现线索里的名字不触发");
+        let q = threads_block_with(&vault, book, "陆山君还在查师父的死因", 800, true).unwrap();
+        assert!(q.contains("陆山君 想知道 师父的死因"), "{q}");
+
+        // 兑现后不再出现
+        vault.append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 30).unwrap();
+        assert!(
+            threads_block_with(&vault, book, "苏菲答应什么了", 800, true).is_none(),
+            "已了的线索不能再注入"
+        );
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn threads_block_caps_three_per_party_and_whole_line() {
+        let (vault, p) = temp_vault("cap");
+        let book = "书";
+        for i in 0..5 {
+            vault
+                .append_thread(book, "承诺", "苏菲", "答应", &format!("会回来{i}"), "open", i + 1)
+                .unwrap();
+        }
+        vault.append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 2).unwrap();
+
+        let block = threads_block_with(&vault, book, "苏菲，你答应过什么？", 800, true).unwrap();
+        let lines: Vec<&str> = block.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(lines.len(), THREADS_MAX_PER_PARTY, "同一当事人最多 3 条：{block}");
+        assert!(lines[0].contains("会回来0") && lines[2].contains("会回来2"), "按许下轮次取最早的 3 条：{block}");
+        assert!(!block.contains("陆山君"), "不相关的人不混进来：{block}");
+
+        // 整行切：max_chars 只够塞下标题 + 第一条
+        let first_len = block.lines().nth(1).unwrap().chars().count();
+        let head_len = THREADS_BLOCK_HEAD.chars().count();
+        let cut = threads_block_with(&vault, book, "苏菲，你答应过什么？", head_len + 1 + first_len, true).unwrap();
+        assert_eq!(cut.lines().count(), 2, "整行切：只留标题 + 第一条：{cut}");
+        assert!(cut.len() < block.len());
+        // 连一条都塞不下：整块不注入
+        assert!(threads_block_with(&vault, book, "苏菲，你答应过什么？", head_len + 1, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+}
