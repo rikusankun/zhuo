@@ -62,4 +62,13 @@ impl MemoryStore {
     pub fn list_memories(&self, card_name: &str, limit: usize) -> Result<Vec<MemoryHit>> {
         MemoryRepo::list_memories(&self.conn, card_name, limit)
     }
+
+    /// 按稳定事实键找一条生效记忆（带引证），给面板「看原文」用。
+    pub fn find_memory_evidence(
+        &self,
+        card_name: &str,
+        fact_key: &str,
+    ) -> Result<Option<MemoryHit>> {
+        MemoryRepo::find_evidence(&self.conn, card_name, fact_key)
+    }
 }

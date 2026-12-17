@@ -25,6 +25,10 @@ pub struct MemoryRow {
     pub valid_from: String,
     /// 指针事实指向的真相源
     pub pointer: String,
+    /// B2 引证：抽取时模型引用的原文一句（q）
+    pub evidence: String,
+    /// B2 引证位置（`卷1#12`）
+    pub evidence_ref: String,
 }
 
 impl MemoryRow {
@@ -37,6 +41,8 @@ impl MemoryRow {
             freshness: crate::freshness::Freshness::Timeless,
             valid_from: String::new(),
             pointer: String::new(),
+            evidence: String::new(),
+            evidence_ref: String::new(),
         }
     }
 
@@ -54,6 +60,8 @@ impl MemoryRow {
             freshness: parsed.freshness,
             valid_from: parsed.valid_from,
             pointer: parsed.pointer,
+            evidence: parsed.evidence,
+            evidence_ref: parsed.evidence_ref,
         }
     }
 
@@ -72,6 +80,8 @@ impl MemoryRow {
             freshness: crate::freshness::Freshness::Dated,
             valid_from: when.into(),
             pointer: String::new(),
+            evidence: String::new(),
+            evidence_ref: String::new(),
         }
     }
 
@@ -87,6 +97,8 @@ impl MemoryRow {
             freshness: crate::freshness::Freshness::Timeless,
             valid_from: String::new(),
             pointer: String::new(),
+            evidence: String::new(),
+            evidence_ref: String::new(),
         }
     }
 
@@ -99,7 +111,20 @@ impl MemoryRow {
             freshness: crate::freshness::Freshness::Timeless,
             valid_from: String::new(),
             pointer: String::new(),
+            evidence: String::new(),
+            evidence_ref: String::new(),
         }
+    }
+
+    /// 挂上引证（原文 + 位置）；任一侧可空。
+    pub fn with_evidence(
+        mut self,
+        evidence: impl Into<String>,
+        evidence_ref: impl Into<String>,
+    ) -> Self {
+        self.evidence = evidence.into();
+        self.evidence_ref = evidence_ref.into();
+        self
     }
 
     /// 会变的状态事实才有「槽位」：同主语同谓语只能有一条算数。
@@ -162,6 +187,10 @@ pub struct MemoryHit {
     pub keywords: String,
     pub source_round: i64,
     pub created_at: String,
+    /// B2 引证原文（模型抽到的 q）；空 = 当时没有
+    pub evidence: String,
+    /// B2 引证位置（`卷1#12`）；空 = 没定位到
+    pub evidence_ref: String,
 }
 
 impl MemoryHit {
@@ -225,4 +254,29 @@ pub struct ChatRecord {
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// 注入台账里的一条：这一轮喂给模型的某一个条目（B2）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct InjectionEntry {
+    /// 来自哪一块：前情提要 / 实体档案 / 久远旧事 / 检索命中 / 角色状态
+    pub channel: String,
+    /// 条目的稳定标识：记忆是 fact_key，实体档案是实体名，块级是 recap 等
+    pub hit_key: String,
+    /// 面板上显示的名字
+    pub title: String,
+    /// 这条真正进了提示词的字数
+    pub chars: usize,
+}
+
+/// 从 `injection_log` 读出的一行（带轮次与时间）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct InjectionLogRow {
+    /// 轮次：这一轮落库后的 assistant 消息 id
+    pub round: i64,
+    pub channel: String,
+    pub hit_key: String,
+    pub title: String,
+    pub chars: usize,
+    pub created_at: String,
 }

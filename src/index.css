@@ -805,3 +805,22 @@ body,.app-shell,.left-sidebar,.main-stage{font-family:var(--font-sans)}
 .ctx-row-pct{flex:0 0 48px;text-align:right;color:#7f8290}
 .ctx-foot{margin-top:4px;padding-top:5px;border-top:1px dashed #2a2c37;color:#6a6d7b;line-height:1.5}
 .ctx-seg.seg-free{background:#1e2029}
+
+/* B2 注入台账（上下文面板）与记忆出处 */
+.memory-evidence{display:block;margin-top:2px;color:#8b8e9b;font-size:11px;line-height:1.45}
+.ledger-box{display:grid;gap:6px;padding:8px;border:1px solid #262832;border-radius:9px;background:#111218}
+.ledger-rounds{display:flex;gap:4px;flex-wrap:wrap}
+.ledger-round{padding:2px 7px;border:1px solid #262832;border-radius:6px;background:#181a22;color:#8b8e9b;font:inherit;font-size:11px;cursor:pointer}
+.ledger-round.active{border-color:#6e56cf;color:#d8d2ff;background:#1d1a2c}
+.ledger-list{display:grid;gap:5px}
+.ledger-item{display:grid;gap:4px;padding:5px 6px;border:1px solid #22242d;border-radius:7px;background:#14151b}
+.ledger-row{display:flex;align-items:center;gap:6px;font-size:12px}
+.ledger-channel{flex:0 0 auto;padding:1px 5px;border-radius:4px;background:#242634;color:#a8abc0;font-size:11px}
+.ledger-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d5d7e2}
+.ledger-chars{flex:0 0 auto;color:#7f8290;font-size:11px;font-variant-numeric:tabular-nums}
+.ledger-source-btn{flex:0 0 auto;padding:1px 6px;border:1px solid #3a3d4b;border-radius:5px;background:#1a1c25;color:#b9a8ff;font:inherit;font-size:11px;cursor:pointer}
+.ledger-source-btn:hover{border-color:#6e56cf}
+.ledger-source{padding:5px 7px;border-left:2px solid #6e56cf;background:#12131a;color:#a8abc0;font-size:12px;line-height:1.5}
+.ledger-quote{color:#e3e5ef;margin-bottom:2px}
+.ledger-source small{color:#7f8290;font-size:11px}
+.ledger-total{color:#6a6d7b;font-size:11px}

@@ -7,8 +7,16 @@ use crate::services::everos;
 use crate::services::memory_service;
 use crate::services::summarize;
 use crate::state::ServerState;
+use zhuo_memory::InjectionEntry;
 
 /// 写入一轮问答。`expected_last_id` 是乐观并发检查，不匹配会报错而不是覆盖别人的写入。
+///
+/// `ledger`（B2 注入台账）：这一轮真正喂给模型的条目；落库成功后记进
+/// `injection_log`（只写日志，失败只打警告，不影响这一轮已经存好的对话）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "落库还要带 B2 注入台账，参数到 8 个；拆结构体改动面比收益大"
+)]
 pub fn commit_turn(
     st: &ServerState,
     chat_id: &str,
@@ -17,6 +25,7 @@ pub fn commit_turn(
     processed: &str,
     expected_last_id: i64,
     regenerate: bool,
+    ledger: &[InjectionEntry],
 ) -> anyhow::Result<()> {
     st.hub.commit_chat_turn(
         chat_id,
@@ -25,7 +34,28 @@ pub fn commit_turn(
         processed,
         expected_last_id,
         regenerate,
-    )
+    )?;
+    // round 用落库后的 assistant 消息 id：和记忆的 source_round 同一个坐标轴。
+    let round = st
+        .hub
+        .with_chat(chat_id, |c| c.last_message_id())
+        .unwrap_or(0);
+    record_injection_ledger(st, chat_id, round, ledger);
+    Ok(())
+}
+
+/// 记一轮注入台账。`ZHUO_INJECT_LOG` 默认开，显式设 0 才关。
+fn record_injection_ledger(st: &ServerState, chat_id: &str, round: i64, ledger: &[InjectionEntry]) {
+    if !crate::config::env_truthy_default_on(crate::config::ENV_INJECT_LOG) {
+        return;
+    }
+    if ledger.is_empty() || round <= 0 {
+        return;
+    }
+    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = mem.record_injection_log(chat_id, round, ledger) {
+        tracing::warn!("[inject-log] 台账写入失败(已跳过): {e:#}");
+    }
 }
 
 /// 异步上下文里的落库入口：整段丢进阻塞线程池。
@@ -36,6 +66,10 @@ pub fn commit_turn(
 ///
 /// 所以这里用 `spawn_blocking` 把它挪出 worker：worker 只负责等结果，
 /// 真正卡住的是阻塞池的线程（tokio 给它单独开了一百条）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "与同步版 commit_turn 一一对应，多带一个 B2 注入台账参数"
+)]
 pub async fn commit_turn_blocking(
     st: ServerState,
     chat_id: String,
@@ -44,6 +78,7 @@ pub async fn commit_turn_blocking(
     processed: String,
     expected_last_id: i64,
     regenerate: bool,
+    ledger: Vec<InjectionEntry>,
 ) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
         commit_turn(
@@ -54,6 +89,7 @@ pub async fn commit_turn_blocking(
             &processed,
             expected_last_id,
             regenerate,
+            &ledger,
         )
     })
     .await
@@ -162,6 +198,7 @@ mod tests {
             "在的".to_string(),
             0,
             false,
+            Vec::new(),
         );
         let _ = commit.await;
         let ticked = tick.await.expect("计时任务要跑完");
@@ -172,5 +209,48 @@ mod tests {
             "落库期间 runtime 被堵住了（计时任务拖到 {:?} 才醒）",
             ticked.duration_since(started)
         );
+    }
+
+    /// B2：落库成功时把本轮注入台账一起写进 injection_log。
+    #[test]
+    fn commit_turn_writes_injection_ledger() {
+        let st = crate::state::ServerState::for_test();
+        st.hub.create_chat("chat-ledger", "card-1", "甲").unwrap();
+        let last = st
+            .hub
+            .with_chat("chat-ledger", |c| c.last_message_id())
+            .unwrap();
+        let ledger = vec![
+            InjectionEntry {
+                channel: "前情提要".into(),
+                hit_key: "recap".into(),
+                title: "前情提要".into(),
+                chars: 42,
+            },
+            InjectionEntry {
+                channel: "检索命中".into(),
+                hit_key: "fact:苏菲".into(),
+                title: "[记忆] 苏菲".into(),
+                chars: 18,
+            },
+        ];
+        commit_turn(
+            &st,
+            "chat-ledger",
+            "card-1",
+            "你好",
+            "在的",
+            last,
+            false,
+            &ledger,
+        )
+        .unwrap();
+
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = mem.list_injection_log("chat-ledger", 10).unwrap();
+        assert_eq!(rows.len(), 2, "两条注入都要有台账");
+        assert_eq!(rows[0].channel, "前情提要");
+        assert_eq!(rows[1].hit_key, "fact:苏菲");
+        assert_eq!(rows[0].round, last + 2, "round = 落库后的 assistant 消息 id");
     }
 }

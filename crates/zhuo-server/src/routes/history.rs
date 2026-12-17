@@ -225,3 +225,58 @@ pub async fn delete_message(
         Err(e) => internal(format!("{e:#}")),
     }
 }
+
+/// GET /api/injections?chat=&limit= —— 最近几轮的注入台账（只读，B2）。
+///
+/// 每轮喂给模型的块与检索条目、各自多少字，按轮次倒序返回；面板来源展示用。
+/// 只读不写；台账本身由落库时写入（`ZHUO_INJECT_LOG` 默认开）。
+pub async fn injection_log(
+    State(st): State<ServerState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(chat) = q
+        .get("chat")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return bad_request("缺少 chat 参数");
+    };
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(20)
+        .clamp(1, 200);
+    let rows = {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        match mem.list_injection_log(&chat, limit) {
+            Ok(rows) => rows,
+            Err(e) => return internal(format!("{e:#}")),
+        }
+    };
+    // 行按 round 倒序、同轮按写入顺序；聚成「一轮一组」给面板直接渲染。
+    let mut rounds: Vec<serde_json::Value> = Vec::new();
+    let mut last_round: Option<i64> = None;
+    for row in rows {
+        if last_round != Some(row.round) {
+            rounds.push(json!({
+                "round": row.round,
+                "created_at": row.created_at,
+                "entries": [],
+            }));
+            last_round = Some(row.round);
+        }
+        if let Some(entries) = rounds
+            .last_mut()
+            .and_then(|r| r.get_mut("entries"))
+            .and_then(|v| v.as_array_mut())
+        {
+            entries.push(json!({
+                "channel": row.channel,
+                "hit_key": row.hit_key,
+                "title": row.title,
+                "chars": row.chars,
+            }));
+        }
+    }
+    ok_json(json!({"ok": true, "chat": chat, "rounds": rounds}))
+}

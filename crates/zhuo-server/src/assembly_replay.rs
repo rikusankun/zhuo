@@ -126,6 +126,8 @@ struct Case {
     block_text: String,
     /// 检索到的命中（正例要查来源有没有进块）
     hits: Vec<PromptHit>,
+    /// B2 注入台账：这一轮真正进了提示词的条目（回放即验证）
+    ledger: Vec<zhuo_memory::InjectionEntry>,
     /// 人看的说明（正例是答案与来源，负例是正确回答与「为什么库里没有」）
     note: String,
 }
@@ -330,6 +332,35 @@ fn run_case(
         .unwrap_or_default();
 
     let (block_text, order) = extract_block(text, question).unwrap_or_default();
+
+    // B2 验收（回放）：注入块里每一条真正进了提示词的命中，注入台账都要有对应一行；
+    // 有块就必须有台账（块里的每个检索条目一条）。
+    if !block_text.is_empty() {
+        assert!(
+            !built.ledger.is_empty(),
+            "[{id}] 提示词里有注入块，台账却是空的"
+        );
+        let mut ordered: Vec<&PromptHit> = hits.iter().collect();
+        ordered.sort_by(|a, b| b.score.total_cmp(&a.score));
+        for hit in &ordered {
+            let prefix = rendered_prefix(hit);
+            let rendered = block_text
+                .lines()
+                .any(|l| l.trim_start().starts_with(prefix.as_str()));
+            if !rendered {
+                continue;
+            }
+            let title = prefix.trim_start_matches("- ").trim_end_matches('：');
+            assert!(
+                built
+                    .ledger
+                    .iter()
+                    .any(|e| e.channel == "检索命中" && e.title == title),
+                "[{id}] 这条命中进了提示词却没有台账：{title}"
+            );
+        }
+    }
+
     Case {
         id: id.to_string(),
         category: category.to_string(),
@@ -342,6 +373,7 @@ fn run_case(
         cadence_has_block: cadence_text.contains(BLOCK_HEADER),
         block_text,
         hits,
+        ledger: built.ledger,
         note: note.to_string(),
     }
 }
@@ -467,6 +499,52 @@ fn assembly_replay_covers_thirty_positives_and_ten_negatives() {
         blocked_by_cadence > 0,
         "回放要真的踩到门控（否则证明不了开关绕过了它）"
     );
+}
+
+/// B2 验收（回放）：每道题的注入台账逐条落库都能原样读回来。
+///
+/// 「每条注入都有台账」——回放走真 assembly 拿到 ledger，再经真
+/// `record_injection_log` 写、真 `list_injection_log` 读，条目一条不多一条不少。
+#[test]
+fn assembly_ledger_round_trip_covers_every_injected_entry() {
+    let fx: Fixture = serde_json::from_str(FIXTURE_JSON).expect("回放语料 JSON 应能解析");
+    let corpus = build_corpus(&fx);
+
+    let mut checked = 0usize;
+    for (id, question) in fx
+        .positives
+        .iter()
+        .map(|p| (&p.id, &p.question))
+        .chain(fx.negatives.iter().map(|n| (&n.id, &n.question)))
+    {
+        let case = run_case(&corpus, &fx.card_name, id, "", question, "");
+        assert!(
+            !case.ledger.is_empty(),
+            "[{id}] 回放一轮至少该有前情提要等注入，台账不该为空"
+        );
+        let chat = format!("chat-{id}");
+        corpus
+            .store
+            .record_injection_log(&chat, 1, &case.ledger)
+            .expect("台账落库");
+        let rows = corpus
+            .store
+            .list_injection_log(&chat, 1)
+            .expect("台账读回");
+        assert_eq!(
+            rows.len(),
+            case.ledger.len(),
+            "[{id}] 落库前后台账条数对不上"
+        );
+        for (row, entry) in rows.iter().zip(case.ledger.iter()) {
+            assert_eq!(row.channel, entry.channel, "[{id}] channel 对不上");
+            assert_eq!(row.hit_key, entry.hit_key, "[{id}] hit_key 对不上");
+            assert_eq!(row.title, entry.title, "[{id}] title 对不上");
+            assert_eq!(row.chars, entry.chars, "[{id}] chars 对不上");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 40, "30 正例 + 10 负例都要查台账");
 }
 
 /// nightly：正例的答案来源要真的进到注入块里（走完 assembly 之后的最终形态）。

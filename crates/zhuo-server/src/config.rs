@@ -24,6 +24,23 @@ pub(crate) const ENV_CLAIM_SPLIT: &str = "ZHUO_CLAIM_SPLIT";
 /// 话中是否进提示词（B1 注入侧）。默认关。
 pub(crate) const ENV_INJECT_CLAIMS: &str = "ZHUO_INJECT_CLAIMS";
 
+/// 引证标记落盘（B2）：打开后在事实行尾写 `@证:<位置>「<原文>」`。默认关。
+pub(crate) const ENV_MEMORY_PROOF: &str = "ZHUO_MEMORY_PROOF";
+
+/// 注入台账（B2）：默认开（不设=开），显式设 0/false/off/no 才关。只写日志。
+pub(crate) const ENV_INJECT_LOG: &str = "ZHUO_INJECT_LOG";
+
+/// 默认开的开关：没设算开，设了按 `env_truthy` 的字面规则判断。
+pub(crate) fn env_truthy_default_on(key: &str) -> bool {
+    match std::env::var(key) {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        ),
+        Err(_) => true,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionSettings {
     #[serde(default = "default_provider")]

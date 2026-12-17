@@ -29,6 +29,33 @@ export type Memory = {
   created_at: string;
   source_round: number;
   confidence?: 'high' | 'mid';
+  /** B2 引证：模型抽取时引用的原文一句（q） */
+  evidence?: string;
+  /** B2 引证位置：卷1#12 */
+  evidence_ref?: string;
+};
+/** B2 注入台账：一轮里真正喂给模型的一个条目 */
+export type InjectionEntry = {
+  channel: string;
+  hit_key: string;
+  title: string;
+  chars: number;
+};
+export type InjectionRound = {
+  round: number;
+  created_at: string;
+  entries: InjectionEntry[];
+};
+export type MemorySource = {
+  ok?: boolean;
+  found?: boolean;
+  summary?: string;
+  display?: string;
+  evidence?: string;
+  evidence_ref?: string;
+  source_round?: number;
+  created_at?: string;
+  error?: string;
 };
 /** 一本实体笔记：md 里的「记忆」「待确认」「演化」三区 */
 export type EntityNote = {
@@ -324,6 +351,18 @@ export const api = {
     exportAll: (card: string) =>
       requestJson<{ ok?: boolean; card?: string; total?: number; memories?: Memory[]; error?: string }>(
         `/api/memories/export?card=${encodeURIComponent(card)}`,
+      ),
+    // B2 面板来源：按注入台账里的 hit_key（事实键）回查这条记忆的引证原文与位置。
+    source: (card: string, key: string) =>
+      requestJson<MemorySource>(
+        `/api/memories/source?card=${encodeURIComponent(card)}&key=${encodeURIComponent(key)}`,
+      ),
+  },
+  injections: {
+    // B2 注入台账：最近几轮真正喂给模型的条目与字数（只读）。
+    list: (chat: string, limit = 20) =>
+      requestJson<{ ok?: boolean; chat?: string; rounds?: InjectionRound[]; error?: string }>(
+        `/api/injections?chat=${encodeURIComponent(chat)}&limit=${limit}`,
       ),
   },
   state: {

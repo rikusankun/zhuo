@@ -57,6 +57,10 @@ pub struct ParsedFact {
     pub valid_from: String,
     /// 指针事实指向的真相源（`第一册#12`、`世界书/冬堡`）；其余为空
     pub pointer: String,
+    /// 引证位置（`卷1#12`）；没有引证标记为空
+    pub evidence_ref: String,
+    /// 引证原文（抽取时的 q）；没有引证标记为空
+    pub evidence: String,
 }
 
 /// 标记：`@恒` / `@于<when>` / `@源:<ref>`。
@@ -78,11 +82,17 @@ pub fn parse(line: &str) -> ParsedFact {
     };
     let s = s.replace(UNCERTAIN_TAG, "");
     let s = s.trim();
+    // B2 引证：`@证:<位置>「<原文>」` 排在新鲜度标记之后，先拆掉再判新鲜度，
+    // 否则尾巴上的 `@证:` 会挡住 `@恒 / @于 / @源:` 的识别。
+    let (body, evidence_ref, evidence) = crate::vault::split_proof(s);
+    let s = body.trim();
 
     if let Some(head) = s.strip_suffix(MARK_TIMELESS) {
         return ParsedFact {
             text: head.trim().to_string(),
             freshness: Freshness::Timeless,
+            evidence_ref,
+            evidence,
             ..Default::default()
         };
     }
@@ -94,6 +104,8 @@ pub fn parse(line: &str) -> ParsedFact {
                 text: head.trim().to_string(),
                 freshness: Freshness::Pointer,
                 pointer: reference.to_string(),
+                evidence_ref,
+                evidence,
                 ..Default::default()
             };
         }
@@ -107,6 +119,8 @@ pub fn parse(line: &str) -> ParsedFact {
                 text: head.trim().to_string(),
                 freshness: Freshness::Dated,
                 valid_from: when.to_string(),
+                evidence_ref,
+                evidence,
                 ..Default::default()
             };
         }
@@ -114,6 +128,8 @@ pub fn parse(line: &str) -> ParsedFact {
     ParsedFact {
         text: s.to_string(),
         freshness: Freshness::Timeless,
+        evidence_ref,
+        evidence,
         ..Default::default()
     }
 }
@@ -270,6 +286,28 @@ mod tests {
         let line = decorate("[状态] 苏菲 位于 冬堡", Freshness::Dated, "2026-12-09", "");
         assert_eq!(line, "[状态] 苏菲 位于 冬堡 @于2026-12-09");
         assert_eq!(parse(&line).valid_from, "2026-12-09");
+    }
+
+    #[test]
+    fn proof_marker_is_split_out_before_freshness_markers() {
+        let line = "[状态] 苏菲 位于 冬堡 @于2026-12-09 @证:卷1#12「我住在冬堡」 #地点";
+        let p = parse(line);
+        assert_eq!(p.text, "[状态] 苏菲 位于 冬堡");
+        assert_eq!(p.freshness, Freshness::Dated);
+        assert_eq!(p.valid_from, "2026-12-09");
+        assert_eq!(p.evidence_ref, "卷1#12");
+        assert_eq!(p.evidence, "我住在冬堡");
+
+        // 只有原文、没有位置
+        let only_q = parse("[身份] 苏菲 是 学徒 @证:「苏菲是学徒」 #角色");
+        assert_eq!(only_q.text, "[身份] 苏菲 是 学徒");
+        assert_eq!(only_q.evidence_ref, "");
+        assert_eq!(only_q.evidence, "苏菲是学徒");
+
+        // 没有标记时字段为空、正文不变
+        let bare = parse("[身份] 苏菲 是 学徒 #角色");
+        assert!(bare.evidence.is_empty() && bare.evidence_ref.is_empty());
+        assert_eq!(bare.text, "[身份] 苏菲 是 学徒");
     }
 
     #[test]

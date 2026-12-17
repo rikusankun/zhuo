@@ -479,6 +479,62 @@ pub fn strip_wikilinks(text: &str) -> String {
     out
 }
 
+/// 引证标记（B2）：`@证:<位置>「<原文>」`，写在新鲜度标记之后、`#类目` 之前。
+///
+/// 位置与原文都空时不写；只有原文写成 `@证:「原文」`，只有位置写成 `@证:卷1#12`。
+/// 解析侧（[`split_proof`]）与写入侧共用这一处格式，不各写一份。
+pub(crate) const PROOF_MARK: &str = "@证:";
+
+/// 把位置和原文拼成 `@证:` 标记本身；两样都空返回空串（调用方据此不写标记）。
+pub(crate) fn proof_marker(reference: &str, quote: &str) -> String {
+    let reference = reference.trim();
+    let quote = quote.trim().replace(['\n', '\r'], " ");
+    let quote = quote.trim();
+    match (reference.is_empty(), quote.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("{PROOF_MARK}{reference}"),
+        (true, false) => format!("{PROOF_MARK}「{quote}」"),
+        (false, false) => format!("{PROOF_MARK}{reference}「{quote}」"),
+    }
+}
+
+/// 把 `@证:...` 插到行尾 ` #类目` 之前；位置和原文都空时原样返回。
+pub fn attach_proof(line: &str, reference: &str, quote: &str) -> String {
+    let marker = proof_marker(reference, quote);
+    if marker.is_empty() {
+        return line.trim().to_string();
+    }
+    let s = line.trim();
+    match s.rfind(" #") {
+        Some(i) => format!("{} {} {}", s[..i].trim_end(), marker, &s[i..]),
+        None => format!("{s} {marker}"),
+    }
+}
+
+/// 从一行（已剥掉 `#类目` 与〔待确认〕）尾部拆出 `@证:`：
+/// 返回 (去掉标记的正文, 位置, 原文)。没有标记时正文原样返回、后两项为空。
+///
+/// 认最后一个 `@证:`，免得正文里碰巧出现这几个字被误拆。
+pub(crate) fn split_proof(line: &str) -> (String, String, String) {
+    let Some(i) = line.rfind(PROOF_MARK) else {
+        return (line.trim().to_string(), String::new(), String::new());
+    };
+    let (head, tail) = line.split_at(i);
+    let value = tail[PROOF_MARK.len()..].trim();
+    let (reference, quote) = if let Some(open) = value.find('「') {
+        let r = value[..open].trim();
+        let q = value[open + '「'.len_utf8()..]
+            .trim()
+            .trim_end_matches('」')
+            .trim();
+        (r, q)
+    } else {
+        // 没有「」：只有位置（或空标记，当没写）
+        (value, "")
+    };
+    (head.trim().to_string(), reference.to_string(), quote.to_string())
+}
+
 /// 快照目录名，放在库的上级目录，Obsidian 不会把它当笔记扫进来。
 pub(crate) const SNAPSHOT_DIR: &str = "_vault_snapshots";
 

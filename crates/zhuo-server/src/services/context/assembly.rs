@@ -3,12 +3,14 @@
 //! 结构是「稳定前缀优先」：system + 历史在前，检索块塞进最后一条 user 消息，
 //! 这样 Ollama 能复用 KV 缓存（详见 `history_formatter`）。
 
+use crate::lore_injector::entry_prefix;
 use crate::prompt::{
     assemble_rag_messages_with_budget, budget_chars, budget_history, estimate_prompt_tokens,
     minimal_system_prompt, prompt_chars, retrieval_block,
 };
 use crate::services::context::view::ChatView;
 use zhuo_llm::{estimate_tokens, Msg};
+use zhuo_memory::InjectionEntry;
 
 /// 一块上下文占了多少：给前端画「本轮上下文填充条」用。
 ///
@@ -41,6 +43,9 @@ pub struct AssembledPrompt {
     /// 分块占用（系统提示 / 角色状态 / 前情提要 / 实体档案 / 久远旧事 /
     /// 检索命中 / 历史对话 / 本轮输入）。给前端画填充条，不含图片附件。
     pub blocks: Vec<BlockUsage>,
+    /// 注入台账（B2）：这一轮**真正进了提示词**的条目（块 / 记忆命中），
+    /// 从最终 messages 反推，只读不改提示词。落库由 persist 完成。
+    pub ledger: Vec<InjectionEntry>,
 }
 
 /// 组装本轮 prompt。超出预算返回给前端看的错误。
@@ -200,6 +205,7 @@ pub fn build_with(
     // 不会把被截掉的 system / 背景 / 老历史也算进去。
     let estimated_tokens = estimate_prompt_tokens(&messages);
     let blocks = measure_blocks(&messages, message);
+    let ledger = build_ledger(&messages, message, &view.hits);
 
     Ok(AssembledPrompt {
         estimated_tokens,
@@ -209,7 +215,143 @@ pub fn build_with(
         examples: examples.len(),
         retrieval_chars,
         blocks,
+        ledger,
     })
+}
+
+/// 从最终发出去的 `messages` 里反推这一轮真正注入的条目（B2 注入台账）。
+///
+/// 和 [`measure_blocks`] 用同一套块标记定位：只看真正发出去的文本，
+/// 被预算裁掉、被截断的东西不算注入；命中项按 `entry_prefix` 对回 `view.hits`，
+/// 拿到稳定 `key`（记忆是 fact_key，面板据此点回原文）。
+fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) -> Vec<InjectionEntry> {
+    let Some(last) = messages.last() else {
+        return Vec::new();
+    };
+    let tail = format!("\n\n{input}");
+    if last.content.as_str() == input || !last.content.ends_with(tail.as_str()) {
+        return Vec::new();
+    }
+    let ctx = &last.content[..last.content.len() - tail.len()];
+    if ctx.is_empty() {
+        return Vec::new();
+    }
+    const MARKERS: [(&str, &str); 5] = [
+        ("【前情提要】", "前情提要"),
+        ("【实体档案】", "实体档案"),
+        ("【久远旧事】", "久远旧事"),
+        ("[检索到的设定与记忆]", "检索命中"),
+        ("[当前状态]", "角色状态"),
+    ];
+    let mut positions: Vec<(usize, &str)> = MARKERS
+        .iter()
+        .filter_map(|(marker, label)| ctx.find(*marker).map(|pos| (pos, *label)))
+        .collect();
+    positions.sort_by_key(|(pos, _)| *pos);
+    let mut ledger: Vec<InjectionEntry> = Vec::new();
+    for (i, (pos, label)) in positions.iter().enumerate() {
+        let end = positions.get(i + 1).map_or(ctx.len(), |(p, _)| *p);
+        let segment = ctx[*pos..end].trim();
+        if segment.is_empty() {
+            continue;
+        }
+        match *label {
+            "前情提要" => ledger.push(InjectionEntry {
+                channel: label.to_string(),
+                hit_key: "recap".into(),
+                title: "前情提要".into(),
+                chars: segment.chars().count(),
+            }),
+            "实体档案" => {
+                // 每个 `### 名字（类目）` 是一份实体档案，逐份记账
+                let mut any = false;
+                for chunk in segment.split("### ").skip(1) {
+                    let chunk = chunk.trim_end();
+                    if chunk.trim().is_empty() {
+                        continue;
+                    }
+                    let head = chunk.lines().next().unwrap_or("").trim();
+                    let (name, cat) = head
+                        .split_once('（')
+                        .map(|(n, c)| (n.trim(), c.trim_end_matches('）').trim()))
+                        .unwrap_or((head, ""));
+                    let title = if cat.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name}（{cat}）")
+                    };
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: format!("entity:{name}"),
+                        title,
+                        chars: format!("### {chunk}").chars().count(),
+                    });
+                    any = true;
+                }
+                if !any {
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: "entity".into(),
+                        title: "实体档案".into(),
+                        chars: segment.chars().count(),
+                    });
+                }
+            }
+            "检索命中" => {
+                let mut ordered: Vec<&zhuo_memory::PromptHit> = hits.iter().collect();
+                ordered.sort_by(|a, b| b.score.total_cmp(&a.score));
+                let mut consumed = vec![false; ordered.len()];
+                for line in segment.lines().skip(1) {
+                    let line = line.trim();
+                    if !line.starts_with("- ") {
+                        continue;
+                    }
+                    let matched = ordered.iter().enumerate().position(|(idx, h)| {
+                        !consumed[idx] && line.starts_with(entry_prefix(h).as_str())
+                    });
+                    match matched {
+                        Some(idx) => {
+                            consumed[idx] = true;
+                            let h = ordered[idx];
+                            let title = entry_prefix(h)
+                                .trim_start_matches("- ")
+                                .trim_end_matches('：')
+                                .to_string();
+                            ledger.push(InjectionEntry {
+                                channel: label.to_string(),
+                                hit_key: h.key.clone().unwrap_or_default(),
+                                title,
+                                chars: line.chars().count(),
+                            });
+                        }
+                        None => {
+                            // 对不上命中列表（极端截断/手工背景块）也照样留痕
+                            let title = line
+                                .split('：')
+                                .next()
+                                .unwrap_or(line)
+                                .trim_start_matches("- ")
+                                .trim()
+                                .to_string();
+                            ledger.push(InjectionEntry {
+                                channel: label.to_string(),
+                                hit_key: String::new(),
+                                title,
+                                chars: line.chars().count(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => ledger.push(InjectionEntry {
+                channel: label.to_string(),
+                hit_key: if *label == "久远旧事" { "everos" } else { "state" }.into(),
+                title: label.to_string(),
+                chars: segment.chars().count(),
+            }),
+        }
+    }
+    ledger
 }
 
 /// 从最终发出去的 `messages` 里量出每一块占了多少。

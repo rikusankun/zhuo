@@ -1524,4 +1524,70 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(layout.root());
     }
+
+    /// B2 验收：`vault rebuild` 后引证仍在。
+    ///
+    /// 事实行上的 `@证:卷1#12「原文」` 是引证在笔记里的唯一载体：从笔记重建记忆表时，
+    /// 必须还原回 `memories.evidence / evidence_ref` 两列。
+    #[test]
+    fn vault_rebuild_keeps_evidence() {
+        let layout = temp_layout("rebuild_evidence");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-e", "card-1", "甲").unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-e");
+        write_book(&hub, &book, "chat-e", "甲");
+
+        let vault = hub.vault();
+        let line = crate::vault::attach_proof(
+            "[身份] 苏菲 是 学徒 #角色",
+            "卷1#12",
+            "苏菲是学徒",
+        );
+        vault
+            .append_entity_fact(&book, "角色", "苏菲", &line)
+            .unwrap();
+        let note = std::fs::read_to_string(
+            vault.book_dir(&book).join("角色").join("苏菲.md"),
+        )
+        .unwrap();
+        assert!(
+            note.contains("@证:卷1#12「苏菲是学徒」"),
+            "笔记里应带引证标记：{note}"
+        );
+
+        // 模拟库被删：记忆表清空，笔记不动，再走 vault rebuild（重建记忆表）
+        hub.global().clear_memories("card-1").unwrap();
+        let report = hub.rebuild_memories_from_vault().unwrap();
+        assert!(report.inserted >= 1, "重建应写回事实：{report:?}");
+
+        let memories = hub.global().list_memories("card-1", 50).unwrap();
+        let found = memories
+            .iter()
+            .find(|m| m.summary.contains("苏菲 是 学徒"))
+            .unwrap_or_else(|| panic!("重建后事实应在：{memories:?}"));
+        assert_eq!(found.evidence, "苏菲是学徒", "引证原文应随重建还原");
+        assert_eq!(found.evidence_ref, "卷1#12", "引证位置应随重建还原");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 同一事实开/关引证标记都算同一条：不因多出 `@证:` 尾巴写出第二行。
+    #[test]
+    fn proof_marker_does_not_duplicate_the_same_fact() {
+        let layout = temp_layout("proof_dedupe");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        let vault = hub.vault();
+        vault.ensure().unwrap();
+        vault
+            .append_entity_fact("书", "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+            .unwrap();
+        let marked = crate::vault::attach_proof("[身份] 苏菲 是 学徒 #角色", "卷1#12", "苏菲是学徒");
+        assert!(
+            !vault.append_entity_fact("书", "角色", "苏菲", &marked).unwrap(),
+            "带引证标记的同一事实应算重复、返回 false（已存在）"
+        );
+        let note = std::fs::read_to_string(vault.book_dir("书").join("角色").join("苏菲.md")).unwrap();
+        assert_eq!(note.matches("[身份] 苏菲 是 学徒").count(), 1, "不该写重：{note}");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
 }

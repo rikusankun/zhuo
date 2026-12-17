@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zhuo_llm::{StreamConfig, StreamOutcome};
-use zhuo_memory::PromptHit;
+use zhuo_memory::{InjectionEntry, PromptHit};
 
 use crate::config::{api_base_url, uses_native_ollama, ConnectionSettings, RegexScript};
 use crate::providers::vendor_request;
@@ -93,6 +93,8 @@ pub struct Turn {
     /// 本轮提示词的分块占用（系统提示 / 前情提要 / 历史对话 …）。
     /// 只往前端报，不影响请求体。
     pub blocks: Vec<crate::services::context::assembly::BlockUsage>,
+    /// 本轮注入台账（B2）：真正进了提示词的条目，落库成功后写进 `injection_log`
+    pub ledger: Vec<InjectionEntry>,
     /// 落库时保存的「玩家原话」（display_message 优先）
     pub input: String,
     pub regenerate: bool,
@@ -114,6 +116,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
         estimated_tokens,
         history_count,
         blocks,
+        ledger,
         input,
         regenerate,
         model,
@@ -315,6 +318,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                     processed.clone(),
                     expected_last_id,
                     regenerate,
+                    ledger,
                 )
                 .await
                 {

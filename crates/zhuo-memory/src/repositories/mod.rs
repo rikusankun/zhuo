@@ -2,6 +2,7 @@
 
 pub mod chat_repo;
 pub mod extraction_job_repo;
+pub mod injection_repo;
 pub mod lore_repo;
 pub mod memory_repo;
 pub mod message_repo;

@@ -10,6 +10,10 @@ pub struct Fact {
     pub c: String,
     /// 归档类目：角色 / 地点 / 道具 / 事件 / 设定
     pub cat: String,
+    /// 模型抽到的原文引证（q）；B2 起随事实一起落盘，供回看原文
+    pub q: String,
+    /// 引证在书里的位置（`卷1#12`），由 runner 按消息快照回填；空 = 没定位到
+    pub q_ref: String,
 }
 
 /// 一条「话中」：角色说出口的话（承诺、声称、疑问），不等于事实。
@@ -98,6 +102,9 @@ const MAX_OBJECT: usize = 20;
 const MAX_RECAP_CHARS: usize = 80;
 /// 原文证据比对时只看 q 的前 8 个字。
 const MAX_QUOTE_HEAD: usize = 8;
+
+/// 落盘保留的引证原文上限。一句证据够回看原文即可，不必存整段对话。
+const MAX_QUOTE: usize = 48;
 
 /// 身体动作 / 性行为词表。
 ///
@@ -483,6 +490,8 @@ pub fn parse_card_with_claims(
                 o: clamp_chars(o, MAX_OBJECT),
                 t: ty.to_string(),
                 c: conf.to_string(),
+                q: clamp_chars(q, MAX_QUOTE),
+                q_ref: String::new(),
             };
             // 批内去重：同主体同客体同类型只留一条（保留置信更高的）
             match facts

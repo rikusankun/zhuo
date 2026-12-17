@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS memories (
     status       TEXT    NOT NULL DEFAULT 'stable',
     -- 顶掉本行的那条记忆 id
     superseded_by INTEGER,
+    -- 抽取时模型引用的原文一句（q 字段），空 = 当时没引证
+    evidence     TEXT    NOT NULL DEFAULT '',
+    -- 引证在书里的位置（卷1#12：第 1 卷、第 12 条消息），空 = 没定位到
+    evidence_ref TEXT    NOT NULL DEFAULT '',
     created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_memories_card ON memories(card_name, id);
@@ -150,6 +154,20 @@ CREATE TABLE IF NOT EXISTS extraction_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_extraction_jobs_status ON extraction_jobs(status, priority DESC, created_at);
 CREATE INDEX IF NOT EXISTS idx_extraction_jobs_card_chat ON extraction_jobs(card_name, chat_id, status);
+
+-- 注入台账（B2）：每轮喂给模型的每个条目一行。只记「喂了什么、多少字」，
+-- 不改提示词本身。只写日志，按会话保留最近 200 轮。
+CREATE TABLE IF NOT EXISTS injection_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    TEXT    NOT NULL,
+    round      INTEGER NOT NULL,
+    channel    TEXT    NOT NULL,
+    hit_key    TEXT    NOT NULL DEFAULT '',
+    title      TEXT    NOT NULL DEFAULT '',
+    chars      INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_injection_log_chat_round ON injection_log(chat_id, round);
 "#;
 
 /// 单会话库 schema：一条剧情一个文件，删除/损坏互不影响。
@@ -226,6 +244,8 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE memories ADD COLUMN fact_slot TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'stable'",
     "ALTER TABLE memories ADD COLUMN superseded_by INTEGER",
+    "ALTER TABLE memories ADD COLUMN evidence TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE memories ADD COLUMN evidence_ref TEXT NOT NULL DEFAULT ''",
 ];
 
 pub const INDEX_MIGRATIONS: &str = r#"

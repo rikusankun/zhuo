@@ -83,8 +83,9 @@ impl MemoryRepo {
         let mut insert_mem = tx.prepare(
             "INSERT INTO memories
                     (card_name, summary, source_round, source_message_id, source_chat_id,
-                     kind, confirmed, fact_key, freshness, valid_from, pointer, fact_slot)
-                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     kind, confirmed, fact_key, freshness, valid_from, pointer, fact_slot,
+                     evidence, evidence_ref)
+                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT DO NOTHING",
         )?;
         let mut insert_fts =
@@ -134,6 +135,8 @@ impl MemoryRepo {
                 row.valid_from.trim(),
                 row.pointer.trim(),
                 slot,
+                row.evidence.trim(),
+                row.evidence_ref.trim(),
             ])?;
             if n == 0 {
                 continue;
@@ -185,7 +188,8 @@ impl MemoryRepo {
         // confirmed = 0 的是模型没抄到原文证据的猜测：它留在笔记和面板里给人看，
         // 但不进提示词 —— 否则猜错的东西会被模型当成既定事实继续往下编。
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.summary, m.keywords, m.source_round, m.created_at
+            "SELECT m.id, m.summary, m.keywords, m.source_round, m.created_at,
+                    m.evidence, m.evidence_ref
              FROM memories_fts f
              JOIN memories m ON m.id = f.mem_id
              WHERE f.card_name = ?2 AND memories_fts MATCH ?1 AND m.confirmed = 1
@@ -200,6 +204,8 @@ impl MemoryRepo {
                 keywords: r.get(2)?,
                 source_round: r.get(3)?,
                 created_at: r.get(4)?,
+                evidence: r.get(5)?,
+                evidence_ref: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -318,7 +324,7 @@ impl MemoryRepo {
         limit: usize,
     ) -> Result<Vec<MemoryHit>> {
         let mut stmt = conn.prepare(
-            "SELECT id, summary, keywords, source_round, created_at
+            "SELECT id, summary, keywords, source_round, created_at, evidence, evidence_ref
              FROM memories WHERE card_name = ?1 AND status = 'stable'
              ORDER BY id DESC LIMIT ?2",
         )?;
@@ -329,8 +335,38 @@ impl MemoryRepo {
                 keywords: r.get(2)?,
                 source_round: r.get(3)?,
                 created_at: r.get(4)?,
+                evidence: r.get(5)?,
+                evidence_ref: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 按稳定事实键找一条生效记忆的出处（B2 面板「看原文」用）。
+    ///
+    /// `fact_key` 是检索命中项里的 `key`；找不到返回 None。
+    pub fn find_evidence(
+        conn: &Connection,
+        card_name: &str,
+        fact_key: &str,
+    ) -> Result<Option<MemoryHit>> {
+        let mut stmt = conn.prepare(
+            "SELECT id, summary, keywords, source_round, created_at, evidence, evidence_ref
+             FROM memories
+             WHERE card_name = ?1 AND fact_key = ?2 AND confirmed = 1 AND status = 'stable'
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(rusqlite::params![card_name, fact_key], |r| {
+            Ok(MemoryHit {
+                id: r.get(0)?,
+                summary: r.get(1)?,
+                keywords: r.get(2)?,
+                source_round: r.get(3)?,
+                created_at: r.get(4)?,
+                evidence: r.get(5)?,
+                evidence_ref: r.get(6)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
     }
 }

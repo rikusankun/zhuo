@@ -38,6 +38,8 @@ fn memory_payload(hits: &[MemoryHit]) -> Value {
             "keywords": hit.keywords,
             "source_round": hit.source_round,
             "confidence": hit.confidence(),
+            "evidence": hit.evidence,
+            "evidence_ref": hit.evidence_ref,
         })).collect::<Vec<_>>(),
     })
 }
@@ -108,6 +110,8 @@ pub async fn search_memories(
                 "source_round": hit.source_round,
                 "created_at": hit.created_at,
                 "confidence": hit.confidence(),
+                "evidence": hit.evidence,
+                "evidence_ref": hit.evidence_ref,
             })).collect::<Vec<_>>(),
         })),
         Ok(MemoryQuery::Search(hits)) => ok_json(memory_payload(&hits)),
@@ -152,6 +156,39 @@ pub async fn export_memories(
         "total": rows.len(),
         "memories": rows,
     }))
+}
+
+/// GET /api/memories/source?card=&key= —— 看一条检索命中记忆的出处（只读）
+///
+/// B2 面板「来源」：拿注入台账里的 `hit_key`（就是记忆的 fact_key），
+/// 回来给出模型当时引用的原文 `q`、它在书里的位置 `卷1#12` 与摘要。
+pub async fn memory_source(
+    State(st): State<ServerState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let key = st.card_key(&q.get("card").cloned().unwrap_or_default());
+    let fact_key = q.get("key").cloned().unwrap_or_default();
+    let fact_key = fact_key.trim();
+    if fact_key.is_empty() {
+        return bad_request("缺少 key（检索命中项的事实键）");
+    }
+    let result = with_memory_reader(&st, |store| {
+        store.find_memory_evidence(&key, fact_key)
+    });
+    match result {
+        Ok(Some(hit)) => ok_json(json!({
+            "ok": true,
+            "found": true,
+            "summary": hit.summary,
+            "display": hit.display_summary(),
+            "evidence": hit.evidence,
+            "evidence_ref": hit.evidence_ref,
+            "source_round": hit.source_round,
+            "created_at": hit.created_at,
+        })),
+        Ok(None) => ok_json(json!({"ok": true, "found": false})),
+        Err(e) => internal(format!("{e:#}")),
+    }
 }
 
 /// POST /api/summarize — manually trigger memory extraction.

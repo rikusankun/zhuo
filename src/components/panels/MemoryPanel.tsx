@@ -185,6 +185,11 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
               <div className="memory-item unsure" key={x.id}>
                 <p>{x.display ?? x.summary}<span className="memory-tag">待确认</span></p>
                 <small>{x.source_round ? `自动提取 #${x.source_round}` : '手动添加'} · {x.created_at.slice(11, 16)}</small>
+                {x.evidence && (
+                  <small className="memory-evidence">
+                    「{x.evidence}」{x.evidence_ref ? ` · ${x.evidence_ref}` : ''}
+                  </small>
+                )}
                 {removeMemory && (
                   <button className="memory-del" title="删除这条记忆" aria-label="删除这条记忆" onClick={() => removeMemory(x.id)}>
                     <Trash2 size={13} />
@@ -201,6 +206,11 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
               <div className="memory-item" key={x.id}>
                 <p>{x.display ?? x.summary}</p>
                 <small>{x.source_round ? `自动提取 #${x.source_round}` : '手动添加'} · {x.created_at.slice(11, 16)}</small>
+                {x.evidence && (
+                  <small className="memory-evidence">
+                    「{x.evidence}」{x.evidence_ref ? ` · ${x.evidence_ref}` : ''}
+                  </small>
+                )}
                 {removeMemory && (
                   <button className="memory-del" title="删除这条记忆" aria-label="删除这条记忆" onClick={() => removeMemory(x.id)}>
                     <Trash2 size={13} />

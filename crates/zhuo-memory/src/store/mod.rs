@@ -11,6 +11,7 @@ use crate::config::{INDEX_MIGRATIONS, MIGRATIONS, SCHEMA_SQL};
 use crate::types::MemoryRow;
 
 mod chats;
+mod injection;
 mod lore;
 mod memories;
 mod messages;

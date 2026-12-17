@@ -501,6 +501,33 @@ impl Vault {
         Ok(out)
     }
 
+    /// 某条消息落在哪一卷里（`正文/卷N.md` 的 `<!-- id:N ... -->` 块头）。
+    ///
+    /// 引证位置要写成 `卷1#12`：卷号从这里来，找不到（比如还没落盘）就按第 1 卷算。
+    pub fn volume_of_message(&self, book: &str, message_id: i64) -> usize {
+        let dir = self.book_dir(book).join(BODY_DIR);
+        let needle = format!("<!-- id:{message_id} ");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return 1;
+        };
+        let mut found: Option<usize> = None;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(n) = volume_of(&path) else {
+                continue;
+            };
+            if let Ok(text) = fs::read_to_string(&path) {
+                if text.contains(&needle) {
+                    found = Some(match found {
+                        Some(prev) => prev.min(n),
+                        None => n,
+                    });
+                }
+            }
+        }
+        found.unwrap_or(1)
+    }
+
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
     ///
     /// 写入前先做一次别名归一：同一类目里已有高度相似的笔记，就并进去，不另开一份。
@@ -1912,7 +1939,7 @@ fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<Strin
         }
         // 近义事实：同一件事的两种说法，合成信息量更大的那一条
         if let Some(i) = mem.iter().position(|k| {
-            is_canonical_fact_line(k) && near_same_fact(fact_body(k), body)
+            is_canonical_fact_line(k) && near_same_fact(&fact_body(k), &body)
         }) {
             if fact_is_richer(line, &mem[i]) {
                 let old = mem[i].clone();
@@ -1943,7 +1970,7 @@ fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<Strin
         }
         // 近义对上记忆区：信息更全就替换，否则并进已有的那条
         if let Some(i) = mem.iter().position(|k| {
-            is_canonical_fact_line(k) && near_same_fact(fact_body(k), body)
+            is_canonical_fact_line(k) && near_same_fact(&fact_body(k), &body)
         }) {
             if fact_is_richer(line, &mem[i]) {
                 let old = mem[i].clone();
@@ -2219,7 +2246,7 @@ fn promote_from_pending(text: &str, bullet: &str, line: &str) -> Option<String> 
     let mut hit = false;
     for l in pending.lines() {
         // 近义命中只认正规事实行：双链行不是「同一句话的另一种说法」
-        if fact_body(l) == want || (is_canonical_fact_line(l) && near_same_fact(fact_body(l), want))
+        if fact_body(l) == want || (is_canonical_fact_line(l) && near_same_fact(&fact_body(l), &want))
         {
             hit = true;
             continue;
@@ -2250,21 +2277,25 @@ fn promote_from_pending(text: &str, bullet: &str, line: &str) -> Option<String> 
     Some(out)
 }
 
-/// 事实行的正文：剥掉 `- [类型] ` 前缀与行尾 ` #类目` 标签。
+/// 事实行的正文：剥掉 `- [类型] ` 前缀、行尾 ` #类目` 标签与 `@证:` 引证尾巴。
 /// 搬运模型经常把同一条事实换个类型再报一遍（`苏菲 效力于 主角` 依次被标成
 /// 关系 / 身份 / 立场），而整行去重比的是带上类型标签的完整字符串，那种重复
 /// 拦不住，库里就堆满同一句话。去重只认正文本体。
-fn fact_body(line: &str) -> &str {
+///
+/// 引证尾巴也不参与比对：同一条事实开/关 `ZHUO_MEMORY_PROOF` 只是多了一段
+/// 出处标记，不该因此被当成新的一条再写一遍。
+fn fact_body(line: &str) -> String {
     let s = line.trim();
     let s = s.strip_prefix("- ").unwrap_or(s).trim();
     let s = match s.strip_prefix('[') {
         Some(rest) => rest.split_once("] ").map_or(s, |(_, body)| body.trim()),
         None => s,
     };
-    match s.rfind(" #") {
+    let s = match s.rfind(" #") {
         Some(i) => s[..i].trim(),
         None => s,
-    }
+    };
+    split_proof(s).0.trim().to_string()
 }
 
 /// 事实行 → 记忆表正文：保留 `[类型] ` 前缀，只去掉行尾的 ` #类目` 标签。
@@ -2360,7 +2391,7 @@ fn contains_near_fact(text: &str, line: &str) -> bool {
         .filter(|l| l.trim_start().starts_with("- ") && is_canonical_fact_line(l))
         .any(|l| {
             let have = fact_body(l);
-            have != want && near_same_fact(have, want)
+            have != want && near_same_fact(&have, &want)
         })
 }
 
@@ -2382,4 +2413,5 @@ mod tests;
 
 pub use chunks::{chunk_chat_markdown, VaultChunk, CHUNK_MAX_CHARS};
 use format::*;
-pub use format::{parse_markdown, strip_wikilinks};
+pub use format::{attach_proof, parse_markdown, strip_wikilinks};
+pub(crate) use format::split_proof;

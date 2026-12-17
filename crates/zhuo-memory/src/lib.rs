@@ -31,6 +31,7 @@ pub use lore_engine::activated_entries_internal;
 pub use repositories::{
     chat_repo::ChatRepo,
     extraction_job_repo::{ExtractionJob, ExtractionJobRepo, JobStatus},
+    injection_repo::InjectionRepo,
     lore_repo::LoreRepo,
     memory_repo::MemoryRepo,
     message_repo::MessageRepo,
@@ -41,6 +42,7 @@ pub use repositories::{
 pub use retrieval::{fuse_lanes, search_prompt_context, LANE_TOP_K, MAX_HITS, RRF_K};
 pub use store::MemoryStore;
 pub use types::{
-    normalized_key, ChatRecord, LoreEntry, MemoryHit, MemoryRow, PromptHit, UNCERTAIN_TAG,
+    normalized_key, ChatRecord, InjectionEntry, InjectionLogRow, LoreEntry, MemoryHit, MemoryRow,
+    PromptHit, UNCERTAIN_TAG,
 };
 pub use vault::{strip_wikilinks, Vault, VaultChunk};

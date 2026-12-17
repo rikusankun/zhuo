@@ -186,7 +186,7 @@ pub async fn run_extraction(
     let raw = call_summary_model(st, &msgs, max_tokens, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, facts, claims, recap) =
+    let (summary, fallback, mut facts, claims, recap) =
         match parse_card_with_claims(&raw, &transcript, &known_cats, claim_split) {
             Some(parsed) => {
                 report_card_quality(card, &parsed);
@@ -220,6 +220,9 @@ pub async fn run_extraction(
     if fallback {
         tracing::warn!("[summarize] {card}: 本次走纯文本回退");
     }
+    // B2 引证定位：每条事实的原文证据 q 落在哪条消息、哪一卷（`卷1#12`）。
+    // 定位不到就留空——宁可不写位置，也不瞎指一条。
+    attach_quote_refs(st, &book, &snapshot, &mut facts);
 
     // 5) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
     //
@@ -309,13 +312,47 @@ pub(crate) fn memory_rows(facts: &[Fact], recap: &str, stamp: &str) -> Vec<Memor
         };
         // 主语和客体都进关键词：玩家可能只提到其中一侧
         let keywords = format!("{} {}", subject, fact.o.trim());
-        rows.push(MemoryRow::from_line(&body, confirmed, keywords));
+        rows.push(
+            MemoryRow::from_line(&body, confirmed, keywords)
+                .with_evidence(fact.q.trim(), fact.q_ref.trim()),
+        );
     }
     let recap = recap.trim();
     if !recap.is_empty() {
         rows.push(MemoryRow::batch_summary(format!("提要：{recap}")));
     }
     rows
+}
+
+/// 把每条事实的原文证据 q 对应到快照里的哪条消息、哪一卷，回填 `q_ref`。
+///
+/// 认 q 的前 8 个字（与校验置信度用的同一把尺）；同句出现多次取离现在最近的那条。
+fn attach_quote_refs(
+    st: &ServerState,
+    book: &str,
+    snapshot: &[(i64, Msg)],
+    facts: &mut [Fact],
+) {
+    if book.trim().is_empty() || snapshot.is_empty() {
+        return;
+    }
+    let vault = st.hub.vault();
+    for fact in facts.iter_mut() {
+        let q = fact.q.trim();
+        if q.is_empty() {
+            continue;
+        }
+        let head: String = q.chars().take(8).collect();
+        if head.is_empty() {
+            continue;
+        }
+        let Some((msg_id, _)) = snapshot.iter().rev().find(|(_, m)| m.content.contains(&head))
+        else {
+            continue;
+        };
+        let volume = vault.volume_of_message(book, *msg_id);
+        fact.q_ref = format!("卷{volume}#{msg_id}");
+    }
 }
 
 /// 把一张卡片里的「话中」摊成入库行：`kind = 'claim'`、`fact_key` 带 `claim:` 前缀、
@@ -335,7 +372,10 @@ pub(crate) fn claim_rows(claims: &[Claim], _stamp: &str) -> Vec<MemoryRow> {
             format!("{body} {UNCERTAIN_TAG}")
         };
         let keywords = format!("{} {}", s, c.o.trim());
-        rows.push(MemoryRow::claim(body, confirmed, keywords));
+        rows.push(
+            MemoryRow::claim(body, confirmed, keywords)
+                .with_evidence(c.q.trim(), ""),
+        );
     }
     rows
 }
@@ -474,7 +514,7 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact], claims: &
         // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查。
         // 会变的状态事实由 `auto_tag_line` 补 `@于<今天>`：笔记是真相源，
         // 索引能重建，标记丢了就再也补不回来，所以必须在落盘这一层盖上。
-        let line = zhuo_memory::freshness::auto_tag_line(
+        let tagged = zhuo_memory::freshness::auto_tag_line(
             &format!(
                 "[{}] {} {} {} #{}",
                 fact.t,
@@ -485,6 +525,13 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact], claims: &
             ),
             &stamp,
         );
+        // B2 引证标记：开关打开才把 `@证:<位置>「<原文>」` 写进笔记，
+        // 这样 vault rebuild（从笔记重读）之后引证仍在。默认关，笔记逐字节不变。
+        let line = if crate::config::env_truthy(crate::config::ENV_MEMORY_PROOF) {
+            zhuo_memory::vault::attach_proof(&tagged, &fact.q_ref, &fact.q)
+        } else {
+            tagged
+        };
         queue.push(PendingNote {
             book: book.clone(),
             category: category.to_string(),
