@@ -90,6 +90,9 @@ pub struct Turn {
     pub prompt_chars: usize,
     pub estimated_tokens: usize,
     pub history_count: usize,
+    /// 本轮提示词的分块占用（系统提示 / 前情提要 / 历史对话 …）。
+    /// 只往前端报，不影响请求体。
+    pub blocks: Vec<crate::services::context::assembly::BlockUsage>,
     /// 落库时保存的「玩家原话」（display_message 优先）
     pub input: String,
     pub regenerate: bool,
@@ -110,6 +113,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
         prompt_chars,
         estimated_tokens,
         history_count,
+        blocks,
         input,
         regenerate,
         model,
@@ -131,8 +135,34 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
         }
     }
 
+    // 上下文总窗口：跟 ollama 的 num_ctx / 设置里的 context_tokens 同一个数，
+    // 面板上「填了多少 / 总共多少」才和模型实际看到的一致。
+    // 上下文总窗口：本地 Ollama 不填时按 num_ctx 默认 4096，其它通道按本机预算 3072。
+    // 提示词可用上限 = 窗口 − 生成预留，再封进 MAX_PROMPT_TOKENS（与 budget_chars 同一套）。
+    let window_tokens = connection
+        .context_tokens
+        .unwrap_or_else(|| {
+            if connection.provider == "ollama" {
+                4096
+            } else {
+                crate::prompt::SERVER_CONTEXT_TOKENS as u32
+            }
+        }) as usize;
+    let budget_tokens = window_tokens
+        .saturating_sub(crate::prompt::GENERATION_RESERVE_TOKENS)
+        .min(crate::prompt::MAX_PROMPT_TOKENS);
+
     let _ = tx.send(
-        prompt_payload(&prompt_hits, prompt_chars, estimated_tokens, history_count).to_string(),
+        prompt_payload(
+            &prompt_hits,
+            prompt_chars,
+            estimated_tokens,
+            history_count,
+            &blocks,
+            window_tokens,
+            budget_tokens,
+        )
+        .to_string(),
     );
 
     let native = uses_native_ollama(&connection, st.ollama_native);
@@ -337,6 +367,9 @@ fn prompt_payload(
     prompt_chars: usize,
     estimated_tokens: usize,
     history_messages: usize,
+    blocks: &[crate::services::context::assembly::BlockUsage],
+    window_tokens: usize,
+    budget_tokens: usize,
 ) -> serde_json::Value {
     serde_json::json!({
         "memory_hits": hits.iter().map(|hit| serde_json::json!({
@@ -347,5 +380,20 @@ fn prompt_payload(
         "prompt_chars": prompt_chars,
         "estimated_tokens": estimated_tokens,
         "history_messages": history_messages,
+        // 上下文填充明细：窗口多大、提示词预算多大、各块占多少、给生成留了多少。
+        // 数字来自本机估算（汉字约 1 字 1 token，拉丁约 4 字符 1 token）；
+        // 真正的服务端用量随后由 `usage` 事件补上。
+        "context": {
+            "window_tokens": window_tokens,
+            "budget_tokens": budget_tokens,
+            "reserve_tokens": crate::prompt::GENERATION_RESERVE_TOKENS,
+            "input_tokens": estimated_tokens,
+            "prompt_chars": prompt_chars,
+            "blocks": blocks.iter().map(|b| serde_json::json!({
+                "label": b.label,
+                "chars": b.chars,
+                "tokens": b.tokens,
+            })).collect::<Vec<_>>(),
+        },
     })
 }

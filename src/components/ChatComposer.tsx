@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Square, Send, Image as ImageIcon, X as XIcon, Cpu } from 'lucide-react';
+import type { ContextUsage } from '../api/sse';
 import { usePersona } from '../hooks/useConnectionContext';
 
 export type ChatComposerProps = {
@@ -14,6 +15,8 @@ export type ChatComposerProps = {
   promptChars: number | null;
   promptTokens: number | null;
   usage: number | null;
+  /** 本轮上下文填充明细：窗口多大、各块各占多少 token。 */
+  contextUsage?: ContextUsage | null;
   loreHits: (text: string) => import('../api/client').Lore[];
   connection?: { provider?: string; base_url?: string; model?: string; context_tokens?: number | null };
 };
@@ -35,10 +38,12 @@ export function ChatComposer({
   promptChars,
   promptTokens,
   usage,
+  contextUsage,
   connection,
 }: ChatComposerProps) {
   const { persona } = usePersona();
   const [images, setImages] = useState<{ url: string; mime: string }[]>([]);
+  const [ctxOpen, setCtxOpen] = useState(false);
 
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -66,11 +71,86 @@ export function ChatComposer({
       setImages([]);
     }
   }, [input, images]);
-  // 与后端 budget_chars 保持一致：context_tokens * 62 / 100，下限 1200
-  const budgetChars = Math.max(1200, Math.floor(((connection?.context_tokens ?? 4096) * 62) / 100));
+  // 提示词预算与后端 prompt::budget_chars 对齐：窗口 − 生成预留 512，封顶 2560 token，
+  // 再按 1.45 字/token 折成字符上限。条形图的分母用「提示词预算」而不是模型总窗口，
+  // 这样「填了多少」直接对应「还能不能再塞」。
+  const ctx = contextUsage;
+  const windowTokens = ctx?.window_tokens ?? (connection?.context_tokens ?? 3072);
+  const budgetTokens = ctx?.budget_tokens ?? Math.min(Math.max(windowTokens - 512, 0), 2560);
+  const budgetChars = Math.max(1200, Math.floor((budgetTokens * 100) / 145));
+  const usedTokens = ctx ? Math.min(ctx.input_tokens, budgetTokens) : 0;
+  const freeTokens = ctx ? Math.max(0, budgetTokens - usedTokens) : 0;
+  const usedPct = budgetTokens ? (usedTokens / budgetTokens) * 100 : 0;
+  const share = (tokens: number) => (budgetTokens ? `${(tokens / budgetTokens) * 100}%` : '0%');
+
   return (
     <div className="composer-wrap">
-      {(promptChars !== null || usage) && (
+      {ctx && (
+        <div className="ctx-meter">
+          <button
+            type="button"
+            className="ctx-head"
+            onClick={() => setCtxOpen(v => !v)}
+            aria-expanded={ctxOpen}
+            title="这一轮到底塞了什么、各占多少 token"
+          >
+            <span className="ctx-title">上下文</span>
+            <span className="ctx-bar">
+              {ctx.blocks.map((b, i) => (
+                <i
+                  key={b.label}
+                  className={`ctx-seg seg-${i % 6}`}
+                  style={{ width: share(b.tokens) }}
+                  title={`${b.label}：${b.tokens} tokens`}
+                />
+              ))}
+              <i
+                className="ctx-seg seg-free"
+                style={{ width: share(freeTokens) }}
+                title={`预算内还空着：${freeTokens} tokens`}
+              />
+            </span>
+            <span className="ctx-num">
+              {usedTokens.toLocaleString()} / {budgetTokens.toLocaleString()} tok
+            </span>
+            <span className={`ctx-pct ${usedPct > 90 ? 'hot' : ''}`}>{usedPct.toFixed(0)}%</span>
+            {usage ? <span className="ctx-real">服务端实报 {usage}</span> : null}
+            <span className="ctx-toggle">{ctxOpen ? '收起' : '明细'}</span>
+          </button>
+          {ctxOpen && (
+            <div className="ctx-detail">
+              {ctx.blocks.map((b, i) => (
+                <div className="ctx-row" key={b.label}>
+                  <i className={`ctx-dot seg-${i % 6}`} />
+                  <span className="ctx-row-label">{b.label}</span>
+                  <span className="ctx-row-chars">{b.chars.toLocaleString()} 字</span>
+                  <span className="ctx-row-tokens">{b.tokens.toLocaleString()} tok</span>
+                  <span className="ctx-row-pct">{share(b.tokens)}</span>
+                </div>
+              ))}
+              <div className="ctx-row muted">
+                <i className="ctx-dot seg-free" />
+                <span className="ctx-row-label">预算内还空着</span>
+                <span className="ctx-row-chars">—</span>
+                <span className="ctx-row-tokens">{freeTokens.toLocaleString()} tok</span>
+                <span className="ctx-row-pct">{share(freeTokens)}</span>
+              </div>
+              <div className="ctx-foot">
+                <div>
+                  提示词 {promptChars ?? ctx.prompt_chars ?? 0} 字（上限 {budgetChars} 字） · 模型窗口{' '}
+                  {windowTokens.toLocaleString()} tok · 回复预留 {ctx.reserve_tokens} tok
+                </div>
+                <div>
+                  {usage
+                    ? `本轮服务端实报 ${usage} tokens（输入 + 输出，以上为发出前的本机估算）`
+                    : '服务端真实用量等这轮回复结束'}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {!ctx && (promptChars !== null || usage) && (
         <div className="usage">
           {promptChars !== null && (
             <>

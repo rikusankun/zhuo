@@ -8,7 +8,18 @@ use crate::prompt::{
     minimal_system_prompt, prompt_chars, retrieval_block,
 };
 use crate::services::context::view::ChatView;
-use zhuo_llm::Msg;
+use zhuo_llm::{estimate_tokens, Msg};
+
+/// 一块上下文占了多少：给前端画「本轮上下文填充条」用。
+///
+/// 只做统计，不参与拼装——改这里不会让提示词多一个字。
+#[derive(Debug, Clone)]
+pub struct BlockUsage {
+    /// 中文标签，直接显示在面板上（系统提示 / 前情提要 / 历史对话 …）
+    pub label: &'static str,
+    pub chars: usize,
+    pub tokens: usize,
+}
 
 /// 组装结果，附带日志与预算校验需要的统计量。
 pub struct AssembledPrompt {
@@ -27,6 +38,9 @@ pub struct AssembledPrompt {
     /// 命中的轮次才带检索块。日志里两个数分开记，免得「检索有结果但提示词里没有」
     /// 被当成「记忆没生效」。
     pub retrieval_chars: usize,
+    /// 分块占用（系统提示 / 角色状态 / 前情提要 / 实体档案 / 久远旧事 /
+    /// 检索命中 / 历史对话 / 本轮输入）。给前端画填充条，不含图片附件。
+    pub blocks: Vec<BlockUsage>,
 }
 
 /// 组装本轮 prompt。超出预算返回给前端看的错误。
@@ -182,14 +196,129 @@ pub fn build_with(
         ));
     }
 
+    // 分块计量：只读最终发出去的 messages，所以各块字数相加等于 prompt_chars，
+    // 不会把被截掉的 system / 背景 / 老历史也算进去。
+    let estimated_tokens = estimate_prompt_tokens(&messages);
+    let blocks = measure_blocks(&messages, message);
+
     Ok(AssembledPrompt {
-        estimated_tokens: estimate_prompt_tokens(&messages),
+        estimated_tokens,
         messages,
         chars,
         history_count,
         examples: examples.len(),
         retrieval_chars,
+        blocks,
     })
+}
+
+/// 从最终发出去的 `messages` 里量出每一块占了多少。
+///
+/// 不按拼装前的源文本量：`assemble_rag_messages_with_budget` 会把 system 截短、
+/// 把背景块按份额封顶、把早期历史裁短；按源文本量会和真正发出去的提示词对不上。
+/// 这里只读 `messages`、不改它，所以各块字数相加恰好等于 [`prompt_chars`]。
+fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
+    let Some(last) = messages.last() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(&'static str, usize, usize)> = Vec::new();
+    let push = |found: &mut Vec<(&'static str, usize, usize)>, label: &'static str, text: &str| {
+        let chars = text.chars().count();
+        if chars > 0 {
+            found.push((label, chars, estimate_tokens(text)));
+        }
+    };
+
+    if let Some(system) = messages.first().filter(|m| m.role == "system") {
+        push(&mut found, "系统提示", system.content.as_str());
+    }
+    if messages.len() >= 2 {
+        let middle = &messages[1..messages.len() - 1];
+        if !middle.is_empty() {
+            let joined = middle
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let chars = middle
+                .iter()
+                .map(|m| m.content.chars().count())
+                .sum::<usize>();
+            found.push(("历史对话", chars, estimate_tokens(&joined)));
+        }
+    }
+
+    // 最后一条 user 消息 = 背景资料（可选） + "\n\n" + 本轮输入
+    let tail = format!("\n\n{input}");
+    if last.content.as_str() == input {
+        push(&mut found, "本轮输入", input);
+    } else if last.content.ends_with(tail.as_str()) {
+        let ctx = &last.content[..last.content.len() - tail.len()];
+        push(&mut found, "本轮输入", input);
+        if !ctx.is_empty() {
+            const MARKERS: [(&str, &str); 5] = [
+                ("【前情提要】", "前情提要"),
+                ("【实体档案】", "实体档案"),
+                ("【久远旧事】", "久远旧事"),
+                ("[检索到的设定与记忆]", "检索命中"),
+                ("[当前状态]", "角色状态"),
+            ];
+            let mut positions: Vec<(usize, &'static str)> = MARKERS
+                .iter()
+                .filter_map(|(marker, label)| ctx.find(*marker).map(|pos| (pos, *label)))
+                .collect();
+            positions.sort_by_key(|(pos, _)| *pos);
+            let mut accounted_chars = 0usize;
+            let mut accounted_tokens = 0usize;
+            for (i, (pos, label)) in positions.iter().enumerate() {
+                let end = positions.get(i + 1).map_or(ctx.len(), |(p, _)| *p);
+                let segment = &ctx[*pos..end];
+                let chars = segment.chars().count();
+                if chars > 0 {
+                    accounted_chars += chars;
+                    let tokens = estimate_tokens(segment);
+                    accounted_tokens += tokens;
+                    found.push((*label, chars, tokens));
+                }
+            }
+            // 背景抬头、块间空行等零碎单独记一笔，保证总字数对得上
+            let overhead_chars = ctx.chars().count().saturating_sub(accounted_chars);
+            if overhead_chars > 0 {
+                let overhead_tokens = estimate_tokens(ctx).saturating_sub(accounted_tokens);
+                found.push(("格式与分隔", overhead_chars, overhead_tokens));
+            }
+        }
+    } else {
+        // 输入被预算截短过（少见）：不硬拆，整条都算本轮输入
+        push(&mut found, "本轮输入（含背景）", last.content.as_str());
+    }
+
+    const ORDER: [&str; 10] = [
+        "系统提示",
+        "角色状态",
+        "前情提要",
+        "实体档案",
+        "久远旧事",
+        "检索命中",
+        "历史对话",
+        "本轮输入",
+        "本轮输入（含背景）",
+        "格式与分隔",
+    ];
+    ORDER
+        .iter()
+        .filter_map(|label| {
+            found
+                .iter()
+                .copied()
+                .find(|entry| entry.0 == *label)
+                .map(|entry| BlockUsage {
+                    label: entry.0,
+                    chars: entry.1,
+                    tokens: entry.2,
+                })
+        })
+        .collect()
 }
 
 /// 一条消息的指纹：前 48 字 + 总字数。够区分不同的历史条目，又不占内存。

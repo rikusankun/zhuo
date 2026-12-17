@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isApiError, type Chat, type ChatInput, type Message, type RegexScript } from '../api/client';
-import { consumeChatStream } from '../api/sse';
+import { consumeChatStream, type ContextUsage } from '../api/sse';
 import { applyRegex } from '../lib/regex';
 import { useToast } from './useToast';
 import type { HookReturn } from './types';
@@ -15,6 +15,8 @@ export type UseConversationData = {
   usage: number | null;
   promptChars: number | null;
   promptTokens: number | null;
+  /** 本轮上下文填充明细（窗口 / 各块 token / 生成预留）。 */
+  contextUsage: ContextUsage | null;
   /** 正在流入的最新一段文字。单独存放，避免每个 token 都把整段历史重渲染一遍。 */
   streamText: string;
   abort: React.MutableRefObject<AbortController | null>;
@@ -53,6 +55,7 @@ export function useConversation(
   const [usage, setUsage] = useState<number | null>(null);
   const [promptChars, setPromptChars] = useState<number | null>(null);
   const [promptTokens, setPromptTokens] = useState<number | null>(null);
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [streamText, setStreamText] = useState<string>('');
   // 被重生成替换掉的旧回复，按消息 id 存：{ "12": ["旧版1", "旧版2"] }
   const [swipes, setSwipes] = useState<Record<string, string[]>>({});
@@ -311,6 +314,7 @@ export function useConversation(
       setUsage(null); 
       setPromptChars(null); 
       setPromptTokens(null);
+      setContextUsage(null);
       streamRef.current = '';
       setStreamText('');
       
@@ -337,6 +341,7 @@ export function useConversation(
         
         if (typeof event.prompt_chars === 'number') setPromptChars(event.prompt_chars);
         if (typeof event.estimated_tokens === 'number') setPromptTokens(event.estimated_tokens);
+        if (event.context) setContextUsage(event.context);
         
         if (typeof event.token === 'string') {
           received = true;
@@ -487,7 +492,7 @@ export function useConversation(
   return {
     data: { 
       chats, chatId, messages, input, busy, loading, 
-      usage, promptChars, promptTokens, streamText, abort 
+      usage, promptChars, promptTokens, contextUsage, streamText, abort 
     },
     actions: { 
       setInput, newChat, deleteChat, renameChat, selectChat, send, regenerate,

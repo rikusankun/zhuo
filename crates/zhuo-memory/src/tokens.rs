@@ -20,7 +20,7 @@
 //! 整体偏高是故意的：注入块 token 是**硬顶**，宁可估多（少注入一点），
 //! 也不要估少（真 token 顶穿）。p05 那侧的负偏差集中在 ASCII 密集的短句上，
 //! 注入块里中文为主，实际风险更低。实测 60 个真实注入块：0 块低估，
-//! 整体 +11.8%，最坏的一块也是高估 +5.2%（见 docs/M2-检索回放-20261208.md）。
+//! 整体 +11.8%，最坏的一块也是高估 +5.2%（见 `tools/token-calibration/README.md`）。
 //!
 //! # 门禁口径（`crates/zhuo-server/src/injection_measure.rs`）
 //!
@@ -123,7 +123,7 @@ enum CharClass {
 /// 注意 **ASCII 空白算符号**（0.75），不是 ASCII（0.20）——
 /// 校准脚本 `grid.py` 的 `classify()` 把空白算 ASCII（0.20），
 /// 两边差着一截：这就是脚本侧语料偏差（+7.6%）与生产侧注入块偏差（+11.8%）
-/// 差出 4 个点的原因。见 `docs/M2-检索回放-20261208.md`。
+/// 差出 4 个点的原因。见 `tools/token-calibration/README.md`。
 fn class_of(ch: char) -> CharClass {
     let c = ch as u32;
     if (0x4E00..=0x9FFF).contains(&c)

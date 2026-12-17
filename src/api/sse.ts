@@ -1,3 +1,16 @@
+/** 提示词里的一块：多少字、折成多少 token。 */
+export type ContextBlock = { label: string; chars: number; tokens: number };
+
+/** 本轮上下文填充明细：窗口多大、用了多少、给生成留了多少、各块占多少。 */
+export type ContextUsage = {
+  window_tokens: number;
+  budget_tokens: number;
+  reserve_tokens: number;
+  input_tokens: number;
+  prompt_chars?: number;
+  blocks: ContextBlock[];
+};
+
 export type ChatEvent = {
   token?: string;
   processed?: string;
@@ -6,6 +19,7 @@ export type ChatEvent = {
   prompt_chars?: number;
   estimated_tokens?: number;
   usage?: { total_tokens?: number };
+  context?: ContextUsage;
 };
 
 /** Decode complete SSE events, including split UTF-8 and a final frame without a newline. */

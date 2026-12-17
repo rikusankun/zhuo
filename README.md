@@ -12,6 +12,8 @@
 
 不需要云端账号，不需要 Docker，也没有桌面壳。装好 Rust 和 Ollama，`cargo run -p zhuo-server` 一条命令把服务开起来，浏览器打开 `http://127.0.0.1:1120` 就是完整界面——前端产物由后端直接托管，**运行时不需要 Node**。只有改前端源码时才需要 Node 工具链。
 
+> 文档入口：[`docs/README.md`](docs/README.md)。想先看整个项目现在长什么样，读 [`docs/架构总览.md`](docs/架构总览.md)；要知道做到哪了，读 [`docs/进度.md`](docs/进度.md)。
+
 ## 当前状态
 
 一句话：**MVP 闭环已跑通，底层设计收口中。** 下表只写实际验证过的，没验证的不写。
@@ -30,7 +32,7 @@
 | Obsidian 笔记合规 | ✅ | 新笔记带 `date` / `ai-first` / `## For future agent` 前置摘要；正文里的 `[[链接]]` 收进 frontmatter `relations`；老笔记启动时自动补齐，只加不改、幂等 |
 | 向量召回 | — | 暂时不打算做：jieba + FTS5 的词面检索在当前语料规模够用 |
 
-最后验证：2026-12-10，`cargo test --workspace` 全量通过、`clippy -D warnings` 干净；待办与门禁现状见 `docs/进度.md`。
+最后验证：2026-12-10，`cargo test --workspace` 全量通过、`clippy -D warnings` 干净；2026-12-18 新增「上下文填充条」（前端 `tsc --noEmit` 与 `vite build` 通过，Rust 侧改动待有 cargo 的机器复跑测试）；待办与门禁现状见 `docs/进度.md`。
 
 ## 目录
 
@@ -131,7 +133,7 @@ characters: ["苏菲"]
 ---
 ```
 
-`messages` / `end` 每轮对话结束后由程序刷新，所以「最近在写哪本」「哪本三十天没动」这类统计不用额外维护。现成的六个查询语句见 [`docs/obsidian-dataview.md`](docs/obsidian-dataview.md)。
+`messages` / `end` 每轮对话结束后由程序刷新，所以「最近在写哪本」「哪本三十天没动」这类统计不用额外维护；正文文件的 frontmatter 自带 `type / book / chat / volume / start / end / messages / characters`，在 Obsidian 里装上 Dataview 就能直接查。
 
 ### 旧库迁移
 
@@ -376,19 +378,22 @@ cargo test --workspace
 
 前后端契约由 `crates/zhuo-server/src/contract_tests.rs` 守着：`cargo test` 会比对「后端路由表 ↔ client.ts 里出现的路径」和「请求 DTO 字段 ↔ TS 类型字段」，两边对不上直接红。响应类型目前是即席 `json!`，所以还没到「全量生成 TS」那一步，只锁住了最容易漂移的两处。
 
-架构层面已确认的问题（`chat` handler 过长、全局锁作用域、配置双源、传输层分叉）与分批整改计划、验收标准写在 [`docs/architecture-remediation.md`](docs/architecture-remediation.md)，改之前先看那份。
+架构现状（四个 crate、一轮对话链路、数据落点、上下文填充条）写在 [`docs/架构总览.md`](docs/架构总览.md)；下一步的目标态与执行批次写在 [`docs/记忆架构V2.md`](docs/记忆架构V2.md)，改之前先看那两份。
 
 ## 项目结构
 
 ```text
 src/                         React 前端
-src/api/                     前端 HTTP API 客户端
-design/                      单文件说明页（记忆架构、体验流程、UI 概念）
-docs/                        开发笔记、Dataview 查询示例、架构整改方案
-scripts/                     本地开发启动脚本
+src/api/                     前端 HTTP API 客户端与 SSE 解析
+docs/                        文档（入口 docs/README.md；现状 docs/架构总览.md；进度 docs/进度.md）
+docs/design/                 单文件设计稿与架构图快照（记忆架构、体验流程、UI 概念、运行时架构）
+docs/archive/                只读归档（质量阶段报告、旧版知识总览）
+tools/                       运维与校准脚本（书童备份、状态快照、token 校准）
+scripts/                     本地开发启动脚本（后端、EverOS、llama-server）
+tests/                       前端纯逻辑单测
 crates/zhuo-server/          Axum HTTP 服务和 API 路由
 crates/zhuo-server/src/routes/ 按领域组织的 HTTP handlers（connection/cards/chat/chats/history/state/memory/vault/compatibility）
-crates/zhuo-server/src/services/ 领域 service（记忆提取、提要重建、世界书）
+crates/zhuo-server/src/services/ 领域 service（记忆提取、提要重建、世界书、EverOS 旁挂）
 crates/zhuo-server/src/services/context/ 一轮对话的读/拼/写三段（view/assembly/generate/persist）
 crates/zhuo-server/src/services/summarize/ 后台提取：runner 编排、prompts 提示词、card 事实卡片解析、recap 前情提要
 crates/zhuo-server/src/providers/ 厂商请求映射（Anthropic / Google）：只拼 URL/头/体，不碰 HTTP
@@ -396,7 +401,7 @@ crates/zhuo-server/src/system_prompt.rs 系统提示词生成
 crates/zhuo-server/src/static_files.rs 前端产物托管（dist/ 直出、SPA 回退、Content-Type）
 crates/zhuo-server/src/lore_injector.rs 世界书注入、检索块与状态渲染
 crates/zhuo-server/src/history_formatter.rs RAG 消息组装与长度预算控制
-crates/zhuo-llm/              模型服务请求与流式响应
+crates/zhuo-llm/              模型服务请求与流式响应（唯一传输层）
 crates/zhuo-memory/           SQLite 会话、记忆与设置存储
 crates/zhuo-memory/src/vault/ Markdown 库：mod.rs 书目/正文/设定/笔记账本，format.rs 纯文本工具，tests.rs 用例
 crates/zhuo-memory/src/lib.rs 仅保留 mod + pub use
@@ -485,7 +490,7 @@ interface HookReturn<TData, TActions> {
 | 组件 | 文件 | 职责 |
 |------|------|------|
 | `ChatView` | `src/components/ChatView.tsx` | 消息列表、空状态、滚动到底部 |
-| `ChatComposer` | `src/components/ChatComposer.tsx` | 输入框、发送/中止、提示词字数提示 |
+| `ChatComposer` | `src/components/ChatComposer.tsx` | 输入框、发送/中止、上下文填充条（token 预算占比与分块明细） |
 | `Sidebar` | `src/components/Sidebar.tsx` | 左侧边栏容器，组合子组件 |
 | `CharacterList` | `src/components/CharacterList.tsx` | 角色卡搜索、列表、导入、删除 |
 | `ChatList` | `src/components/ChatList.tsx` | 对话会话列表、新建、重命名、删除 |

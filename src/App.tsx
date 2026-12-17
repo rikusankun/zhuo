@@ -49,7 +49,7 @@ function AppContent() {
     persona: { name: activePersona.name, description: activePersona.description },
     lore_entries: lore,
   }), [activePersona.name, activePersona.description, lore]);
-  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat } } = useConversation(cardId, context, regexScripts);
+  const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, contextUsage, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat } } = useConversation(cardId, context, regexScripts);
   const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, evolveNotes, exportMemory } } = useMemory(cardId, chatId);
 
   const [summarizing, setSummarizing] = useState(false);
@@ -194,7 +194,7 @@ function AppContent() {
         <ChatComposer 
           input={input} setInput={setInput} busy={busy} loading={loading} 
           cardId={cardId} chatId={chatId} send={send} abort={abort} 
-          promptChars={promptChars} promptTokens={promptTokens} usage={usage} 
+          promptChars={promptChars} promptTokens={promptTokens} usage={usage} contextUsage={contextUsage} 
           loreHits={contextLoreHits} 
           connection={connection}
         />

@@ -774,3 +774,34 @@ body,.app-shell,.left-sidebar,.main-stage{font-family:var(--font-sans)}
 .message.user .message-content{text-align:left}
 .message-meta strong,.message.user .message-meta strong,.active-character strong{font-weight:500}
 .brand strong,.empty-chat h1,.sheet-head strong,.sheet-brand strong{font-weight:600}
+/* 上下文填充条：把这一轮塞进提示词的东西按 token 占比画出来 */
+.ctx-meter{margin:0 0 7px;font-size:11px;color:#8b8e9b}
+.ctx-head{width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid #262832;border-radius:9px;background:#14151b;color:inherit;cursor:pointer;font:inherit}
+.ctx-head:hover{border-color:#3a3d4b}
+.ctx-title{flex:0 0 auto;color:#9a9db0;letter-spacing:.06em}
+.ctx-bar{flex:1;min-width:60px;height:8px;display:flex;overflow:hidden;border-radius:4px;background:#22242d}
+.ctx-seg{height:100%;display:block;transition:width .25s ease}
+.ctx-seg.seg-0{background:#7c63d8}
+.ctx-seg.seg-1{background:#4f9fdd}
+.ctx-seg.seg-2{background:#45b7a0}
+.ctx-seg.seg-3{background:#c9a24a}
+.ctx-seg.seg-4{background:#c4719f}
+.ctx-seg.seg-5{background:#8f9bb3}
+.ctx-seg.seg-reserve{background:repeating-linear-gradient(45deg,#4a4d5c 0 3px,#2c2e37 3px 6px)}
+.ctx-num{flex:0 0 auto;color:#c9cbd6;font-variant-numeric:tabular-nums}
+.ctx-pct{flex:0 0 auto;color:#7f8290;font-variant-numeric:tabular-nums}
+.ctx-pct.hot{color:#ffb5bd}
+.ctx-real{flex:0 0 auto;color:#54c995}
+.ctx-toggle{flex:0 0 auto;margin-left:auto;color:#6e56cf;opacity:.9}
+.ctx-detail{margin-top:5px;padding:7px 9px;display:grid;gap:3px;border:1px solid #262832;border-radius:9px;background:#111218}
+.ctx-row{display:flex;align-items:center;gap:7px;font-variant-numeric:tabular-nums}
+.ctx-row.muted{color:#6a6d7b}
+.ctx-dot{width:8px;height:8px;flex:0 0 auto;border-radius:2px}
+.ctx-dot.seg-free{background:#22242d;border:1px solid #333644}
+.ctx-row-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctx-row-chars{flex:0 0 74px;text-align:right;color:#7f8290}
+.ctx-row.muted .ctx-row-chars{color:#5c5f6c}
+.ctx-row-tokens{flex:0 0 78px;text-align:right}
+.ctx-row-pct{flex:0 0 48px;text-align:right;color:#7f8290}
+.ctx-foot{margin-top:4px;padding-top:5px;border-top:1px dashed #2a2c37;color:#6a6d7b;line-height:1.5}
+.ctx-seg.seg-free{background:#1e2029}

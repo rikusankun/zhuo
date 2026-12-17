@@ -121,6 +121,7 @@ pub async fn chat(State(st): State<ServerState>, Json(req): Json<ChatRequest>) -
             prompt_chars: assembled.chars,
             estimated_tokens: assembled.estimated_tokens,
             history_count: assembled.history_count,
+            blocks: assembled.blocks,
             messages: assembled.messages,
             view,
         },
