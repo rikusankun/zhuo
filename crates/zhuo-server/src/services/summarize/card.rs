@@ -12,10 +12,26 @@ pub struct Fact {
     pub cat: String,
 }
 
+/// 一条「话中」：角色说出口的话（承诺、声称、疑问），不等于事实。
+///
+/// 关掉 `ZHUO_CLAIM_SPLIT` 时永远为空，旧行为不变。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Claim {
+    pub s: String,
+    pub r: String,
+    pub o: String,
+    /// 原文引证（小模型抄的原话）
+    pub q: String,
+    /// 置信度：高 / 中（与事实同一套证据规则）
+    pub c: String,
+}
+
 /// 一张记忆卡片：若干事实 + 本段剧情推进 + 本轮被校验拦下的条目。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Card {
     pub facts: Vec<Fact>,
+    /// 角色说出口的话（`ZHUO_CLAIM_SPLIT` 开启时才解析，默认空）
+    pub claims: Vec<Claim>,
     pub recap: String,
     /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
     /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
@@ -348,6 +364,17 @@ pub fn parse_card(raw: &str, transcript: &str) -> Option<Card> {
 /// 全部事实被丢弃但 recap 仍可用时返回空事实卡片；
 /// 完全解析不出来返回 None（调用方走回退）。
 pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) -> Option<Card> {
+    parse_card_with_claims(raw, transcript, known, false)
+}
+
+/// 带话中话分离开关的解析：`claim_split=false` 时与 [`parse_card_with`] 逐字节等价
+/// （不看 `claims` 字段，也不改变任何拦截/置信判定）。
+pub fn parse_card_with_claims(
+    raw: &str,
+    transcript: &str,
+    known: &[(String, String)],
+    claim_split: bool,
+) -> Option<Card> {
     let v = extract_json(raw)?;
 
     let mut facts: Vec<Fact> = Vec::new();
@@ -471,6 +498,78 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
             }
         }
     }
+    // B1 话中话分离：只有开关打开时才读 `claims`；关着时整段不存在，
+    // 模型即便回了 claims 也被忽略，旧卡片解析结果逐字节不变。
+    let mut claims: Vec<Claim> = Vec::new();
+    if claim_split {
+        if let Some(arr) = v.get("claims").and_then(|x| x.as_array()) {
+            for item in arr.iter().take(6) {
+                let s = item.get("s").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let r = item.get("r").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let line = format!("{s} {r} {o}").trim().to_string();
+                if s.is_empty() || o.is_empty() {
+                    rejected.push(Rejected {
+                        reason: "empty",
+                        line,
+                    });
+                    continue;
+                }
+                let s = canonical_actor(s);
+                let o = canonical_actor(o);
+                let s = s.as_str();
+                let o = o.as_str();
+                if mentions_body(&line) {
+                    rejected.push(Rejected {
+                        reason: "body",
+                        line,
+                    });
+                    continue;
+                }
+                if shape_is_broken(s, r, o) {
+                    rejected.push(Rejected {
+                        reason: "shape",
+                        line,
+                    });
+                    continue;
+                }
+                if echoes_prompt([s, r, o, q]) {
+                    rejected.push(Rejected {
+                        reason: "echo",
+                        line,
+                    });
+                    continue;
+                }
+                let s_seen = name_seen(s, transcript);
+                if !s_seen && !name_seen(o, transcript) {
+                    rejected.push(Rejected {
+                        reason: "invented",
+                        line,
+                    });
+                    continue;
+                }
+                // 话中的证据规则比事实松一档：只要说话人真在，且原话对得上，
+                // 「说出口的内容」可以不是原文逐字（比如转述「会回来」）。
+                let q_head: String = q.chars().take(MAX_QUOTE_HEAD).collect();
+                let has_proof = !q_head.is_empty() && transcript.contains(&q_head) && s_seen;
+                let claim = Claim {
+                    s: clamp_chars(s, MAX_SUBJECT),
+                    r: clamp_chars(r, 8),
+                    o: clamp_chars(o, MAX_OBJECT),
+                    q: clamp_chars(q, 48),
+                    c: if has_proof { "高" } else { "中" }.to_string(),
+                };
+                if !claims
+                    .iter()
+                    .any(|c| c.s == claim.s && c.r == claim.r && c.o == claim.o)
+                {
+                    claims.push(claim);
+                }
+            }
+        }
+    }
+
     let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
@@ -481,6 +580,7 @@ pub fn parse_card_with(raw: &str, transcript: &str, known: &[(String, String)]) 
     }
     Some(Card {
         facts,
+        claims,
         recap,
         rejected,
     })
@@ -496,6 +596,10 @@ pub fn render_card(card: &Card) -> String {
         } else {
             lines.push(format!("{} {} {}（{}）{}", f.s, f.r, f.o, f.t, mark));
         }
+    }
+    for c in &card.claims {
+        let mark = if c.c == "中" { "〔待确认〕" } else { "" };
+        lines.push(format!("[话] {} {} {}（话中）{}", c.s, c.r, c.o, mark));
     }
     if !card.recap.is_empty() {
         lines.push(format!("提要：{}", card.recap));
@@ -849,5 +953,27 @@ mod tests {
         assert_eq!(card.facts.len(), 1, "提示词里的话不该变成事实");
         assert_eq!(card.facts[0].s, "苏菲");
         assert_eq!(card.rejected[0].reason, "echo");
+    }
+
+    #[test]
+    fn claim_split_is_opt_in_and_never_turns_claims_into_facts() {
+        // 「我会回来的」只是角色说出口的话，不是已发生的事实。
+        let trans = "苏菲：我会回来的。";
+        let raw = r#"{"recap":"苏菲说她还会回来。","facts":[],"claims":[{"s":"苏菲","r":"说","o":"会回来","q":"我会回来的"}]}"#;
+        let on = parse_card_with_claims(raw, trans, &[], true).unwrap();
+        assert!(on.facts.is_empty(), "话中不能进事实：{:?}", on.facts);
+        assert_eq!(on.claims.len(), 1);
+        assert_eq!(on.claims[0].s, "苏菲");
+        assert_eq!(on.claims[0].o, "会回来");
+        assert_eq!(on.claims[0].c, "高");
+        let rendered = render_card(&on);
+        assert!(rendered.contains("[话] 苏菲 说 会回来"), "{rendered}");
+        assert!(!rendered.contains("（事件）"), "话中不该伪装成事实类型");
+
+        // 开关关着：claims 被整段忽略，与旧解析结果一致
+        let off = parse_card_with_claims(raw, trans, &[], false).unwrap();
+        assert!(off.claims.is_empty());
+        assert!(off.facts.is_empty());
+        assert_eq!(render_card(&off), "提要：苏菲说她还会回来。");
     }
 }

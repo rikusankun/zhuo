@@ -75,6 +75,21 @@ impl MemoryRow {
         }
     }
 
+    /// 一条「话中」：角色说出口的话（承诺、声称、疑问），不是发生的事实。
+    ///
+    /// `kind = 'claim'`，`fact_key` 带 `claim:` 前缀，不进 FTS、永不参与槽位顶替。
+    pub fn claim(summary: impl Into<String>, confirmed: bool, keywords: impl Into<String>) -> Self {
+        Self {
+            summary: summary.into(),
+            kind: "claim",
+            confirmed,
+            keywords: keywords.into(),
+            freshness: crate::freshness::Freshness::Timeless,
+            valid_from: String::new(),
+            pointer: String::new(),
+        }
+    }
+
     pub fn batch_summary(summary: impl Into<String>) -> Self {
         Self {
             summary: summary.into(),
@@ -116,8 +131,14 @@ impl MemoryRow {
     ///
     /// 只做精确比对（不含近义）：写入时同批重放要幂等，近义合并交给
     /// 实体笔记那一层（`vault::near_same_fact`），两处职责不要混。
+    /// 话中加 `claim:` 前缀，与同字面的事实永不互相顶替。
     pub fn key(&self) -> String {
-        normalized_key(&self.summary)
+        let k = normalized_key(&self.summary);
+        if self.kind == "claim" {
+            format!("claim:{k}")
+        } else {
+            k
+        }
     }
 }
 

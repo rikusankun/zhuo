@@ -6,9 +6,11 @@ use zhuo_memory::{MemoryRow, UNCERTAIN_TAG};
 
 use crate::state::ServerState;
 
-use super::card::{parse_card_with, render_card, Card, Fact};
+use super::card::{parse_card_with_claims, render_card, Card, Claim, Fact};
 use super::model::{call_recap_model, call_summary_model};
-use super::prompts::{extract_prompt, quote_lines, recap_prompt, EXTRACT_SYSTEM_LEGACY};
+use super::prompts::{
+    claim_split_enabled, extract_prompt_with, quote_lines, recap_prompt, EXTRACT_SYSTEM_LEGACY,
+};
 use super::recap::{clean_recap, looks_like_transcript};
 use super::summary::extract_summary;
 
@@ -169,7 +171,8 @@ pub async fn run_extraction(
     // `主角 温柔地对待 苏菲` 两次都判成事件，条数反而从 5 掉到 3，还多花 4-6 秒。
     // 类型判不准的根因不在步数，是模型看不到这句话在整个故事里的位置。
     // 但 q 这个「原文证据」机制是实收益，所以保留，收进单步。
-    let msgs = extract_prompt(&transcript, &entities);
+    let claim_split = claim_split_enabled();
+    let msgs = extract_prompt_with(&transcript, &entities, claim_split);
     // 手动「立即整理」是用户明确指令：只避开正在生成的回复，不再多等 6 秒安静
     let wait = if force {
         crate::services::summarize::model::BusyWait::Idle
@@ -179,21 +182,23 @@ pub async fn run_extraction(
     // 320 是「5 条事实 + 一句话提要」的单行 JSON 实测上限（约 260 token），留一点余量。
     // 原来给 512，模型会拿多出来的额度写缩进和空行 —— 生成时间直接翻倍，
     // 而缩进对解析毫无用处（serde 不认缩进，只认逗号）。
-    let raw = call_summary_model(st, &msgs, 320, wait).await?;
+    let max_tokens = if claim_split { 560 } else { 320 };
+    let raw = call_summary_model(st, &msgs, max_tokens, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, facts, recap) = match parse_card_with(&raw, &transcript, &known_cats) {
-        Some(parsed) => {
-            report_card_quality(card, &parsed);
-            let rendered = render_card(&parsed);
-            if rendered.trim().is_empty() {
-                // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
-                st.hub.mark_processed(chat_id, upto_id)?;
-                return Ok(None);
+    let (summary, fallback, facts, claims, recap) =
+        match parse_card_with_claims(&raw, &transcript, &known_cats, claim_split) {
+            Some(parsed) => {
+                report_card_quality(card, &parsed);
+                let rendered = render_card(&parsed);
+                if rendered.trim().is_empty() {
+                    // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
+                    st.hub.mark_processed(chat_id, upto_id)?;
+                    return Ok(None);
+                }
+                (rendered, false, parsed.facts, parsed.claims, parsed.recap)
             }
-            (rendered, false, parsed.facts, parsed.recap)
-        }
-        None => {
+            None => {
             let head: String = raw.chars().take(80).collect();
             tracing::warn!("[summarize] {card}: 卡片不可解析，回退纯文本: {head:?}");
             let legacy = format!(
@@ -203,15 +208,15 @@ pub async fn run_extraction(
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
             let raw2 = call_summary_model(st, &msgs, 512, wait).await?;
             match extract_summary(&raw2) {
-                Some(s) => (s, true, Vec::new(), String::new()),
+                Some(s) => (s, true, Vec::new(), Vec::new(), String::new()),
                 None => {
                     let head: String = raw2.chars().take(80).collect();
                     tracing::warn!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
                     return Ok(None);
                 }
             }
-        }
-    };
+            }
+        };
     if fallback {
         tracing::warn!("[summarize] {card}: 本次走纯文本回退");
     }
@@ -220,7 +225,11 @@ pub async fn run_extraction(
     //
     // 一条事实一行入库（提要单独一行）。以前是把 `render_card` 的整段塞进一行，
     // 检索命中一条就把整批事实连同〔待确认〕一起塞进提示词。
-    let rows = memory_rows(&facts, &recap, &zhuo_memory::freshness::today());
+    let stamp = zhuo_memory::freshness::today();
+    let mut rows = memory_rows(&facts, &recap, &stamp);
+    if claim_split && !claims.is_empty() {
+        rows.extend(claim_rows(&claims, &stamp));
+    }
     let (inserted, total_rows) = {
         let hub = &st.hub;
         if hub.with_chat(chat_id, |c| c.unprocessed(snapshot.len()))? != snapshot {
@@ -263,7 +272,11 @@ pub async fn run_extraction(
     // 一旦某一轮把记忆行提交了、笔记却因为目录写失败等原因没落成，
     // 之后重跑永远补不上 —— 「两个月零落盘」就有这一半原因。
     // `append_entity_fact` 自己按整行去重，重复调用只会多读一次文件，不会写出重复内容。
-    write_entity_notes(st, chat_id, &facts);
+    if claim_split {
+        write_entity_notes(st, chat_id, &facts, &claims);
+    } else {
+        write_entity_notes(st, chat_id, &facts, &[]);
+    }
     Ok(Some(summary))
 }
 
@@ -301,6 +314,28 @@ pub(crate) fn memory_rows(facts: &[Fact], recap: &str, stamp: &str) -> Vec<Memor
     let recap = recap.trim();
     if !recap.is_empty() {
         rows.push(MemoryRow::batch_summary(format!("提要：{recap}")));
+    }
+    rows
+}
+
+/// 把一张卡片里的「话中」摊成入库行：`kind = 'claim'`、`fact_key` 带 `claim:` 前缀、
+/// 不进 FTS，也不参与事实的近似去重与槽位顶替。
+pub(crate) fn claim_rows(claims: &[Claim], _stamp: &str) -> Vec<MemoryRow> {
+    let mut rows = Vec::with_capacity(claims.len());
+    for c in claims {
+        let s = c.s.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let body = format!("[话] {} {} {}", s, c.r.trim(), c.o.trim().trim_end_matches('。'));
+        let confirmed = c.c != "中";
+        let body = if confirmed {
+            body
+        } else {
+            format!("{body} {UNCERTAIN_TAG}")
+        };
+        let keywords = format!("{} {}", s, c.o.trim());
+        rows.push(MemoryRow::claim(body, confirmed, keywords));
     }
     rows
 }
@@ -399,11 +434,11 @@ fn save_pending(st: &ServerState, chat_id: &str, notes: &[PendingNote]) {
 /// 为什么要有队列：游标在调用本函数之前就推进了，一旦这步写失败，
 /// 那批事实只留在记忆表里、Obsidian 里永远没有，重跑也补不上——
 /// 「两个月零落盘」的另一半原因就是这个。
-fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
+fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact], claims: &[Claim]) {
     let stamp = zhuo_memory::freshness::today();
     // 先取上轮欠的，再拼本轮新的；两边都按行去重，重复调用不会写重
     let mut queue: Vec<PendingNote> = load_pending(st, chat_id);
-    if facts.is_empty() && queue.is_empty() {
+    if facts.is_empty() && queue.is_empty() && claims.is_empty() {
         return;
     }
     let Ok(Some(meta)) = st.hub.with_chat(chat_id, |c| c.meta()) else {
@@ -512,4 +547,40 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact]) {
     }
     retry.truncate(MAX_PENDING_NOTES);
     save_pending(st, chat_id, &retry);
+
+    // 话中（B1）：只写 `## 话中`，永不进 `## 记忆`；中置信的进 `## 待确认`。
+    if !claims.is_empty() {
+        let index = vault.entity_index(&book);
+        for claim in claims {
+            let s = claim.s.trim();
+            if s.is_empty() {
+                continue;
+            }
+            let category = index
+                .iter()
+                .find(|(name, _)| name == s)
+                .map(|(_, cat)| cat.clone())
+                .unwrap_or_else(|| "角色".to_string());
+            let line = format!(
+                "[话] {} {} {} #{}",
+                s,
+                claim.r.trim(),
+                claim.o.trim().trim_end_matches('。'),
+                category
+            );
+            let written = if claim.c == "中" {
+                vault.append_entity_pending(
+                    &book,
+                    &category,
+                    s,
+                    &format!("{line} {UNCERTAIN_TAG}"),
+                )
+            } else {
+                vault.append_entity_claim(&book, &category, s, &line)
+            };
+            if let Err(e) = written {
+                tracing::warn!("[vault] 话中落盘失败(已跳过): {e:#}");
+            }
+        }
+    }
 }

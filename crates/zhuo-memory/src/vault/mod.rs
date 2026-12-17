@@ -140,6 +140,9 @@ pub struct EntityNote {
     pub name: String,
     /// `## 记忆` 区的行，形如 `[关系] 苏菲 效力于 主角 #角色`
     pub memory: Vec<String>,
+    /// `## 话中` 区的行：角色说出口的话（`ZHUO_CLAIM_SPLIT` 打开后才会有）
+    #[serde(default)]
+    pub claims: Vec<String>,
     /// `## 待确认` 区的行
     pub pending: Vec<String>,
     /// `## 演化` 区的行：这篇笔记被合并 / 纠错 / 晋升过的轨迹
@@ -415,14 +418,15 @@ impl Vault {
                 let Ok(text) = fs::read_to_string(&p) else {
                     continue;
                 };
-                let (memory, pending) = split_note_facts(&text);
-                if memory.is_empty() && pending.is_empty() {
+                let (memory, claims, pending) = split_note_sections(&text);
+                if memory.is_empty() && claims.is_empty() && pending.is_empty() {
                     continue;
                 }
                 out.push(EntityNote {
                     category: cat.to_string(),
                     name: stem.to_string(),
                     memory,
+                    claims,
                     pending,
                     evolution: split_note_evolution(&text),
                 });
@@ -554,6 +558,58 @@ impl Vault {
         }
         let body = format!(
             "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。状态类事实带 `@于日期`，读到较早日期请以后一条为准；带 `@源:…` 的以出处原文为准。\n\n## 记忆\n\n{}\n",
+            crate::freshness::today(),
+            escape(book),
+            escape(&category_dir),
+            escape(&category_dir),
+            escape(&name),
+            escape(&name),
+            name,
+            escape(book),
+            escape(category),
+            escape(&name),
+            bullet
+        );
+        self.write_entity_note(&path, &name, body)?;
+        self.remember_note(book, &mut state, key)?;
+        Ok(true)
+    }
+
+    /// 把一条「话中」追加到实体笔记的 `## 话中` 区块（老笔记没有这一段就新建）。
+    ///
+    /// 与 `append_entity_fact` 完全分开：话中只进 `## 话中`，永不进 `## 记忆`、
+    /// 永不进 FTS；同一句话重复写会被整行去重拦下。返回 false = 已存在 / 已墓碑。
+    pub fn append_entity_claim(
+        &self,
+        book: &str,
+        category: &str,
+        name: &str,
+        line: &str,
+    ) -> Result<bool> {
+        let line = line.trim();
+        let name = name.trim();
+        if name.is_empty() || line.is_empty() {
+            return Ok(false);
+        }
+        let (category_dir, name, stem, path) = self.entity_target(book, category, name);
+        let key = format!("{category_dir}/{stem}");
+        let mut state = self.read_state(book);
+        if state.deleted.iter().any(|k| k == &key) {
+            return Ok(false);
+        }
+        let bullet = format!("- {line}");
+        if path.is_file() {
+            let text = fs::read_to_string(&path)?;
+            if text.lines().any(|l| l.trim() == bullet) {
+                return Ok(false);
+            }
+            let next = insert_claim_line(&text, &bullet);
+            self.write_entity_note(&path, &name, next)?;
+            self.remember_note(book, &mut state, key)?;
+            return Ok(true);
+        }
+        let body = format!(
+            "---\ndate: {}\ntype: entity\nai-first: true\nbook: \"{}\"\ncategory: \"{}\"\ntags: [\"entity\", \"{}\", \"{}\"]\nname: \"{}\"\naliases: []\n---\n\n# {}\n\n## For future agent\n本页是《{}》里的{}实体「{}」：记它的身份、关系与状态。`## 记忆` 是发生过的事；`## 话中` 只是角色说出口的话，不等于事实。\n\n## 记忆\n\n## 话中\n\n{}\n",
             crate::freshness::today(),
             escape(book),
             escape(&category_dir),
@@ -2032,9 +2088,16 @@ fn replace_section(text: &str, heading: &str, lines: &[String]) -> String {
 /// 行首的 `- ` 丢掉，留下的正文和写入时传进去的 `line` 完全一致 ——
 /// 前端拿它回来点「确认」时能原样喂回 `append_entity_fact`。
 fn split_note_facts(text: &str) -> (Vec<String>, Vec<String>) {
+    let (memory, _claims, pending) = split_note_sections(text);
+    (memory, pending)
+}
+
+/// 把笔记正文按 `## 记忆` / `## 话中` / `## 待确认` 拆成三组。
+fn split_note_sections(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut memory = Vec::new();
+    let mut claims = Vec::new();
     let mut pending = Vec::new();
-    // 0 = 区块外，1 = 记忆区，2 = 待确认区
+    // 0 = 区块外，1 = 记忆区，2 = 待确认区，3 = 话中区
     let mut target = 0u8;
     for line in text.lines() {
         let t = line.trim_end();
@@ -2042,6 +2105,7 @@ fn split_note_facts(text: &str) -> (Vec<String>, Vec<String>) {
             target = match t {
                 "## 记忆" => 1,
                 "## 待确认" => 2,
+                CLAIM_SECTION => 3,
                 _ => 0,
             };
             continue;
@@ -2061,17 +2125,47 @@ fn split_note_facts(text: &str) -> (Vec<String>, Vec<String>) {
         if !body.starts_with('[') && body.contains("[[") {
             continue;
         }
-        if target == 1 {
-            memory.push(body.to_string());
-        } else {
-            pending.push(body.to_string());
+        match target {
+            1 => memory.push(body.to_string()),
+            2 => pending.push(body.to_string()),
+            _ => claims.push(body.to_string()),
         }
     }
-    (memory, pending)
+    (memory, claims, pending)
+}
+
+/// 从实体笔记全文里读出 `## 话中` 区的行（给注入层用）。
+pub fn split_claims(text: &str) -> Vec<String> {
+    split_note_sections(text).1
 }
 
 /// 待确认事实的二级标题：单独一块，不和「记忆」里的确定事实混在一起。
 const PENDING_SECTION: &str = "## 待确认";
+
+/// 话中区块的二级标题（B1）。
+const CLAIM_SECTION: &str = "## 话中";
+
+/// 把一行话中插到 `## 话中` 下；老笔记没有这段，就建在 `## 待确认` 前面
+///（保持「记忆 → 话中 → 待确认」的固定版式），连待确认也没有就接在文末。
+fn insert_claim_line(text: &str, bullet: &str) -> String {
+    if text.lines().any(|l| l.trim_end() == CLAIM_SECTION) {
+        return insert_under_section(text, CLAIM_SECTION, bullet);
+    }
+    if let Some(pos) = text.find(PENDING_SECTION) {
+        let (head, tail) = text.split_at(pos);
+        let mut out = String::with_capacity(text.len() + bullet.len() + 32);
+        out.push_str(head.trim_end());
+        out.push_str("\n\n");
+        out.push_str(CLAIM_SECTION);
+        out.push_str("\n\n");
+        out.push_str(bullet);
+        out.push('\n');
+        out.push('\n');
+        out.push_str(tail);
+        return out;
+    }
+    insert_under_section(text, CLAIM_SECTION, bullet)
+}
 
 /// 把一行补到指定 `##` 区块末尾；文件里没这个区块就在尾部新建一个。
 ///

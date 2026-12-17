@@ -147,8 +147,10 @@ impl MemoryRepo {
             if !slot.is_empty() && row.confirmed {
                 supersede.execute(rusqlite::params![card_name, slot, memory_id])?;
             }
-            // 待确认的不进 FTS：它不该被检索出来，也就没必要占索引
-            if !row.confirmed {
+            // 待确认的不进 FTS：它不该被检索出来，也就没必要占索引。
+            // 话中（kind='claim'）同理：角色说出口的话不是事实，永不进检索/提示词；
+            // 提要（kind='summary'）照旧进索引。
+            if !row.confirmed || row.kind == "claim" {
                 continue;
             }
             let index = seg(&format!("{body} {}", row.keywords.trim()));

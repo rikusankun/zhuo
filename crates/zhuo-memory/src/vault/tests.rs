@@ -1497,3 +1497,35 @@ fn evolve_promotes_pending_that_matches_confirmed() {
     assert!(!notes[0].evolution.is_empty(), "演化轨迹要能被列表接口读到");
     let _ = fs::remove_dir_all(&p);
 }
+
+/// B1：话中只进 `## 话中`，绝不进 `## 记忆`；重复写幂等。
+#[test]
+fn claims_stay_in_claim_section_and_never_touch_memory() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_claims_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "钟表匠";
+    assert!(vault
+        .append_entity_fact(book, "角色", "苏菲", "[身份] 苏菲 是 钟表店学徒 #角色")
+        .unwrap());
+    assert!(vault
+        .append_entity_claim(book, "角色", "苏菲", "[话] 苏菲 说 会回来 #角色")
+        .unwrap());
+    // 再写一次同一句应被去重拦下
+    assert!(!vault
+        .append_entity_claim(book, "角色", "苏菲", "[话] 苏菲 说 会回来 #角色")
+        .unwrap());
+    let notes = vault.list_entity_notes(book);
+    let sufei = notes.iter().find(|n| n.name == "苏菲").unwrap();
+    assert_eq!(sufei.memory.len(), 1, "话中不能混进记忆区：{:?}", sufei.memory);
+    assert!(!sufei.memory.iter().any(|l| l.contains("会回来")));
+    assert_eq!(sufei.claims.len(), 1);
+    assert!(sufei.claims[0].contains("[话] 苏菲 说 会回来"));
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("## 话中"), "{text}");
+    assert_eq!(split_claims(&text).len(), 1);
+    let _ = fs::remove_dir_all(&p);
+}

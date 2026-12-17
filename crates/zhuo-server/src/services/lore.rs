@@ -155,6 +155,22 @@ pub fn entity_block(
     limit: usize,
     max_chars: usize,
 ) -> Option<String> {
+    let include_claims = crate::config::env_truthy(crate::config::ENV_INJECT_CLAIMS);
+    entity_block_with(vault, book, query, limit, max_chars, include_claims)
+}
+
+/// 实体档案（显式开关版，测试与回放用这个，不读进程环境）。
+///
+/// `include_claims=true` 时把笔记 `## 话中` 的行也塞进来，每条前面固定加
+/// 「（说过，未证实）」（契约 R9）；`false` 时输出与 B1 之前逐字节一致。
+pub fn entity_block_with(
+    vault: &zhuo_memory::vault::Vault,
+    book: &str,
+    query: &str,
+    limit: usize,
+    max_chars: usize,
+    include_claims: bool,
+) -> Option<String> {
     const STOP: [&str; 10] = [
         "什么", "怎么", "一下", "这个", "那个", "我们", "他们", "自己", "现在", "还是",
     ];
@@ -239,6 +255,15 @@ pub fn entity_block(
                 in_memory = false;
             }
             if in_memory && line.starts_with("- ") && body.lines().count() < 8 {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        // B1：话中只进提示词、永远是「说过，未证实」，且必须排在记忆之后。
+        if include_claims {
+            for line in zhuo_memory::vault::split_claims(&text).iter().take(4) {
+                body.push_str("（说过，未证实）");
+                body.push_str("- ");
                 body.push_str(line);
                 body.push('\n');
             }
@@ -486,5 +511,29 @@ mod tests {
         assert_eq!(lore[0].triggers, "灵根");
         assert!(lore[0].source_key.starts_with("vault:苏菲18:"));
         assert_eq!(lore[0].scan_depth, Some(2));
+    }
+
+    /// B1 契约 R9：话中只在开关打开时进提示词，且每条必须带「（说过，未证实）」。
+    #[test]
+    fn claims_are_injected_only_when_enabled_and_always_marked_unverified() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_lore_claims_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::vault::Vault::new(&p);
+        vault.ensure().unwrap();
+        let book = "钟表匠";
+        vault
+            .append_entity_fact(book, "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+            .unwrap();
+        vault
+            .append_entity_claim(book, "角色", "苏菲", "[话] 苏菲 说 会回来 #角色")
+            .unwrap();
+
+        let off = entity_block_with(&vault, book, "苏菲会回来吗？", 2, 800, false).unwrap();
+        assert!(!off.contains("会回来"), "关着时不注入话中：{off}");
+        let on = entity_block_with(&vault, book, "苏菲会回来吗？", 2, 800, true).unwrap();
+        assert!(on.contains("（说过，未证实）"), "{on}");
+        assert!(on.contains("[话] 苏菲 说 会回来"), "{on}");
+        let _ = std::fs::remove_dir_all(&p);
     }
 }

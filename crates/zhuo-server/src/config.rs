@@ -4,6 +4,26 @@
 use crate::state::ServerState;
 use serde::{Deserialize, Serialize};
 
+/// 环境变量开关是否为真：`1/true/on/yes`（大小写不敏感），其余或没设都是假。
+///
+/// 记忆架构 V2 的批次开关全走这里，默认全部关闭——关掉时行为与引入前逐字节一致。
+pub(crate) fn env_truthy(key: &str) -> bool {
+    matches!(
+        std::env::var(key)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+/// 话中话分离（B1）：解析 `claims` 并写进实体笔记的 `## 话中`。默认关。
+pub(crate) const ENV_CLAIM_SPLIT: &str = "ZHUO_CLAIM_SPLIT";
+
+/// 话中是否进提示词（B1 注入侧）。默认关。
+pub(crate) const ENV_INJECT_CLAIMS: &str = "ZHUO_INJECT_CLAIMS";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionSettings {
     #[serde(default = "default_provider")]

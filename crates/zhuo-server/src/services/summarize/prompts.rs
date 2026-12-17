@@ -24,6 +24,24 @@ pub(crate) const RECAP_TAGS: [&str; 8] = [
     "摘要：",
 ];
 
+/// 话中话分离（B1）的额外提示词：只在 `ZHUO_CLAIM_SPLIT=1` 时拼在 `EXTRACT_SYSTEM` 后面。
+/// 关着时提示词与引入前逐字节一致。
+pub(crate) const EXTRACT_CLAIMS_ADDON: &str = "\n\n12. 另加一个 claims 数组，只记角色说出口的话、答应、声称、疑问（例如「我会回来」「我答应你」），格式 {\"s\":\"说话人\",\"r\":\"说\",\"o\":\"说出口的内容\",\"q\":\"原话\"}；这些不算 facts，不要写进 facts。没有就输出空数组 []。整个 JSON 仍压成一行，结构为 {\"recap\":\"一句话\",\"facts\":[...],\"claims\":[...]}。";
+
+/// 话中话分离开关（默认关）。
+pub(crate) fn claim_split_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_CLAIM_SPLIT)
+}
+
+/// 带话中话分离开关的提取 prompt 组装。`false` 时与旧 `extract_prompt` 完全相同。
+pub(crate) fn extract_prompt_with(transcript: &str, entities: &[String], claim_split: bool) -> Vec<Msg> {
+    if !claim_split {
+        return extract_prompt(transcript, entities);
+    }
+    let system = format!("{EXTRACT_SYSTEM}{EXTRACT_CLAIMS_ADDON}");
+    prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
+}
+
 /// 组装提取 prompt。要点：
 /// 1. 不用 `[user]/[assistant]` 这类形似 chat 模板的前缀——小模型会把它当对话续写；
 /// 2. 指令放在 transcript **之后**——小模型对结尾 token 的注意力更强；
@@ -132,5 +150,18 @@ mod tests {
     fn quote_lines_strips_speaker_prefixes() {
         let out = quote_lines("[user] 你好\n[assistant] 欢迎");
         assert_eq!(out, "· 你好\n· 欢迎");
+    }
+
+    #[test]
+    fn claim_split_prompt_is_opt_in_and_byte_identical_when_off() {
+        let off = extract_prompt_with("苏菲：我会回来的。", &[], false);
+        let plain = extract_prompt("苏菲：我会回来的。", &[]);
+        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(off[1].content, plain[1].content);
+
+        let on = extract_prompt_with("苏菲：我会回来的。", &[], true);
+        assert!(on[0].content.starts_with(EXTRACT_SYSTEM));
+        assert!(on[0].content.contains("claims"));
+        assert!(on[0].content.contains("不算 facts"));
     }
 }
