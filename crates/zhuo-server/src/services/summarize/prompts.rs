@@ -51,14 +51,47 @@ pub(crate) fn extract_prompt_with(transcript: &str, entities: &[String], claim_s
     extract_prompt_with_all(transcript, entities, claim_split, false)
 }
 
-/// 带话中 / 线索两个开关的提取 prompt 组装（B3）。两个都是 `false` 时与旧 `extract_prompt` 逐字节一致。
+/// 关系账本开关（B4，默认关）。
+pub(crate) fn relations_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_RELATIONS)
+}
+
+/// 关系（B4）的额外提示词：编号接在当前最后一条后面（12 = 只有基础，13 = 多了 claims 或 threads，14 = 多了 claims + threads）。
+pub(crate) fn relations_addon(number: usize, claim_split: bool, threads: bool) -> String {
+    let mut keys = vec!["\"recap\":\"一句话\"", "\"facts\":[...]"];
+    if claim_split {
+        keys.push("\"claims\":[...]");
+    }
+    if threads {
+        keys.push("\"threads\":[...]");
+    }
+    keys.push("\"relations\":[...]");
+    format!(
+        "\n\n{number}. 另加一个 relations 数组，只记人与人之间的情感状态词变化：每项格式 {{\"a\":\"苏菲\",\"b\":\"陆山君\",\"w\":[{{\"word\":\"信任\",\"level\":\"高\"}}]}}。word 只能是 信任、依赖、亲近、敬畏、戒备、敌意、愧疚、亏欠、疏远、爱慕、恐惧、怜悯 之一，level 只能是 低、中、高；一对最多 6 个词。这些不算 facts，不要写进 facts。没有就输出 []。整个 JSON 结构为 {{{}}}。",
+        keys.join(",")
+    )
+}
+
+/// 带话中 / 线索两个开关的提取 prompt 组装（B3 单测用）。两个都是 `false` 时与旧 `extract_prompt` 逐字节一致。
+#[cfg(test)]
 pub(crate) fn extract_prompt_with_all(
     transcript: &str,
     entities: &[String],
     claim_split: bool,
     threads: bool,
 ) -> Vec<Msg> {
-    if !claim_split && !threads {
+    extract_prompt_with_features(transcript, entities, claim_split, threads, false)
+}
+
+/// 带话中 / 线索 / 关系三个开关的提取 prompt 组装（B4）。全 `false` 时与旧 `extract_prompt` 逐字节一致。
+pub(crate) fn extract_prompt_with_features(
+    transcript: &str,
+    entities: &[String],
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+) -> Vec<Msg> {
+    if !claim_split && !threads && !relations {
         return extract_prompt(transcript, entities);
     }
     let mut system = String::from(EXTRACT_SYSTEM);
@@ -71,6 +104,10 @@ pub(crate) fn extract_prompt_with_all(
         } else {
             EXTRACT_THREADS_ADDON
         });
+    }
+    if relations {
+        let number = 12 + usize::from(claim_split) + usize::from(threads);
+        system.push_str(&relations_addon(number, claim_split, threads));
     }
     prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
 }
@@ -216,5 +253,30 @@ mod tests {
         assert!(both[0].content.contains("claims"));
         assert!(both[0].content.contains("threads"));
         assert!(both[0].content.contains("\"claims\":[...],\"threads\":[...]"));
+    }
+
+    #[test]
+    fn relations_prompt_is_opt_in_and_numbers_itself() {
+        let plain = extract_prompt("苏菲：我会回来的。", &[]);
+        let off = extract_prompt_with_features("苏菲：我会回来的。", &[], false, false, false);
+        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(off[1].content, plain[1].content);
+
+        let only = extract_prompt_with_features("苏菲：我会回来的。", &[], false, false, true);
+        let sys = &only[0].content;
+        assert!(sys.starts_with(EXTRACT_SYSTEM));
+        assert!(sys.contains("relations"));
+        assert!(sys.contains("\n\n12. 另加一个 relations 数组"), "{sys}");
+        assert!(sys.contains("\"relations\":[...]"));
+        assert!(sys.contains("信任、依赖、亲近、敬畏、戒备、敌意、愧疚、亏欠、疏远、爱慕、恐惧、怜悯"));
+
+        let all = extract_prompt_with_features("苏菲：我会回来的。", &[], true, true, true);
+        let sys = &all[0].content;
+        assert!(sys.contains("claims") && sys.contains("threads") && sys.contains("relations"));
+        assert!(sys.contains("\n\n14. 另加一个 relations 数组"), "{sys}");
+        assert!(
+            sys.contains("\"claims\":[...],\"threads\":[...],\"relations\":[...]"),
+            "{sys}"
+        );
     }
 }

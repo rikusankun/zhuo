@@ -616,6 +616,75 @@ pub fn threads_block_with(
     }
 }
 
+/// B4：关系块注入的标题。
+pub const RELATIONS_BLOCK_HEAD: &str = "【关系】";
+
+/// 【关系】注入块（B4）：开关读 `ZHUO_RELATIONS`，默认关 → 永远返回 `None`。
+pub fn relations_block(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    query: &str,
+    max_chars: usize,
+) -> Option<String> {
+    relations_block_with(
+        vault,
+        book,
+        query,
+        max_chars,
+        crate::config::env_truthy(crate::config::ENV_RELATIONS),
+    )
+}
+
+/// 【关系】注入块（B4，契约 R11）：
+///
+/// - 句子里同时出现这一对的两个人名（`a` 和 `b`）才触发；只出现一个不带；
+/// - 只注入描述词（`信任(高)、依赖(中)`），不注入来龙去脉；一对最多 6 个词（写盘时已截，读时再兜一次）；
+/// - 整块只按整行切，超 `max_chars` 的行跳过；一条都装不下返回 `None`。
+pub fn relations_block_with(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    query: &str,
+    max_chars: usize,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled || query.trim().is_empty() || max_chars <= RELATIONS_BLOCK_HEAD.chars().count() {
+        return None;
+    }
+    let mut pairs: Vec<zhuo_memory::RelationRow> = vault
+        .read_relations(book)
+        .into_iter()
+        .filter(|r| query.contains(r.a.trim()) && query.contains(r.b.trim()))
+        .collect();
+    pairs.sort_by(|x, y| y.updated_at.cmp(&x.updated_at).then_with(|| x.pair_key.cmp(&y.pair_key)));
+
+    let mut out = String::from(RELATIONS_BLOCK_HEAD);
+    let mut added = 0usize;
+    for r in pairs {
+        // 读时再兜一次底：白名单 + 去重 + 最多 6 个词
+        let words = zhuo_memory::sanitize_relation_words(
+            r.descriptors
+                .iter()
+                .map(|w| (w.word.clone(), w.level.clone())),
+        );
+        if words.is_empty() {
+            continue;
+        }
+        let body = words
+            .iter()
+            .map(|w| format!("{}({})", w.word, w.level))
+            .collect::<Vec<_>>()
+            .join("、");
+        let line = format!("- {} ↔ {}：{body}", r.a.trim(), r.b.trim());
+        if out.chars().count() + 1 + line.chars().count() > max_chars {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(&line);
+        added += 1;
+    }
+    (added > 0).then_some(out)
+}
+
 /// 注入行：`- [承诺] 苏菲 答应 会回来（第12轮起）`。
 fn thread_line(t: &zhuo_memory::ThreadRow) -> String {
     let mut parts = vec![format!("[{}]", t.kind), t.subject.clone()];
@@ -699,6 +768,93 @@ mod b3_thread_tests {
         assert!(cut.len() < block.len());
         // 连一条都塞不下：整块不注入
         assert!(threads_block_with(&vault, book, "苏菲，你答应过什么？", head_len + 1, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+}
+
+#[cfg(test)]
+mod b4_relation_tests {
+    use super::*;
+
+    fn temp_vault(tag: &str) -> (zhuo_memory::Vault, std::path::PathBuf) {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_rel_lore_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        (vault, p)
+    }
+
+    #[test]
+    fn relations_block_requires_both_names_and_only_words() {
+        let (vault, p) = temp_vault("pair");
+        let book = "书";
+        vault
+            .append_relation(
+                book,
+                "苏菲",
+                "陆山君",
+                &[
+                    ("信任".into(), "高".into()),
+                    ("依赖".into(), "中".into()),
+                    ("愧疚".into(), "低".into()),
+                ],
+                "2026-12-17",
+            )
+            .unwrap();
+        vault
+            .append_relation(book, "苏菲", "师父", &[("敬畏".into(), "高".into())], "2026-12-10")
+            .unwrap();
+
+        // 开关关：永不注入
+        assert!(relations_block_with(&vault, book, "苏菲和陆山君", 800, false).is_none());
+        // 只出现一个人：不触发
+        assert!(relations_block_with(&vault, book, "苏菲今天去哪了", 800, true).is_none());
+        assert!(relations_block_with(&vault, book, "陆山君今天去哪了", 800, true).is_none());
+        // 一对都出现：只出这一对的描述词，不出另一对
+        let block = relations_block_with(&vault, book, "苏菲，陆山君问你呢", 800, true).unwrap();
+        assert!(block.starts_with(RELATIONS_BLOCK_HEAD), "{block}");
+        assert!(block.contains("- 苏菲 ↔ 陆山君：信任(高)、依赖(中)、愧疚(低)"), "{block}");
+        assert!(!block.contains("师父"), "没出现这一对不注入：{block}");
+        // 不带日期、不带旧行（只注入描述词，不注入来龙去脉）
+        assert!(!block.contains("2026"), "不注入日期来龙去脉：{block}");
+        assert_eq!(block.matches('(').count(), 3);
+
+        // 另一对两人都出现才触发
+        let other = relations_block_with(&vault, book, "苏菲和师父", 800, true).unwrap();
+        assert!(other.contains("苏菲 ↔ 师父：敬畏(高)"), "{other}");
+        assert!(!other.contains("陆山君"), "{other}");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn relations_block_caps_words_at_six_and_whole_lines() {
+        let (vault, p) = temp_vault("cap");
+        let book = "书";
+        let words: Vec<(String, String)> = vec![
+            ("信任".into(), "高".into()),
+            ("依赖".into(), "中".into()),
+            ("愧疚".into(), "低".into()),
+            ("亲近".into(), "高".into()),
+            ("敬畏".into(), "中".into()),
+            ("戒备".into(), "中".into()),
+            ("怜悯".into(), "低".into()),
+            ("恐惧".into(), "低".into()),
+        ];
+        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-17").unwrap();
+        vault.append_relation(book, "苏菲", "林夏", &[("敌意".into(), "高".into())], "2026-12-10").unwrap();
+
+        let block = relations_block_with(&vault, book, "苏菲和陆山君还有林夏", 800, true).unwrap();
+        let first = block.lines().nth(1).unwrap();
+        assert_eq!(first.matches('(').count(), 6, "一对最多 6 个词：{first}");
+        assert_eq!(block.lines().count(), 3, "标题 + 两对：{block}");
+
+        // 整行切：只够第一行就只留第一行，不留半行
+        let head = RELATIONS_BLOCK_HEAD.chars().count();
+        let cut = relations_block_with(&vault, book, "苏菲和陆山君还有林夏", head + 1 + first.chars().count(), true).unwrap();
+        assert_eq!(cut.lines().count(), 2, "{cut}");
+        assert!(cut.lines().all(|l| !l.ends_with('：') && l.chars().count() > 2), "{cut}");
+        assert!(relations_block_with(&vault, book, "苏菲和陆山君还有林夏", head + 1, true).is_none());
         let _ = std::fs::remove_dir_all(&p);
     }
 }

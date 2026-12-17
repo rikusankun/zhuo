@@ -27,6 +27,9 @@ pub(crate) const ENV_INJECT_CLAIMS: &str = "ZHUO_INJECT_CLAIMS";
 /// 线索（B3）：解析 `threads`、写 `事件/线索.md` + `threads` 表，并注入【未完的事】。默认关。
 pub(crate) const ENV_THREADS: &str = "ZHUO_THREADS";
 
+/// 关系账本（B4）：解析 `relations`、写 `事件/关系.md` + `relation_state` 表，并注入【关系】。默认关。
+pub(crate) const ENV_RELATIONS: &str = "ZHUO_RELATIONS";
+
 /// 引证标记落盘（B2）：打开后在事实行尾写 `@证:<位置>「<原文>」`。默认关。
 pub(crate) const ENV_MEMORY_PROOF: &str = "ZHUO_MEMORY_PROOF";
 

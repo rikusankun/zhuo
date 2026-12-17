@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use crate::jieba::seg;
 use crate::lore_engine::activated_entries_internal;
 use crate::repositories::memory_repo::MemoryRepo;
-use crate::types::{LoreEntry, PromptHit, ThreadRow};
+use crate::types::{LoreEntry, PromptHit, RelationRow, ThreadRow};
 
 pub struct LoreRepo;
 
@@ -181,6 +181,47 @@ impl LoreRepo {
             .into_iter()
             .filter(|t| t.status == "open")
             .collect())
+    }
+
+    /// B4：用从 `事件/关系.md` 读出的关系全量替换某本书的 `relation_state` 索引。
+    pub fn replace_relations(conn: &Connection, book: &str, relations: &[RelationRow]) -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM relation_state WHERE book = ?1", [book])?;
+        for r in relations {
+            let json = serde_json::to_string(&r.descriptors)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO relation_state (pair_key, book, descriptors_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![r.pair_key, book, json, r.updated_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 读索引表：名字（a / b）不在表里（真相在 Markdown），这里 a / b 留空只回键与描述词。
+    pub fn list_relations(conn: &Connection, book: &str) -> Result<Vec<RelationRow>> {
+        let mut stmt = conn.prepare(
+            "SELECT pair_key, book, descriptors_json, updated_at FROM relation_state
+             WHERE book = ?1 ORDER BY updated_at DESC, pair_key ASC",
+        )?;
+        let rows = stmt.query_map([book], |r| {
+            let pair_key: String = r.get(0)?;
+            let book: String = r.get(1)?;
+            let json: String = r.get(2)?;
+            let updated_at: String = r.get(3)?;
+            let descriptors: Vec<crate::types::RelationWord> =
+                serde_json::from_str(&json).unwrap_or_default();
+            Ok(RelationRow {
+                pair_key,
+                book,
+                a: String::new(),
+                b: String::new(),
+                descriptors,
+                updated_at,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// 检索通道：世界书条目。

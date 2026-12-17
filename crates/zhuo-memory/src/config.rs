@@ -184,6 +184,15 @@ CREATE TABLE IF NOT EXISTS threads (
     PRIMARY KEY (book, key)
 );
 CREATE INDEX IF NOT EXISTS idx_threads_book_status ON threads(book, status, open_round);
+
+-- 关系账本索引（B4）：一对人的情感状态词。真相在 `事件/关系.md`，表可随时重建。
+CREATE TABLE IF NOT EXISTS relation_state (
+    pair_key         TEXT NOT NULL,
+    book             TEXT NOT NULL DEFAULT '',
+    descriptors_json TEXT NOT NULL DEFAULT '[]',
+    updated_at       TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (book, pair_key)
+);
 "#;
 
 /// 单会话库 schema：一条剧情一个文件，删除/损坏互不影响。

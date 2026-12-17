@@ -6,11 +6,13 @@ use zhuo_memory::{MemoryRow, UNCERTAIN_TAG};
 
 use crate::state::ServerState;
 
-use super::card::{parse_card_with_options, render_card, Card, Claim, Fact, ThreadDraft};
+use super::card::{
+    parse_card_with_features, render_card, Card, Claim, Fact, RelationDraft, ThreadDraft,
+};
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{
-    claim_split_enabled, extract_prompt_with_all, quote_lines, recap_prompt, threads_enabled,
-    EXTRACT_SYSTEM_LEGACY,
+    claim_split_enabled, extract_prompt_with_features, quote_lines, recap_prompt,
+    relations_enabled, threads_enabled, EXTRACT_SYSTEM_LEGACY,
 };
 use super::recap::{clean_recap, looks_like_transcript};
 use super::summary::extract_summary;
@@ -174,7 +176,14 @@ pub async fn run_extraction(
     // 但 q 这个「原文证据」机制是实收益，所以保留，收进单步。
     let claim_split = claim_split_enabled();
     let threads_on = threads_enabled();
-    let msgs = extract_prompt_with_all(&transcript, &entities, claim_split, threads_on);
+    let relations_on = relations_enabled();
+    let msgs = extract_prompt_with_features(
+        &transcript,
+        &entities,
+        claim_split,
+        threads_on,
+        relations_on,
+    );
     // 手动「立即整理」是用户明确指令：只避开正在生成的回复，不再多等 6 秒安静
     let wait = if force {
         crate::services::summarize::model::BusyWait::Idle
@@ -184,7 +193,10 @@ pub async fn run_extraction(
     // 320 是「5 条事实 + 一句话提要」的单行 JSON 实测上限（约 260 token），留一点余量。
     // 原来给 512，模型会拿多出来的额度写缩进和空行 —— 生成时间直接翻倍，
     // 而缩进对解析毫无用处（serde 不认缩进，只认逗号）。
-    let max_tokens = if threads_on {
+    // B3/B4 多出线索、关系数组时相应放宽。
+    let max_tokens = if relations_on {
+        960
+    } else if threads_on {
         800
     } else if claim_split {
         560
@@ -194,17 +206,20 @@ pub async fn run_extraction(
     let raw = call_summary_model(st, &msgs, max_tokens, wait).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, mut facts, claims, threads, recap) = match parse_card_with_options(
-        &raw,
-        &transcript,
-        &known_cats,
-        claim_split,
-        threads_on,
-    ) {
+    let (summary, fallback, mut facts, claims, threads, relations, recap) = match
+        parse_card_with_features(
+            &raw,
+            &transcript,
+            &known_cats,
+            claim_split,
+            threads_on,
+            relations_on,
+        )
+    {
         Some(parsed) => {
             report_card_quality(card, &parsed);
             let rendered = render_card(&parsed);
-            if rendered.trim().is_empty() && parsed.threads.is_empty() {
+            if rendered.trim().is_empty() && parsed.threads.is_empty() && parsed.relations.is_empty() {
                 // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
                 st.hub.mark_processed(chat_id, upto_id)?;
                 return Ok(None);
@@ -215,6 +230,7 @@ pub async fn run_extraction(
                 parsed.facts,
                 parsed.claims,
                 parsed.threads,
+                parsed.relations,
                 parsed.recap,
             )
         }
@@ -228,7 +244,15 @@ pub async fn run_extraction(
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
             let raw2 = call_summary_model(st, &msgs, 512, wait).await?;
             match extract_summary(&raw2) {
-                Some(s) => (s, true, Vec::new(), Vec::new(), Vec::new(), String::new()),
+                Some(s) => (
+                    s,
+                    true,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    String::new(),
+                ),
                 None => {
                     let head: String = raw2.chars().take(80).collect();
                     tracing::warn!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
@@ -308,7 +332,40 @@ pub async fn run_extraction(
     if threads_on && !threads.is_empty() {
         apply_threads(st, &book, &threads, upto_id);
     }
+    // B4 关系：开关打开时把本轮关系状态追加进 `事件/关系.md`，并刷新 relation_state 索引。
+    if relations_on && !relations.is_empty() {
+        apply_relations(st, &book, &relations, &zhuo_memory::freshness::today());
+    }
     Ok(Some(summary))
+}
+
+/// 把本轮关系写进 `事件/关系.md`（B4）并刷新这本书的 `relation_state` 索引。
+///
+/// 只写高置信（至少一方在原文里出现）的关系；中置信的只留日志。
+/// 描述词白名单 / 去重 / 最多 6 个由 `append_relation` 再兜一次底。
+fn apply_relations(st: &ServerState, book: &str, relations: &[RelationDraft], today: &str) {
+    if book.trim().is_empty() {
+        return;
+    }
+    let vault = st.hub.vault();
+    for r in relations {
+        if r.c != "高" {
+            tracing::info!("[relations] {book}: 中置信关系不落盘：{} ↔ {}", r.a, r.b);
+            continue;
+        }
+        match vault.append_relation(book, &r.a, &r.b, &r.words, today) {
+            Ok(zhuo_memory::RelationWrite::Updated) => {
+                tracing::info!("[relations] {book}: 关系已更新 {} ↔ {}（{} 个词）", r.a, r.b, r.words.len())
+            }
+            Ok(zhuo_memory::RelationWrite::Duplicate) => {}
+            Err(e) => tracing::warn!("[relations] {book}: 关系落盘失败(已跳过): {e:#}"),
+        }
+    }
+    let rows = vault.read_relations(book);
+    let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = mem.replace_relations(book, &rows) {
+        tracing::warn!("[relations] {book}: 关系索引刷新失败(已跳过): {e:#}");
+    }
 }
 
 /// 把本轮线索写进 `事件/线索.md`（B3）并刷新这本书的 `threads` 索引。

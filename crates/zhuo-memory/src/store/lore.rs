@@ -5,7 +5,7 @@ use zhuo_llm::Msg;
 
 use super::MemoryStore;
 use crate::repositories::lore_repo::LoreRepo;
-use crate::types::{LoreEntry, PromptHit, ThreadRow};
+use crate::types::{LoreEntry, PromptHit, RelationRow, ThreadRow};
 
 impl MemoryStore {
     pub fn replace_lore_entries(&self, card_name: &str, entries: &[LoreEntry]) -> Result<()> {
@@ -23,6 +23,15 @@ impl MemoryStore {
 
     pub fn list_open_threads(&self, book: &str) -> Result<Vec<ThreadRow>> {
         LoreRepo::list_open_threads(&self.conn, book)
+    }
+
+    /// B4：从 `关系.md` 重建某本书的关系索引。
+    pub fn replace_relations(&self, book: &str, relations: &[RelationRow]) -> Result<()> {
+        LoreRepo::replace_relations(&self.conn, book, relations)
+    }
+
+    pub fn list_relations(&self, book: &str) -> Result<Vec<RelationRow>> {
+        LoreRepo::list_relations(&self.conn, book)
     }
 
     pub fn trigger_lore_entries(&self, card_name: &str, history: &[Msg]) -> Result<Vec<LoreEntry>> {

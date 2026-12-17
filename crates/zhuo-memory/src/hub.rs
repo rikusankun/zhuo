@@ -750,7 +750,20 @@ impl StoreHub {
         Ok(total)
     }
 
-    /// 全量重建：会话索引 → 正文回灌 → 长期记忆 → 线索索引 → 正文分块索引。
+    /// 从 Markdown 关系账本（`事件/关系.md`）重建 `relation_state` 索引表（B4）。
+    pub fn rebuild_relations_from_vault(&self) -> Result<usize> {
+        let vault = self.vault();
+        let books = vault.list_books().unwrap_or_default();
+        let mut total = 0usize;
+        for (book, _) in books {
+            let rows = vault.read_relations(&book);
+            total += rows.len();
+            self.global().replace_relations(&book, &rows)?;
+        }
+        Ok(total)
+    }
+
+    /// 全量重建：会话索引 → 正文回灌 → 长期记忆 → 线索索引 → 关系索引 → 正文分块索引。
     ///
     /// 顺序有讲究：先把索引搭起来，回灌才有会话可认；正文回灌完，
     /// 记忆才有「消息 id」可挂。少一步都会留下半截状态。
@@ -759,6 +772,7 @@ impl StoreHub {
         let import = self.import_from_vault()?;
         let memories = self.rebuild_memories_from_vault()?;
         let _threads = self.rebuild_threads_from_vault()?;
+        let _relations = self.rebuild_relations_from_vault()?;
         let chunks = self.rebuild_vault_index()?;
         Ok(RebuildReport {
             index,
@@ -1648,6 +1662,47 @@ mod tests {
         // 重建跑第二遍幂等，不写重
         hub.rebuild_threads_from_vault().unwrap();
         assert_eq!(hub.global().list_threads(book).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// B4 验收：`relation_state` 索引能从 `事件/关系.md` 全量重建。
+    #[test]
+    fn relations_index_is_rebuilt_from_vault() {
+        let layout = temp_layout("rebuild_relations");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        let vault = hub.vault();
+        vault.ensure().unwrap();
+        let book = "关系线";
+        vault
+            .append_relation(
+                book,
+                "苏菲",
+                "陆山君",
+                &[
+                    ("信任".into(), "高".into()),
+                    ("依赖".into(), "中".into()),
+                    ("愧疚".into(), "低".into()),
+                ],
+                "2026-12-17",
+            )
+            .unwrap();
+        vault
+            .append_relation(book, "苏菲", "师父", &[("敬畏".into(), "高".into())], "2026-12-10")
+            .unwrap();
+
+        hub.global().replace_relations(book, &[]).unwrap();
+        let n = hub.rebuild_relations_from_vault().unwrap();
+        assert_eq!(n, 2, "两对应从 Markdown 重建回来");
+        let rows = hub.global().list_relations(book).unwrap();
+        let pair = rows
+            .iter()
+            .find(|r| r.pair_key == crate::types::relation_pair_key("苏菲", "陆山君"))
+            .unwrap_or_else(|| panic!("缺少苏菲↔陆山君：{rows:?}"));
+        assert_eq!(pair.descriptors.len(), 3);
+        assert_eq!(pair.descriptors[0].word, "信任");
+        assert_eq!(pair.updated_at, "2026-12-17");
+        hub.rebuild_relations_from_vault().unwrap();
+        assert_eq!(hub.global().list_relations(book).unwrap().len(), 2, "重建幂等");
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

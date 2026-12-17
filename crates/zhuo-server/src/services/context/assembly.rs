@@ -163,7 +163,22 @@ pub fn build_with(
     } else {
         None
     };
-    let retrieval = merge_context(recap, entity, threads.as_deref(), everos, hits_block);
+    // B4【关系】：跟背景块同一节奏；份额固定 3%，只按整行切（契约 R11）。
+    let relations = if inject {
+        view.relations
+            .as_deref()
+            .and_then(|r| cap_relations_share(r, budget))
+    } else {
+        None
+    };
+    let retrieval = merge_context(
+        recap,
+        entity,
+        threads.as_deref(),
+        relations.as_deref(),
+        everos,
+        hits_block,
+    );
 
     let messages = assemble_rag_messages_with_budget(
         &system,
@@ -244,10 +259,11 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
     if ctx.is_empty() {
         return Vec::new();
     }
-    const MARKERS: [(&str, &str); 6] = [
+    const MARKERS: [(&str, &str); 7] = [
         ("【前情提要】", "前情提要"),
         ("【实体档案】", "实体档案"),
         ("【未完的事】", "未完的事"),
+        ("【关系】", "关系"),
         ("【久远旧事】", "久远旧事"),
         ("[检索到的设定与记忆]", "检索命中"),
         ("[当前状态]", "角色状态"),
@@ -331,6 +347,35 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
                         channel: label.to_string(),
                         hit_key: "threads".into(),
                         title: "未完的事".into(),
+                        chars: segment.chars().count(),
+                    });
+                }
+            }
+            // B4 关系：每条 `- a ↔ b：…` 是一对
+            "关系" => {
+                let mut any = false;
+                for line in segment.lines().skip(1) {
+                    let line = line.trim();
+                    let Some(rest) = line.strip_prefix("- ") else {
+                        continue;
+                    };
+                    let rest = rest.trim();
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: format!("relation:{}", zhuo_memory::normalized_key(rest)),
+                        title: rest.to_string(),
+                        chars: line.chars().count(),
+                    });
+                    any = true;
+                }
+                if !any {
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: "relations".into(),
+                        title: "关系".into(),
                         chars: segment.chars().count(),
                     });
                 }
@@ -436,10 +481,11 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         let ctx = &last.content[..last.content.len() - tail.len()];
         push(&mut found, "本轮输入", input);
         if !ctx.is_empty() {
-            const MARKERS: [(&str, &str); 6] = [
+            const MARKERS: [(&str, &str); 7] = [
                 ("【前情提要】", "前情提要"),
                 ("【实体档案】", "实体档案"),
                 ("【未完的事】", "未完的事"),
+                ("【关系】", "关系"),
                 ("【久远旧事】", "久远旧事"),
                 ("[检索到的设定与记忆]", "检索命中"),
                 ("[当前状态]", "角色状态"),
@@ -474,12 +520,13 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         push(&mut found, "本轮输入（含背景）", last.content.as_str());
     }
 
-    const ORDER: [&str; 11] = [
+    const ORDER: [&str; 12] = [
         "系统提示",
         "角色状态",
         "前情提要",
         "实体档案",
         "未完的事",
+        "关系",
         "久远旧事",
         "检索命中",
         "历史对话",
@@ -588,9 +635,12 @@ pub fn needs_context(history_len: usize, message: &str) -> bool {
 /// 【未完的事】占本轮字数预算的百分比（B3，契约 R10 / V2 §6 份额表）。
 pub const THREADS_SHARE_PCT: usize = 5;
 
-/// 把【未完的事】块裁到本轮预算的 5% 以内：只按整行切；连一个条目都放不下就整块不注入。
-fn cap_threads_share(text: &str, budget: usize) -> Option<String> {
-    let cap = budget * THREADS_SHARE_PCT / 100;
+/// 【关系】占本轮字数预算的百分比（B4，契约 R11 / V2 §6 份额表）。
+pub const RELATIONS_SHARE_PCT: usize = 3;
+
+/// 把一块额外背景裁到本轮预算的 `pct`% 以内：只按整行切；连一个条目都放不下就整块不注入。
+fn cap_block_share(text: &str, budget: usize, pct: usize) -> Option<String> {
+    let cap = budget * pct / 100;
     if text.chars().count() <= cap {
         return Some(text.to_string());
     }
@@ -605,7 +655,7 @@ fn cap_threads_share(text: &str, budget: usize) -> Option<String> {
         }
         out.push_str(line);
     }
-    // 只有标题「【未完的事】」、一条都没装下：不算注入
+    // 只有标题、一条都没装下：不算注入
     if out.lines().count() >= 2 {
         Some(out)
     } else {
@@ -613,20 +663,30 @@ fn cap_threads_share(text: &str, budget: usize) -> Option<String> {
     }
 }
 
-/// 前情提要 / 实体档案 /【未完的事】/ EverOS 旧事 / 检索块合成一段背景文本。
+fn cap_threads_share(text: &str, budget: usize) -> Option<String> {
+    cap_block_share(text, budget, THREADS_SHARE_PCT)
+}
+
+fn cap_relations_share(text: &str, budget: usize) -> Option<String> {
+    cap_block_share(text, budget, RELATIONS_SHARE_PCT)
+}
+
+/// 前情提要 / 实体档案 /【未完的事】/【关系】/ EverOS 旧事 / 检索块合成一段背景文本。
 /// 分隔符沿用拆分前的规则：提要块与后面用空行隔开，其余相邻块只换一行。
 fn merge_context(
     recap: Option<&str>,
     entity: Option<&str>,
     threads: Option<&str>,
+    relations: Option<&str>,
     everos: Option<&str>,
     retrieval: Option<String>,
 ) -> Option<String> {
-    // 预估容量：recap + entity + threads + everos + retrieval + 分隔符
+    // 预估容量：recap + entity + threads + relations + everos + retrieval + 分隔符
     let mut out = String::with_capacity(
         recap.map_or(0, |s| s.len())
             + entity.map_or(0, |s| s.len())
             + threads.map_or(0, |s| s.len())
+            + relations.map_or(0, |s| s.len())
             + everos.map_or(0, |s| s.len())
             + retrieval.as_deref().map_or(0, |s| s.len())
             + 10, // 分隔符预留
@@ -646,6 +706,13 @@ fn merge_context(
             out.push('\n');
         }
         out.push_str(threads);
+    }
+    // B4【关系】自带抬头，换行接在【未完的事】后面
+    if let Some(relations) = relations {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(relations);
     }
     // EverOS 的块自带抬头，直接换行接在实体档案后面
     if let Some(everos) = everos {
@@ -766,6 +833,7 @@ mod tests {
             state: None,
             entity: entity.map(str::to_string),
             threads: None,
+            relations: None,
             everos: None,
             user_name: "旅人".into(),
         }
@@ -1112,6 +1180,61 @@ mod tests {
         let prompt2 = out2.messages.last().unwrap().content.clone();
         assert!(!prompt2.contains("【未完的事】"), "兑现后提示词里不该再有【未完的事】：{prompt2}");
         assert!(!prompt2.contains("答应 会回来"));
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn relations_share_never_exceeds_three_percent_and_only_injects_pair_in_sentence() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_b4_accept_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        let book = "钟表店";
+        let words: Vec<(String, String)> = vec![
+            ("信任".into(), "高".into()),
+            ("依赖".into(), "中".into()),
+            ("愧疚".into(), "低".into()),
+            ("亲近".into(), "高".into()),
+            ("敬畏".into(), "中".into()),
+            ("戒备".into(), "中".into()),
+            ("怜悯".into(), "低".into()),
+            ("恐惧".into(), "低".into()),
+        ];
+        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-17").unwrap();
+        vault.append_relation(book, "苏菲", "林夏", &[("敌意".into(), "高".into())], "2026-12-10").unwrap();
+
+        // 只提苏菲：不触发
+        let mut view = view_with(None, None, vec![]);
+        view.relations = crate::services::lore::relations_block_with(&vault, book, "苏菲在干嘛", 800, true);
+        assert!(view.relations.is_none(), "只出现一人不注入关系");
+
+        // 提到这一对：注入；一对最多 6 个词；另一对不出现
+        let ask = "苏菲，陆山君问你呢";
+        view.relations = crate::services::lore::relations_block_with(&vault, book, ask, 800, true);
+        assert!(view.relations.is_some(), "一对当事人出现后应注入");
+        let out = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
+        let prompt = out.messages.last().unwrap().content.clone();
+        assert!(prompt.contains("【关系】"), "{prompt}");
+        let start = prompt.find("【关系】").unwrap();
+        let tail = &prompt[start..];
+        let end = tail.find("\n\n").unwrap_or(tail.len());
+        let block = &tail[..end];
+        let budget = budget_chars(None);
+        let cap = budget * RELATIONS_SHARE_PCT / 100;
+        assert_eq!(RELATIONS_SHARE_PCT, 3);
+        assert!(block.chars().count() <= cap, "【关系】{} 字 > 3% 上限 {cap} 字：{block}", block.chars().count());
+        assert!(block.contains("信任(高)"), "{block}");
+        assert_eq!(block.matches('(').count(), 6, "一对最多 6 个词：{block}");
+        assert!(!block.contains("林夏"), "没出现的另一对不注入：{block}");
+        for line in block.lines().skip(1) {
+            assert!(line.starts_with("- 苏菲 ↔ 陆山君："), "只按整行切：{line}");
+        }
+
+        // 台账与块计量都认【关系】
+        let led: Vec<_> = out.ledger.iter().filter(|e| e.channel == "关系").collect();
+        assert!(!led.is_empty(), "台账应记下关系条目：{:?}", out.ledger);
+        assert!(led[0].title.starts_with("苏菲 ↔ 陆山君："), "{:?}", led[0]);
         let _ = std::fs::remove_dir_all(&p);
     }
 }

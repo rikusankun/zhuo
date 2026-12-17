@@ -1623,3 +1623,93 @@ fn orphan_close_and_spec_sample_parse() {
     assert_eq!(question.object, "师父的死因");
     let _ = fs::remove_dir_all(&p);
 }
+
+// ---------- B4 关系账本（事件/关系.md） ----------
+
+#[test]
+fn relation_append_folds_caps_six_and_ignores_non_whitelist() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_relations_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "关系线";
+
+    // 白名单过滤 + 超 6 个丢最低档：8 个词里「怜悯(低)」「恐惧(低)」最低，应被丢掉
+    let words: Vec<(String, String)> = vec![
+        ("信任".into(), "高".into()),
+        ("依赖".into(), "中".into()),
+        ("愧疚".into(), "低".into()),
+        ("亲近".into(), "高".into()),
+        ("敬畏".into(), "中".into()),
+        ("戒备".into(), "中".into()),
+        ("怜悯".into(), "低".into()),
+        ("恐惧".into(), "低".into()),
+    ];
+    assert_eq!(
+        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-17").unwrap(),
+        crate::types::RelationWrite::Updated
+    );
+    let text = fs::read_to_string(vault.relations_path(book)).unwrap();
+    assert!(text.contains("苏菲 ↔ 陆山君："), "{text}");
+    assert!(text.contains("@于2026-12-17"), "{text}");
+    assert_eq!(text.matches("(").count(), 6, "一对最多 6 个词：{text}");
+    assert!(!text.contains("怜悯") && !text.contains("恐惧"), "最低档先丢：{text}");
+    assert!(text.find("信任(高)").unwrap() < text.find("依赖(中)").unwrap(), "高层次在前：{text}");
+
+    let rows = vault.read_relations(book);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].descriptors.len(), 6);
+    assert_eq!(rows[0].updated_at, "2026-12-17");
+
+    // 一模一样再写：不重复追加
+    assert_eq!(
+        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-18").unwrap(),
+        crate::types::RelationWrite::Duplicate
+    );
+    // 关系变化：追加新行，读取取最新一行（旧行保留在文件里）
+    assert_eq!(
+        vault
+            .append_relation(book, "苏菲", "陆山君", &[("戒备".into(), "高".into())], "2026-12-19")
+            .unwrap(),
+        crate::types::RelationWrite::Updated
+    );
+    let text = fs::read_to_string(vault.relations_path(book)).unwrap();
+    assert!(text.contains("信任(高)"), "旧行不删：{text}");
+    let rows = vault.read_relations(book);
+    assert_eq!(rows.len(), 1, "同一对折叠成一条：{rows:?}");
+    assert_eq!(rows[0].updated_at, "2026-12-19");
+    assert_eq!(rows[0].descriptors.len(), 1);
+    assert_eq!(rows[0].descriptors[0].word, "戒备");
+
+    // 非白名单词一律丢弃
+    let before = text;
+    assert!(vault
+        .append_relation(book, "苏菲", "陆山君", &[("仇恨世界".into(), "高".into())], "2026-12-20")
+        .is_err());
+    assert_eq!(fs::read_to_string(vault.relations_path(book)).unwrap(), before);
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn relation_spec_sample_parses_and_pair_key_is_order_free() {
+    let sample = "\
+# 关系
+
+- 苏菲 ↔ 陆山君：信任(高)、依赖(中)、愧疚(低) @于2026-12-17
+- 苏菲 ↔ 师父：敬畏(高)、疏远(中) @于2026-12-10
+";
+    let rows = parse_relations(sample, "书");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].a, "苏菲");
+    assert_eq!(rows[0].b, "陆山君");
+    assert_eq!(rows[0].descriptors.len(), 3);
+    assert_eq!(rows[0].descriptors[0].word, "信任");
+    assert_eq!(rows[0].descriptors[0].level, "高");
+    assert_eq!(rows[1].a, "苏菲");
+    assert_eq!(rows[1].b, "师父");
+    assert_eq!(
+        crate::types::relation_pair_key("陆山君", "苏菲"),
+        crate::types::relation_pair_key("苏菲", "陆山君")
+    );
+}

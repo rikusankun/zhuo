@@ -88,6 +88,7 @@ fn view(history: Vec<Msg>) -> ChatView {
         state: Some("地点：钟表店".into()),
         entity: Some("【实体档案】苏菲(角色)\n年龄：17".into()),
         threads: None,
+        relations: None,
         everos: None,
         user_name: "旅人".into(),
     }

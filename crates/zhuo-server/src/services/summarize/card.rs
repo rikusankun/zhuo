@@ -1,5 +1,9 @@
 //! 记忆卡片的数据结构、枚举归一、名字校验与解析渲染。
 
+use zhuo_memory::{
+    relation_level, relation_pair_key, relation_word, sanitize_relation_words, RelationWord,
+};
+
 /// 一条通过校验的事实（SOP 第 3 节字段字典）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fact {
@@ -48,6 +52,19 @@ pub struct ThreadDraft {
     pub c: String,
 }
 
+/// 一条「关系」（B4）：一对人的情感状态词。
+///
+/// 关掉 `ZHUO_RELATIONS` 时永远为空，旧行为不变。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelationDraft {
+    pub a: String,
+    pub b: String,
+    /// 白名单内的描述词与档位（已去重、按档次排序、最多 6 个）
+    pub words: Vec<(String, String)>,
+    /// 置信度：高 / 中
+    pub c: String,
+}
+
 /// 一张记忆卡片：若干事实 + 本段剧情推进 + 本轮被校验拦下的条目。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Card {
@@ -56,6 +73,8 @@ pub struct Card {
     pub claims: Vec<Claim>,
     /// 悬而未决的线索（`ZHUO_THREADS` 开启时才解析，默认空）
     pub threads: Vec<ThreadDraft>,
+    /// 人与人之间的情感状态词（`ZHUO_RELATIONS` 开启时才解析，默认空）
+    pub relations: Vec<RelationDraft>,
     pub recap: String,
     /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
     /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
@@ -432,6 +451,18 @@ pub fn parse_card_with_options(
     claim_split: bool,
     threads: bool,
 ) -> Option<Card> {
+    parse_card_with_features(raw, transcript, known, claim_split, threads, false)
+}
+
+/// 带话中 / 线索 / 关系三个开关的解析（B4）。全 `false` 时与 [`parse_card_with`] 完全等价。
+pub fn parse_card_with_features(
+    raw: &str,
+    transcript: &str,
+    known: &[(String, String)],
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+) -> Option<Card> {
     let v = extract_json(raw)?;
 
     let mut facts: Vec<Fact> = Vec::new();
@@ -729,19 +760,109 @@ pub fn parse_card_with_options(
         }
     }
 
+    // B4 关系：只有开关打开时才读 `relations`；关着时整段不存在，旧卡片解析结果逐字节不变。
+    let mut relations_out: Vec<RelationDraft> = Vec::new();
+    if relations {
+        if let Some(arr) = v.get("relations").and_then(|x| x.as_array()) {
+            for item in arr.iter().take(6) {
+                let a_raw = item.get("a").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let b_raw = item.get("b").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let line = format!("{a_raw} ↔ {b_raw}");
+                if a_raw.is_empty() || b_raw.is_empty() {
+                    rejected.push(Rejected {
+                        reason: "empty",
+                        line,
+                    });
+                    continue;
+                }
+                let a = canonical_actor(a_raw);
+                let b = canonical_actor(b_raw);
+                if a == b {
+                    rejected.push(Rejected {
+                        reason: "shape",
+                        line,
+                    });
+                    continue;
+                }
+                if echoes_prompt([a.as_str(), b.as_str(), "", ""]) {
+                    rejected.push(Rejected {
+                        reason: "echo",
+                        line,
+                    });
+                    continue;
+                }
+                let a_seen = name_seen(&a, transcript);
+                let b_seen = name_seen(&b, transcript);
+                if !a_seen && !b_seen {
+                    rejected.push(Rejected {
+                        reason: "invented",
+                        line,
+                    });
+                    continue;
+                }
+                let mut raw_words: Vec<(String, String)> = Vec::new();
+                let mut bad_word = false;
+                if let Some(ws) = item.get("w").and_then(|x| x.as_array()) {
+                    for w in ws {
+                        let word = w.get("word").and_then(|x| x.as_str()).unwrap_or("");
+                        let level = w.get("level").and_then(|x| x.as_str()).unwrap_or("");
+                        if relation_word(word).is_some() && relation_level(level).is_some() {
+                            raw_words.push((word.to_string(), level.to_string()));
+                        } else {
+                            bad_word = true;
+                        }
+                    }
+                }
+                if bad_word {
+                    rejected.push(Rejected {
+                        reason: "type",
+                        line: format!("{a} ↔ {b}：有不在白名单里的词或档位"),
+                    });
+                }
+                let words: Vec<RelationWord> = sanitize_relation_words(raw_words);
+                if words.is_empty() {
+                    rejected.push(Rejected {
+                        reason: "empty",
+                        line,
+                    });
+                    continue;
+                }
+                let draft = RelationDraft {
+                    a: clamp_chars(&a, MAX_SUBJECT),
+                    b: clamp_chars(&b, MAX_SUBJECT),
+                    words: words.into_iter().map(|w| (w.word, w.level)).collect(),
+                    c: if a_seen || b_seen { "高" } else { "中" }.to_string(),
+                };
+                let key = relation_pair_key(&draft.a, &draft.b);
+                if !relations_out
+                    .iter()
+                    .any(|r| relation_pair_key(&r.a, &r.b) == key)
+                {
+                    relations_out.push(draft);
+                }
+            }
+        }
+    }
+
     let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
     );
     // 只要模型给了 facts 数组（哪怕全被拦下），就算可解析 —— 拦下的条目要留给日志看。
     // 只有线索、没有事实/提要的卡片也算可解析（B3）。
-    if facts.is_empty() && recap.is_empty() && v.get("facts").is_none() && threads_out.is_empty() {
+    if facts.is_empty()
+        && recap.is_empty()
+        && v.get("facts").is_none()
+        && threads_out.is_empty()
+        && relations_out.is_empty()
+    {
         return None;
     }
     Some(Card {
         facts,
         claims,
         threads: threads_out,
+        relations: relations_out,
         recap,
         rejected,
     })
@@ -1181,5 +1302,49 @@ mod b3_thread_tests {
         assert_eq!(on.threads[0].c, "高", "后一条高置信应顶替前一条中置信");
         assert_eq!(on.threads[1].kind, "目标");
         assert_eq!(on.threads[1].op, "close");
+    }
+}
+
+#[cfg(test)]
+mod b4_relation_tests {
+    use super::*;
+
+    const TRANS: &str = "苏菲看着陆山君说：我会一直信任你的。";
+
+    #[test]
+    fn relations_parse_only_when_switch_on() {
+        let raw = r#"{"facts":[],"recap":"苏菲信任陆山君。","relations":[
+            {"a":"苏菲","b":"陆山君","w":[{"word":"信任","level":"高"},{"word":"依赖","level":"中"}]},
+            {"a":"苏菲","b":"陆山君","w":[{"word":"戒备","level":"高"}]},
+            {"a":"陆山君","b":"师父","w":[{"word":"敬畏","level":"高"}]}
+        ]}"#;
+        let off = parse_card(raw, TRANS).expect("关着时按旧逻辑解析");
+        assert!(off.relations.is_empty(), "开关关着时不解析 relations");
+
+        let on = parse_card_with_features(raw, TRANS, &[], false, false, true).expect("开着时可解析");
+        assert_eq!(on.relations.len(), 2, "同一对只留一条：{:?}", on.relations);
+        assert_eq!(on.relations[0].a, "苏菲");
+        assert_eq!(on.relations[0].b, "陆山君");
+        assert_eq!(on.relations[0].words.len(), 2);
+        assert_eq!(on.relations[0].c, "高");
+        assert_eq!(on.relations[1].a, "陆山君");
+        assert_eq!(on.relations[1].b, "师父");
+        assert_eq!(on.relations[1].c, "高", "陆山君在原文里就能算高");
+    }
+
+    #[test]
+    fn relations_filter_whitelist_and_cap_six() {
+        let raw = r#"{"facts":[],"recap":"x","relations":[
+            {"a":"苏菲","b":"陆山君","w":[
+                {"word":"信任","level":"High"},{"word":"依赖","level":"中"},{"word":"亲近","level":"高"},
+                {"word":"敬畏","level":"中"},{"word":"戒备","level":"中"},{"word":"愧疚","level":"低"},
+                {"word":"恐惧","level":"低"},{"word":"仇恨世界","level":"高"}
+            ]}
+        ]}"#;
+        let on = parse_card_with_features(raw, TRANS, &[], false, false, true).expect("可解析");
+        let r = &on.relations[0];
+        assert_eq!(r.words.len(), 6, "最多 6 个词：{:?}", r.words);
+        assert!(!r.words.iter().any(|(w, _)| w == "恐惧"), "超了丢最低档：{:?}", r.words);
+        assert!(on.rejected.iter().any(|x| x.reason == "type"), "非白名单词应记一条 rejected：{:?}", on.rejected);
     }
 }

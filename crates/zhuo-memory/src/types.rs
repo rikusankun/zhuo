@@ -1,6 +1,6 @@
 //! 记忆系统类型定义：MemoryHit、PromptHit、LoreEntry、ChatRecord。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 中置信记忆的标记：归属校验只缺一侧时由抽取流程追加。
 pub const UNCERTAIN_TAG: &str = "〔待确认〕";
@@ -308,6 +308,134 @@ pub enum ThreadWrite {
     Duplicate,
     /// 孤立的关闭指令：找不到对应的未了线索，丢弃
     NoOpen,
+}
+
+/// 关系账本（B4）白名单：情感状态词只认这 12 个，配 低/中/高 三档。
+pub const RELATION_WORDS: [&str; 12] = [
+    "信任", "依赖", "亲近", "敬畏", "戒备", "敌意", "愧疚", "亏欠", "疏远", "爱慕", "恐惧", "怜悯",
+];
+
+/// 一对人最多保留的描述词个数（契约 R11）。
+pub const RELATION_WORDS_MAX: usize = 6;
+
+/// 关系账本里的一个描述词：`信任(高)`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationWord {
+    pub word: String,
+    pub level: String,
+}
+
+/// 关系账本里的一对：`苏菲 ↔ 陆山君：信任(高)、依赖(中) @于2026-12-17`。
+///
+/// 真相在书库 `事件/关系.md`，这张结构只是内存形态与 `relation_state` 索引表的行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelationRow {
+    /// 稳定键：`relation_pair_key(a, b)`（与顺序无关）
+    pub pair_key: String,
+    pub book: String,
+    pub a: String,
+    pub b: String,
+    /// 最新一条里的描述词（已过滤白名单、去重、最多 6 个、高层次在前）
+    pub descriptors: Vec<RelationWord>,
+    /// `@于` 的日期（`2026-12-17`），没有就是空串
+    pub updated_at: String,
+}
+
+/// 写一条关系到 `关系.md` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationWrite {
+    /// 追加了一条新的状态行
+    Updated,
+    /// 最新状态一模一样，不重复写
+    Duplicate,
+}
+
+/// 描述词归一：只认白名单 12 个词，常见近义写法顺手归并；不在名单里返回 None。
+pub fn relation_word(raw: &str) -> Option<&'static str> {
+    let t = raw.trim();
+    let canon = match t {
+        "信任" | "信赖" => "信任",
+        "依赖" | "依靠" => "依赖",
+        "亲近" | "亲密" | "亲昵" => "亲近",
+        "敬畏" => "敬畏",
+        "戒备" | "警惕" | "戒心" | "提防" => "戒备",
+        "敌意" | "敌对" | "仇恨" => "敌意",
+        "愧疚" | "内疚" | "歉意" => "愧疚",
+        "亏欠" | "欠情" => "亏欠",
+        "疏远" | "冷淡" | "隔阂" => "疏远",
+        "爱慕" | "喜欢" | "爱意" | "倾慕" => "爱慕",
+        "恐惧" | "害怕" | "畏惧" => "恐惧",
+        "怜悯" | "同情" | "怜惜" => "怜悯",
+        _ => return None,
+    };
+    RELATION_WORDS.iter().copied().find(|w| *w == canon)
+}
+
+/// 档位归一：只认 低/中/高；英文与「小/大/极高」之类顺手归并。
+pub fn relation_level(raw: &str) -> Option<&'static str> {
+    let t = raw.trim().to_lowercase();
+    match t.as_str() {
+        "低" | "小" | "弱" | "low" | "l" | "1" => Some("低"),
+        "中" | "一般" | "medium" | "mid" | "m" | "2" => Some("中"),
+        "高" | "大" | "强" | "极高" | "很高" | "high" | "h" | "3" => Some("高"),
+        _ => None,
+    }
+}
+
+/// 档位排序权重：高 3 > 中 2 > 低 1（不认识的按 0）。
+pub fn relation_level_rank(level: &str) -> u8 {
+    match level {
+        "高" => 3,
+        "中" => 2,
+        "低" => 1,
+        _ => 0,
+    }
+}
+
+/// 过滤、去重、按档次排序并截到 6 个：超了丢最低档（同档按白名单顺序靠后的先丢）。
+pub fn sanitize_relation_words<I>(pairs: I) -> Vec<RelationWord>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut best: Vec<RelationWord> = Vec::new();
+    for (raw_word, raw_level) in pairs {
+        let (Some(word), Some(level)) = (relation_word(&raw_word), relation_level(&raw_level)) else {
+            continue;
+        };
+        match best.iter_mut().find(|w| w.word == word) {
+            Some(old) => {
+                if relation_level_rank(level) > relation_level_rank(&old.level) {
+                    old.level = level.to_string();
+                }
+            }
+            None => best.push(RelationWord {
+                word: word.to_string(),
+                level: level.to_string(),
+            }),
+        }
+    }
+    best.sort_by(|x, y| {
+        relation_level_rank(&y.level)
+            .cmp(&relation_level_rank(&x.level))
+            .then_with(|| whitelist_pos(&x.word).cmp(&whitelist_pos(&y.word)))
+    });
+    best.truncate(RELATION_WORDS_MAX);
+    best
+}
+
+fn whitelist_pos(word: &str) -> usize {
+    RELATION_WORDS.iter().position(|w| *w == word).unwrap_or(usize::MAX)
+}
+
+/// 一对人的稳定键（与书写顺序无关）：`relation_pair_key("苏菲","陆山君")`。
+pub fn relation_pair_key(a: &str, b: &str) -> String {
+    let ka = normalized_key(a.trim());
+    let kb = normalized_key(b.trim());
+    if ka <= kb {
+        format!("{ka}↔{kb}")
+    } else {
+        format!("{kb}↔{ka}")
+    }
 }
 
 /// 从 `injection_log` 读出的一行（带轮次与时间）。

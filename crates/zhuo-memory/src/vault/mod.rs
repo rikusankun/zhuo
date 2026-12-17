@@ -25,7 +25,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::chat_store::MessageRow;
-use crate::types::{ThreadRow, ThreadWrite};
+use crate::types::{RelationRow, RelationWrite, ThreadRow, ThreadWrite};
 
 /// 数据根目录下的默认库名。
 pub const VAULT_DIR: &str = "vault";
@@ -625,6 +625,70 @@ impl Vault {
         let next = insert_under_section(&text, THREAD_OPEN_SECTION, &line);
         write_atomic(&path, next.as_bytes())?;
         Ok(ThreadWrite::Opened)
+    }
+
+    /// 关系账本的路径：`事件/关系.md`（B4）。
+    pub fn relations_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book).join("事件").join(RELATION_FILE)
+    }
+
+    /// 读出一本书的关系（同一对取文件里最后出现的那一行）。
+    pub fn read_relations(&self, book: &str) -> Vec<RelationRow> {
+        match fs::read_to_string(self.relations_path(book)) {
+            Ok(text) => parse_relations(&text, book),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// 把一对人的最新关系状态追加到 `事件/关系.md`（只追加，不删旧行；读取时最后一行生效）。
+    ///
+    /// 描述词先过白名单、去重、按档次排序并截到 6 个（超了丢最低档）。最新状态一字不差时
+    /// 返回 [`RelationWrite::Duplicate`]，不写重复行。
+    pub fn append_relation(
+        &self,
+        book: &str,
+        a: &str,
+        b: &str,
+        words: &[(String, String)],
+        date: &str,
+    ) -> Result<RelationWrite> {
+        let a = a.trim();
+        let b = b.trim();
+        anyhow::ensure!(!a.is_empty() && !b.is_empty() && a != b, "关系两方为空或同一人");
+        let words = crate::types::sanitize_relation_words(words.iter().cloned());
+        anyhow::ensure!(!words.is_empty(), "关系描述词不在白名单里");
+        let key = crate::types::relation_pair_key(a, b);
+        if let Some(last) = self.read_relations(book).iter().find(|r| r.pair_key == key) {
+            if last.descriptors == words && last.a == a && last.b == b {
+                return Ok(RelationWrite::Duplicate);
+            }
+        }
+        let dir = self.book_dir(book).join("事件");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(RELATION_FILE);
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let mut text = if existing.trim().is_empty() {
+            "# 关系\n\n".to_string()
+        } else {
+            existing
+        };
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let body = words
+            .iter()
+            .map(|w| format!("{}({})", w.word, w.level))
+            .collect::<Vec<_>>()
+            .join("、");
+        let line = if date.trim().is_empty() {
+            format!("- {a} ↔ {b}：{body}")
+        } else {
+            format!("- {a} ↔ {b}：{body} @于{}", date.trim())
+        };
+        text.push_str(&line);
+        text.push('\n');
+        write_atomic(&path, text.as_bytes())?;
+        Ok(RelationWrite::Updated)
     }
 
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
@@ -2621,6 +2685,71 @@ fn parse_threads(text: &str, book: &str) -> Vec<ThreadRow> {
             close_round: if section == 2 { round } else { 0 },
             book: book.to_string(),
         });
+    }
+    out
+}
+
+// ---------- 关系账本（B4：`事件/关系.md`） ----------
+
+const RELATION_FILE: &str = "关系.md";
+
+/// 把 `关系.md` 全文解析成关系列表（同一对折叠成文件中最后出现的那一行）。
+///
+/// 行格式：`- 苏菲 ↔ 陆山君：信任(高)、依赖(中)、愧疚(低) @于2026-12-17`。
+/// 不在白名单里的词、档位不认识的一律跳过；最后统一去重、排序、截到 6 个。
+fn parse_relations(text: &str, book: &str) -> Vec<RelationRow> {
+    let mut out: Vec<RelationRow> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("- ") else {
+            continue;
+        };
+        let Some((pair_part, words_part)) = rest.split_once('：').or_else(|| rest.split_once(':')) else {
+            continue;
+        };
+        let Some((a, b)) = pair_part.split_once('↔') else {
+            continue;
+        };
+        let (a, b) = (a.trim(), b.trim());
+        if a.is_empty() || b.is_empty() {
+            continue;
+        }
+        let (words_part, date) = match words_part.rsplit_once("@于") {
+            Some((w, d)) => (w.trim(), d.trim().to_string()),
+            None => (words_part.trim(), String::new()),
+        };
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for part in words_part.split('、') {
+            let part = part.trim();
+            let Some(open) = part.find('(').or_else(|| part.find('（')) else {
+                continue;
+            };
+            let word = part[..open].trim();
+            let level = part[open + 1..]
+                .trim()
+                .trim_end_matches(')')
+                .trim_end_matches('）')
+                .trim();
+            pairs.push((word.to_string(), level.to_string()));
+        }
+        let descriptors = crate::types::sanitize_relation_words(pairs);
+        if descriptors.is_empty() {
+            continue;
+        }
+        let key = crate::types::relation_pair_key(a, b);
+        let row = RelationRow {
+            pair_key: key.clone(),
+            book: book.to_string(),
+            a: a.to_string(),
+            b: b.to_string(),
+            descriptors,
+            updated_at: date,
+        };
+        if let Some(slot) = out.iter_mut().find(|r| r.pair_key == key) {
+            *slot = row;
+        } else {
+            out.push(row);
+        }
     }
     out
 }
