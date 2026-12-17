@@ -96,6 +96,49 @@ pub(crate) fn looks_like_transcript(text: &str) -> bool {
     hits >= 1
 }
 
+/// B7 正史：已了线索 ≥3 条才允许手动生成一次，用已结线索 + 实体事实写成一段白话总纲，
+/// 写进书根目录 `正史.md`（可手改，重生成会覆盖）。
+pub async fn generate_history(
+    st: &crate::state::ServerState,
+    book: &str,
+) -> anyhow::Result<String> {
+    let vault = st.hub.vault();
+    let threads = vault.read_threads(book);
+    let closed: Vec<_> = threads
+        .into_iter()
+        .filter(|t| t.status == "closed")
+        .collect();
+    anyhow::ensure!(
+        closed.len() >= 3,
+        "已了线索不足 3 条（现在 {} 条），先聊到至少 3 件事有结果再生成正史",
+        closed.len()
+    );
+    let mut lines: Vec<String> = closed
+        .iter()
+        .map(|t| format!("- [{}] {} {} {}（第{}轮起，第{}轮了）", t.kind, t.subject, t.relation, t.object, t.open_round, t.close_round))
+        .collect();
+    for note in vault.list_entity_notes(book).into_iter().take(12) {
+        for line in note.memory.iter().filter(|l| {
+            !zhuo_memory::freshness::is_voided(l)
+                && zhuo_memory::vault::perspective_of(l) != Some("瞒")
+        }).take(3) {
+            lines.push(format!("- {}：{}", note.name, line.trim_start_matches("- ")));
+        }
+    }
+    let material = lines.join("\n");
+    let msgs = vec![
+        zhuo_llm::Msg::system(
+            "你是小说书的编年史作者。根据已了结的线索和人物事实，用第三人称白话写一段「这本书到目前为止的故事」总纲，只写已确定发生的事，不编造，不超过 600 字。",
+        ),
+        zhuo_llm::Msg::user(format!("《{}》的已了线索与事实：\n{}\n\n请写正史总纲：", book, material)),
+    ];
+    let raw = super::model::call_recap_model(st, &msgs, 700).await?;
+    let text = clean_recap(&raw).unwrap_or_default();
+    anyhow::ensure!(!text.is_empty(), "模型没给出可用的正史，稍后再试");
+    vault.write_history(book, &text)?;
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,7 +16,7 @@
 mod card;
 mod model;
 mod prompts;
-mod recap;
+pub(crate) mod recap;
 mod runner;
 mod summary;
 

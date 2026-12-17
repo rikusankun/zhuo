@@ -524,6 +524,40 @@ pub async fn list_notes(
     .into_response()
 }
 
+/// GET /api/vault/doctor?chat= — B7 书库体检：纯只读扫描，绝不改任何文件。
+pub async fn doctor_vault(
+    State(st): State<ServerState>,
+    axum::extract::Query(q): axum::extract::Query<NotesQuery>,
+) -> Response {
+    let book = book_of(&st, q.chat.trim());
+    if book.trim().is_empty() {
+        return not_found("找不到这条会话").into_response();
+    }
+    let report = st.hub.vault().doctor(Some(&book));
+    ok_json(json!({ "ok": true, "book": book, "report": report })).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct HistoryRequest {
+    #[serde(default)]
+    pub chat: String,
+}
+
+/// POST /api/vault/history — B7 手动生成/覆盖 `正史.md`（要求已了线索 ≥3 条）。
+pub async fn build_history(
+    State(st): State<ServerState>,
+    Json(req): Json<HistoryRequest>,
+) -> Response {
+    let book = book_of(&st, req.chat.trim());
+    if book.trim().is_empty() {
+        return not_found("找不到这条会话").into_response();
+    }
+    match crate::services::summarize::recap::generate_history(&st, &book).await {
+        Ok(text) => ok_json(json!({ "ok": true, "book": book, "history": text })).into_response(),
+        Err(e) => bad_request(format!("{e:#}")).into_response(),
+    }
+}
+
 /// POST /api/vault/promote —— 确认一条待确认事实
 ///
 /// 走的是 `append_entity_fact`：它内部会先把同正文的待确认行从 `## 待确认`

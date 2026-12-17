@@ -1781,3 +1781,55 @@ fn void_entity_notes_marks_proof_lines_and_read_paths_skip_them() {
     );
     let _ = fs::remove_dir_all(&p);
 }
+
+#[test]
+fn doctor_is_read_only_and_finds_five_kinds_of_problems() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_b7_doctor_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "钟表店";
+    let root = vault.book_dir(book);
+    fs::create_dir_all(root.join("角色")).unwrap();
+    fs::create_dir_all(root.join("正文")).unwrap();
+    fs::create_dir_all(root.join("事件")).unwrap();
+    let note_path = root.join("角色").join("苏菲.md");
+    fs::write(
+        &note_path,
+        "---\ntype: entity\nai-first: true\nbook: \"钟表店\"\ncategory: \"角色\"\ntags: [\"entity\"]\nname: \"苏菲\"\n---\n\n# 苏菲\n\n## 记忆\n\n- [身份] 苏菲 是 学徒 #角色\n- [身份] 苏菲 是 叛徒 #角色\n- [状态] 苏菲 在 雪原 #角色\n",
+    )
+    .unwrap();
+    let world_path = vault.world_state_path(book);
+    fs::write(
+        &world_path,
+        "# 世界状态\n\n- @第1轮 苏菲.位置 = 冬堡\n- @第2轮 苏菲.位置 = 雪原 @废:第2轮重写\n- @第3轮 苏菲.位置 ← 撤销（第2轮重写）\n- @第4轮 苏菲.位置 = 雪原\n",
+    )
+    .unwrap();
+    let threads_path = vault.threads_path(book);
+    fs::write(
+        &threads_path,
+        "# 线索\n\n## 未了\n\n- [疑问] 陆山君 想知道 答案 @开:第2轮\n\n## 已了\n",
+    )
+    .unwrap();
+    fs::write(root.join("正文").join("卷1.md"), "# 卷1\n\n陆山君找到了答案。\n").unwrap();
+
+    let before_note = fs::read(&note_path).unwrap();
+    let before_world = fs::read(&world_path).unwrap();
+    let before_threads = fs::read(&threads_path).unwrap();
+
+    let report = vault.doctor(Some(book));
+    assert!(!report.ok);
+    assert!(report.files >= 1);
+    let kinds: Vec<String> = report.findings.iter().map(|f| f.check.clone()).collect();
+    assert!(kinds.iter().any(|k| k == "frontmatter"), "缺 date 应报：{report:?}");
+    assert!(kinds.iter().any(|k| k == "state_no_date"), "状态缺 @于 应报：{report:?}");
+    assert!(kinds.iter().any(|k| k == "duplicate_slot"), "同槽位多条应报：{report:?}");
+    assert!(kinds.iter().any(|k| k == "thread_resolved"), "线索已了正文有结果应报：{report:?}");
+    assert!(kinds.iter().any(|k| k == "world_revived"), "撤销又复活应报：{report:?}");
+
+    assert_eq!(fs::read(&note_path).unwrap(), before_note);
+    assert_eq!(fs::read(&world_path).unwrap(), before_world);
+    assert_eq!(fs::read(&threads_path).unwrap(), before_threads);
+    let _ = fs::remove_dir_all(&p);
+}

@@ -260,6 +260,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/retag", post(routes::retag_vault))
         .route("/api/vault/entity-probe", post(routes::probe_entities))
         .route("/api/vault/notes", get(routes::list_notes))
+        .route("/api/vault/doctor", get(routes::vault::doctor_vault))
+        .route("/api/vault/history", post(routes::vault::build_history))
         .route("/api/vault/promote", post(routes::promote_note))
         .route("/api/vault/evolve", post(routes::evolve_notes))
         .route("/api/vault/import", post(routes::import_vault))

@@ -256,6 +256,19 @@ function AppContent() {
               entityNotes={entityNotes} pendingCount={pendingCount} unprocessed={unprocessed}
               onSummarize={handleSummarize} summarizing={summarizing}
               onExport={exportMemory}
+              onDoctor={async () => {
+                if (!chatId) return null;
+                const r = await api.vault.doctor(chatId);
+                if (isApiError(r)) { addToast('error', r.error); return null; }
+                const rep = r.report || { ok: true, files: 0, findings: [] };
+                addToast(rep.findings.length > 0 ? 'info' : 'success', rep.findings.length > 0 ? `书库体检发现 ${rep.findings.length} 个问题` : '书库体检没发现问题');
+                return rep;
+              }}
+              onHistory={async () => {
+                if (!chatId) return;
+                const r = await api.vault.history(chatId);
+                if (isApiError(r)) addToast('error', r.error); else addToast('success', '正史已生成，可在书库「正史.md」里改');
+              }}
               onEvolve={() => evolveNotes().then(n => {
                 addToast(n > 0 ? 'success' : 'info', n > 0 ? `进化整理完成：${n} 个动作` : '没有需要整理的内容');
                 return n;

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Brain, Check, Download, RefreshCw, Search, Trash2 } from 'lucide-react';
-import type { EntityNote, Memory } from '../../api/client';
+import type { DoctorReport, EntityNote, Memory } from '../../api/client';
 
 export type MemoryPanelProps = {
   memories: Memory[];
@@ -29,6 +29,10 @@ export type MemoryPanelProps = {
   onEvolve?: () => Promise<number>;
   /** 导出这个角色的长期记忆 */
   onExport?: () => Promise<boolean>;
+  /** B7 书库体检（只读） */
+  onDoctor?: () => Promise<DoctorReport | null>;
+  /** B7 手动生成/覆盖正史 */
+  onHistory?: () => Promise<void>;
 };
 
 type Filter = 'all' | 'high' | 'mid';
@@ -47,11 +51,14 @@ const dayLabel = (created: string) => {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
 
-export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, restoreMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onEvolve, onExport }: MemoryPanelProps) {
+export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, restoreMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onEvolve, onExport, onDoctor, onHistory }: MemoryPanelProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [busyLine, setBusyLine] = useState('');
   const [evolving, setEvolving] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
   // B5 隐瞒项：默认折叠，点开后还要再确认一次才展开（防自己点开被剧透）
   const [secretAsks, setSecretAsks] = useState<Record<string, boolean>>({});
   const [secretShown, setSecretShown] = useState<Record<string, boolean>>({});
@@ -106,6 +113,45 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
             <RefreshCw size={13} />{evolving ? '进化整理中…' : '自进化整理'}
           </button>
           <span>合并重复、纠正旧状态、自动晋升，可在 Obsidian「演化」区回看</span>
+        </div>
+      )}
+      {(onDoctor || onHistory) && (
+        <div className="memory-actions">
+          {onDoctor && (
+            <button
+              className="secondary"
+              disabled={checking}
+              onClick={async () => {
+                setChecking(true);
+                try { setDoctorReport(await onDoctor()); } finally { setChecking(false); }
+              }}
+            >
+              <Check size={13} />{checking ? '体检中…' : '书库体检'}
+            </button>
+          )}
+          {onHistory && (
+            <button
+              className="secondary"
+              disabled={historyBusy}
+              onClick={async () => {
+                setHistoryBusy(true);
+                try { await onHistory(); } finally { setHistoryBusy(false); }
+              }}
+            >
+              {historyBusy ? '写正史中…' : '生成正史'}
+            </button>
+          )}
+          <span>体检只读不改文件；正史需至少 3 条已了线索</span>
+        </div>
+      )}
+      {doctorReport && (
+        <div className="memory-note">
+          {doctorReport.findings.length === 0
+            ? `书库体检通过：扫描 ${doctorReport.files} 份笔记，没发现问题。`
+            : `书库体检发现 ${doctorReport.findings.length} 个问题：`}
+          {doctorReport.findings.map((f, i) => (
+            <div key={`${f.check}-${i}`}>· [{f.check}] {f.message}</div>
+          ))}
         </div>
       )}
       {unprocessed > 0 && (

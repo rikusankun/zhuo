@@ -58,6 +58,9 @@ export type MemorySource = {
   error?: string;
 };
 /** 一本实体笔记：md 里的「记忆」「待确认」「演化」三区 */
+export type DoctorFinding = { check: string; path: string; message: string };
+export type DoctorReport = { ok: boolean; files: number; findings: DoctorFinding[] };
+
 export type EntityNote = {
   category: string;
   name: string;
@@ -267,6 +270,17 @@ export const api = {
       }>(`/api/vault/notes?chat=${encodeURIComponent(chat)}`),
     promote: (payload: { chat: string; category: string; name: string; line: string }) =>
       requestJson<{ ok?: boolean; error?: string }>('/api/vault/promote', jsonBody('POST', payload)),
+    // B7 书库体检：纯只读扫描五类问题
+    doctor: (chat: string) =>
+      requestJson<{ ok?: boolean; book?: string; report?: DoctorReport; error?: string }>(
+        `/api/vault/doctor?chat=${encodeURIComponent(chat)}`,
+      ),
+    // B7 生成正史：已了线索 ≥3 条后手动触发
+    history: (chat: string) =>
+      requestJson<{ ok?: boolean; book?: string; history?: string; error?: string }>(
+        '/api/vault/history',
+        jsonBody('POST', { chat }),
+      ),
     // 记忆自进化：合并近义事实、同槽位纠错、待确认晋升，动作写进笔记的「演化」区
     evolve: (chat: string) =>
       requestJson<{

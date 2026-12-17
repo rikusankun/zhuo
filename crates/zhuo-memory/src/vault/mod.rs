@@ -691,6 +691,254 @@ impl Vault {
         Ok(RelationWrite::Updated)
     }
 
+    /// 书库体检（B7）：只读扫描五类问题——墓碑冲突、frontmatter 缺字段、
+/// 状态事实缺 `@于`、同槽位多条生效、已了线索正文已写明结果 / 世界状态撤销后又复活。
+/// **纯只读：不建文件、不改文件。**
+    pub fn doctor(&self, book_filter: Option<&str>) -> DoctorReport {
+        let mut report = DoctorReport {
+            ok: true,
+            files: 0,
+            findings: Vec::new(),
+        };
+        let books: Vec<String> = match book_filter.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            Some(one) => vec![one.to_string()],
+            None => {
+                let mut out = Vec::new();
+                if let Ok(rd) = fs::read_dir(self.root()) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                                if !name.starts_with('.') {
+                                    out.push(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                out.sort();
+                out
+            }
+        };
+        for book in books {
+            let root = self.book_dir(&book);
+            if !root.is_dir() {
+                continue;
+            }
+            let rel = |p: &Path| {
+                p.strip_prefix(self.root())
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            };
+            // 1) 墓碑与文件冲突
+            let state = self.read_state(&book);
+            for key in &state.deleted {
+                let p = root.join(format!("{key}.md"));
+                if p.is_file() {
+                    report.findings.push(DoctorFinding {
+                        check: "tombstone".into(),
+                        path: rel(&p),
+                        message: format!("墓碑里记为已删，但文件又存在：{key}"),
+                    });
+                }
+            }
+            for key in &state.notes {
+                let p = root.join(format!("{key}.md"));
+                if !p.is_file() {
+                    report.findings.push(DoctorFinding {
+                        check: "tombstone".into(),
+                        path: rel(&p),
+                        message: format!("索引里记着这份笔记，但文件不存在：{key}"),
+                    });
+                }
+            }
+            // 2) frontmatter 缺字段；3) 状态事实缺日期；4) 同槽位多条生效
+            let mut slot_map: std::collections::HashMap<(String, String), Vec<String>> =
+                std::collections::HashMap::new();
+            for category in CATEGORIES {
+                let dir = root.join(category);
+                let Ok(files) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let path = file.path();
+                    if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                        continue;
+                    }
+                    let Ok(text) = fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    report.files += 1;
+                    if let Some(rest) = text.strip_prefix("---\n") {
+                        let front = rest.split_once("\n---").map(|(a, _)| a).unwrap_or("");
+                        for key in ["type:", "book:", "category:", "name:", "date:", "ai-first:"] {
+                            if !front.contains(key) {
+                                report.findings.push(DoctorFinding {
+                                    check: "frontmatter".into(),
+                                    path: rel(&path),
+                                    message: format!("frontmatter 缺少字段 {key}"),
+                                });
+                            }
+                        }
+                    } else {
+                        report.findings.push(DoctorFinding {
+                            check: "frontmatter".into(),
+                            path: rel(&path),
+                            message: "缺少 frontmatter".into(),
+                        });
+                    }
+                    let mut in_memory = false;
+                    for line in text.lines() {
+                        let t = line.trim();
+                        if t.starts_with("## ") {
+                            in_memory = t == "## 记忆";
+                            continue;
+                        }
+                        if !in_memory || !t.starts_with("- ") || crate::freshness::is_voided(line)
+                        {
+                            continue;
+                        }
+                        let body = t.trim_start_matches("- ").trim();
+                        if crate::vault::perspective_of(line) == Some("瞒") {
+                            continue;
+                        }
+                        if body.starts_with("[状态]")
+                            && !body.contains("@于")
+                            && !body.contains("@恒")
+                            && !body.contains("@源:")
+                        {
+                            report.findings.push(DoctorFinding {
+                                check: "state_no_date".into(),
+                                path: rel(&path),
+                                message: format!("状态事实缺 @于 日期：{body}"),
+                            });
+                        }
+                        if let Some(rest) = body.strip_prefix('[') {
+                            if let Some((_ty, tail)) = rest.split_once("] ") {
+                                let fields: Vec<&str> = tail.split_whitespace().collect();
+                                if fields.len() >= 3 {
+                                    let s = fields[0].to_string();
+                                    let r = fields[1].to_string();
+                                    let o = fields[2].to_string();
+                                    let entry = slot_map.entry((s, r)).or_default();
+                                    if !entry.contains(&o) {
+                                        entry.push(o);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for ((s, r), objs) in slot_map {
+                if objs.len() > 1 {
+                    report.findings.push(DoctorFinding {
+                        check: "duplicate_slot".into(),
+                        path: rel(&root),
+                        message: format!("同槽位有多条生效：{s} {r} → {}", objs.join(" / ")),
+                    });
+                }
+            }
+            // 5a) 线索还开着，但正文已经写明结果
+            let open_threads: Vec<ThreadRow> = self
+                .read_threads(&book)
+                .into_iter()
+                .filter(|t| t.status == "open")
+                .collect();
+            if !open_threads.is_empty() {
+                let body_dir = root.join("正文");
+                if let Ok(files) = fs::read_dir(&body_dir) {
+                    let mut corpus = String::new();
+                    for file in files.flatten() {
+                        if file.path().extension().and_then(|s| s.to_str()) == Some("md") {
+                            if let Ok(t) = fs::read_to_string(file.path()) {
+                                corpus.push_str(&t);
+                                corpus.push('\n');
+                            }
+                        }
+                    }
+                    for t in &open_threads {
+                        if corpus.contains(&t.object)
+                            && ["已经", "找到了", "回来了", "查明", "完成了"]
+                                .iter()
+                                .any(|w| corpus.contains(w))
+                        {
+                            report.findings.push(DoctorFinding {
+                                check: "thread_resolved".into(),
+                                path: rel(&self.threads_path(&book)),
+                                message: format!("线索还开着，但正文似乎已写明结果：{} {}", t.subject, t.object),
+                            });
+                        }
+                    }
+                }
+            }
+            // 5b) 世界状态撤销后又复活：撤销行之后又出现了同样的值
+            if let Ok(world_text) = fs::read_to_string(self.world_state_path(&book)) {
+                let mut voided_values: Vec<(String, String, String)> = Vec::new();
+                let mut undone_slots: Vec<(String, String)> = Vec::new();
+                for line in world_text.lines() {
+                    let clean = crate::freshness::strip_void(line);
+                    let Some(parsed) = parse_world_line(&clean) else {
+                        continue;
+                    };
+                    let slot = (parsed.subject.clone(), parsed.slot.clone());
+                    if let (Some(v), true) = (&parsed.value, crate::freshness::is_voided(line)) {
+                        voided_values.push((parsed.subject.clone(), parsed.slot.clone(), v.clone()));
+                    }
+                    if parsed.value.is_none() && !crate::freshness::is_voided(line) {
+                        undone_slots.push(slot.clone());
+                    }
+                    if let Some(v) = &parsed.value {
+                        if !crate::freshness::is_voided(line)
+                            && undone_slots.contains(&slot)
+                            && voided_values
+                                .iter()
+                                .any(|(s, k, old)| s == &parsed.subject && k == &parsed.slot && old == v)
+                        {
+                            report.findings.push(DoctorFinding {
+                                check: "world_revived".into(),
+                                path: rel(&self.world_state_path(&book)),
+                                message: format!("{}·{} 撤销后又复活为旧值：{v}", parsed.subject, parsed.slot),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        report.ok = report.findings.is_empty();
+        report
+    }
+
+    /// 正史路径：书根目录 `正史.md`（B7）。
+    pub fn history_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book).join("正史.md")
+    }
+
+    /// 读正史；没有返回 None（纯只读）。
+    pub fn read_history(&self, book: &str) -> Option<String> {
+        fs::read_to_string(self.history_path(book))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 写正史（手动生成或手改覆盖）。
+    pub fn write_history(&self, book: &str, text: &str) -> Result<()> {
+        let dir = self.book_dir(book);
+        fs::create_dir_all(&dir)?;
+        let body = format!("# 正史\n\n{}\n", text.trim());
+        write_atomic(&self.history_path(book), body.as_bytes())
+    }
+
+    /// 读完一本书的已了线索条数（B7：正史生成门槛 ≥3）。
+    pub fn closed_thread_count(&self, book: &str) -> usize {
+        self.read_threads(book)
+            .into_iter()
+            .filter(|t| t.status == "closed")
+            .count()
+    }
+
     /// 世界状态流水的路径：`事件/世界状态.md`（B6）。
     pub fn world_state_path(&self, book: &str) -> PathBuf {
         self.book_dir(book).join("事件").join(WORLD_FILE)
@@ -2745,6 +2993,22 @@ fn contains_same_fact(text: &str, line: &str) -> bool {
 // ---------- 线索账本（B3：`事件/线索.md`） ----------
 
 const WORLD_FILE: &str = "世界状态.md";
+
+/// 一条书库体检发现（B7）：只读扫描产出，绝不改文件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorFinding {
+    /// `tombstone` / `frontmatter` / `state_no_date` / `duplicate_slot` / `thread_resolved` / `world_revived`
+    pub check: String,
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DoctorReport {
+    pub ok: bool,
+    pub files: usize,
+    pub findings: Vec<DoctorFinding>,
+}
 
 /// 世界状态流水折出来的一条当前值（B6）：`苏菲.位置 = 冬堡`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
