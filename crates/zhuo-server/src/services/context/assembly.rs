@@ -1237,4 +1237,38 @@ mod tests {
         assert!(led[0].title.starts_with("苏菲 ↔ 陆山君："), "{:?}", led[0]);
         let _ = std::fs::remove_dir_all(&p);
     }
+
+    #[test]
+    fn secret_never_reaches_prompt_but_knowledge_and_rumor_do() {
+        // B5 验收：`[瞒]` 行永不进提示词；`[知]`/`[信]` 正常注入。
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_b5_secret_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        let book = "钟表店";
+        let dir = vault.book_dir(book).join("角色");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("苏菲.md"),
+            "---\ntype: entity\nbook: \"钟表店\"\ncategory: \"角色\"\nname: \"苏菲\"\n---\n\n# 苏菲\n\n## 记忆\n\n- [知] [身份] 苏菲 是 学徒 #角色\n- [信] [传闻] 苏菲 听说 国王病了 #角色\n- [瞒] [秘密] 苏菲 是 王国间谍 #角色\n",
+        )
+        .unwrap();
+
+        let ask = "苏菲，你到底是谁？";
+        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false)
+            .expect("实体档案应命中");
+        assert!(!block.contains("王国间谍"), "档案块里不能出现瞒着的事：{block}");
+        assert!(block.contains("学徒"));
+
+        let mut view = view_with(None, Some(&block), vec![]);
+        view.entity = Some(block.clone());
+        let out = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
+        let prompt = out.messages.last().unwrap().content.clone();
+        assert!(prompt.contains("学徒"), "{prompt}");
+        assert!(prompt.contains("国王病了"), "听说/相信的事可注入：{prompt}");
+        assert!(!prompt.contains("王国间谍"), "秘密绝不能出现在提示词里：{prompt}");
+        assert!(!prompt.contains("[瞒]"), "连标签都不该出现：{prompt}");
+        let _ = std::fs::remove_dir_all(&p);
+    }
 }

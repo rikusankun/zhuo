@@ -824,3 +824,11 @@ body,.app-shell,.left-sidebar,.main-stage{font-family:var(--font-sans)}
 .ledger-quote{color:#e3e5ef;margin-bottom:2px}
 .ledger-source small{color:#7f8290;font-size:11px}
 .ledger-total{color:#6a6d7b;font-size:11px}
+.memory-secret{margin-top:6px;padding:6px;border:1px dashed #4a3b2f;border-radius:7px;background:#17151a}
+.memory-secret.opened{border-style:solid}
+.memory-secret.confirming{display:grid;gap:6px}
+.memory-secret-warn{margin:0;color:#e0b98a;font-size:12px}
+.memory-secret-actions{display:flex;gap:6px}
+.memory-secret .memory-item.secret{border-left:2px solid #b8864b}
+.memory-tag.secret{background:#3a2a1a;color:#e7bf8f}
+.memory-day.secret{color:#e7bf8f}

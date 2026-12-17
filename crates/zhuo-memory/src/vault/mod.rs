@@ -2754,6 +2754,21 @@ fn parse_relations(text: &str, book: &str) -> Vec<RelationRow> {
     out
 }
 
+/// 读一行实体事实的视角标签（B5）：`[知]`（亲眼见）/ `[信]`（被告知）/ `[瞒]`（隐瞒）。
+///
+/// 只认行首（`- ` 之后）紧挨着的那个标签；没标签返回 `None`。
+/// 老的 `[身份]` `[关系]` 这类类型标签不是视角标签，返回 `None`。
+pub fn perspective_of(line: &str) -> Option<&'static str> {
+    let t = line.trim().trim_start_matches("- ").trim_start();
+    for tag in ["知", "信", "瞒"] {
+        let mark = format!("[{tag}]");
+        if t.starts_with(&mark) {
+            return Some(tag);
+        }
+    }
+    None
+}
+
 mod chunks;
 mod format;
 #[cfg(test)]

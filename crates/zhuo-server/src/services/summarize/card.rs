@@ -18,6 +18,8 @@ pub struct Fact {
     pub q: String,
     /// 引证在书里的位置（`卷1#12`），由 runner 按消息快照回填；空 = 没定位到
     pub q_ref: String,
+    /// 视角标签（B5）：知 / 信 / 瞒；空 = 没标（或开关关着）
+    pub p: String,
 }
 
 /// 一条「话中」：角色说出口的话（承诺、声称、疑问），不等于事实。
@@ -454,6 +456,16 @@ pub fn parse_card_with_options(
     parse_card_with_features(raw, transcript, known, claim_split, threads, false)
 }
 
+/// 视角标签归一（B5）：只认 知 / 信 / 瞒，常见别名归并，非法或空返回空串。
+fn normalize_perspective(raw: &str) -> &'static str {
+    match raw.trim() {
+        "知" | "知道" | "亲眼" | "亲历" | "目睹" => "知",
+        "信" | "相信" | "听说" | "被告知" | "传闻" => "信",
+        "瞒" | "隐瞒" | "瞒着" | "秘密" => "瞒",
+        _ => "",
+    }
+}
+
 /// 带话中 / 线索 / 关系三个开关的解析（B4）。全 `false` 时与 [`parse_card_with`] 完全等价。
 pub fn parse_card_with_features(
     raw: &str,
@@ -462,6 +474,20 @@ pub fn parse_card_with_features(
     claim_split: bool,
     threads: bool,
     relations: bool,
+) -> Option<Card> {
+    parse_card_with_all(raw, transcript, known, claim_split, threads, relations, false)
+}
+
+/// 带话中 / 线索 / 关系 / 视角四个开关的解析（B5）。
+/// 全 `false` 时与 [`parse_card_with`] 完全等价；视角关着时不读 `p` 字段。
+pub fn parse_card_with_all(
+    raw: &str,
+    transcript: &str,
+    known: &[(String, String)],
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+    perspective: bool,
 ) -> Option<Card> {
     let v = extract_json(raw)?;
 
@@ -474,6 +500,14 @@ pub fn parse_card_with_features(
             let o = item.get("o").and_then(|x| x.as_str()).unwrap_or("").trim();
             let ty = item.get("t").and_then(|x| x.as_str()).unwrap_or("").trim();
             let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let p = if perspective {
+                item.get("p")
+                    .and_then(|x| x.as_str())
+                    .map(normalize_perspective)
+                    .unwrap_or("")
+            } else {
+                ""
+            };
             let line = format!("{s} {r} {o}").trim().to_string();
             // 枚举校验：类型先归一（「事」「事例」→ 事件）。
             let Some(ty) = normalize_type(ty) else {
@@ -573,6 +607,7 @@ pub fn parse_card_with_features(
                 c: conf.to_string(),
                 q: clamp_chars(q, MAX_QUOTE),
                 q_ref: String::new(),
+                p: p.to_string(),
             };
             // 批内去重：同主体同客体同类型只留一条（保留置信更高的）
             match facts
@@ -1346,5 +1381,28 @@ mod b4_relation_tests {
         assert_eq!(r.words.len(), 6, "最多 6 个词：{:?}", r.words);
         assert!(!r.words.iter().any(|(w, _)| w == "恐惧"), "超了丢最低档：{:?}", r.words);
         assert!(on.rejected.iter().any(|x| x.reason == "type"), "非白名单词应记一条 rejected：{:?}", on.rejected);
+    }
+
+    mod b5_perspective_tests {
+        use super::*;
+
+        const TRANS: &str = "苏菲：我是王国间谍。苏菲：钥匙在这。";
+
+        #[test]
+        fn perspective_field_parses_only_when_switch_on() {
+            let raw = r#"{"facts":[
+                {"s":"苏菲","r":"是","o":"王国间谍","t":"身份","q":"苏菲：我是王国间谍。","p":"瞒"},
+                {"s":"苏菲","r":"有","o":"铜钥匙","t":"事件","q":"苏菲：钥匙在这。","p":"听说"}
+            ],"recap":"苏菲亮出了身份。"}"#;
+            let off = parse_card_with_all(raw, TRANS, &[], false, false, false, false).expect("可解析");
+            assert!(off.facts.iter().all(|f| f.p.is_empty()), "开关关着时不读 p");
+
+            let on = parse_card_with_all(raw, TRANS, &[], false, false, false, true).expect("可解析");
+            let secret = on.facts.iter().find(|f| f.o == "王国间谍").expect("间谍事实");
+            assert_eq!(secret.p, "瞒");
+            let told = on.facts.iter().find(|f| f.o == "铜钥匙").expect("钥匙事实");
+            assert_eq!(told.p, "信", "听说 应归一到 信");
+            assert_eq!(secret.c, "高", "视角不影响置信度判定");
+        }
     }
 }

@@ -50,20 +50,25 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
   const [filter, setFilter] = useState<Filter>('all');
   const [busyLine, setBusyLine] = useState('');
   const [evolving, setEvolving] = useState(false);
+  // B5 隐瞒项：默认折叠，点开后还要再确认一次才展开（防自己点开被剧透）
+  const [secretAsks, setSecretAsks] = useState<Record<string, boolean>>({});
+  const [secretShown, setSecretShown] = useState<Record<string, boolean>>({});
 
   const groups = useMemo(() => {
     const q = query.trim();
-    const matched = q ? memories.filter(x => (x.display ?? x.summary).includes(q)) : memories;
+    const matched = q ? memories.filter(x => (x.display ?? x.summary).includes(q) || x.summary.includes(q)) : memories;
     const list = filter === 'all' ? matched : matched.filter(x => (x.confidence ?? 'high') === filter);
+    const secrets = list.filter(isSecretMemory);
+    const visible = list.filter(x => !isSecretMemory(x));
     // 待确认的单独成组，放在最上面：归属没核实过，看的时候得先知道
-    const unsure = list.filter(x => x.confidence === 'mid');
-    const rest = list.filter(x => x.confidence !== 'mid');
+    const unsure = visible.filter(x => x.confidence === 'mid');
+    const rest = visible.filter(x => x.confidence !== 'mid');
     const map = new Map<string, Memory[]>();
     for (const m of rest) {
       const key = dayLabel(m.created_at);
       map.set(key, [...(map.get(key) || []), m]);
     }
-    return { list, unsure, entries: [...map.entries()] };
+    return { list, secrets, unsure, entries: [...map.entries()] };
   }, [memories, query, filter]);
 
   const counts = useMemo(() => {
@@ -109,8 +114,12 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
         <>
           <div className="panel-section-title"><span>实体档案</span><em>写在这本书的 Markdown 里</em></div>
           <div className="memory-list">
-            {entityNotes.map(note => (
-              <div className="memory-group" key={`${note.category}/${note.name}`}>
+            {entityNotes.map(note => {
+              const secretLines = note.memory.filter(line => perspectiveOf(line) === '瞒');
+              const visibleMemory = note.memory.filter(line => perspectiveOf(line) !== '瞒');
+              const noteKey = `note:${note.category}/${note.name}`;
+              return (
+              <div className="memory-group" key={noteKey}>
                 <div className="memory-day">{note.name}<em>{note.category} · 记忆 {note.memory.length} 条{note.pending.length > 0 ? ` · 待确认 ${note.pending.length}` : ''}</em></div>
                 {note.pending.map(line => (
                   <div className="memory-item unsure" key={line}>
@@ -132,13 +141,38 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
                     )}
                   </div>
                 ))}
-                {note.memory.length > 0 && (
+                {visibleMemory.length > 0 && (
                   <details className="memory-more">
-                    <summary>查看已确认的 {note.memory.length} 条</summary>
-                    {note.memory.map(line => (
-                      <div className="memory-item" key={line}><p>{factText(line)}</p></div>
-                    ))}
+                    <summary>查看已确认的 {visibleMemory.length} 条</summary>
+                    {visibleMemory.map(line => {
+                      const p = perspectiveOf(line);
+                      return (
+                        <div className="memory-item" key={line}>
+                          <p>{factText(line)}{p && <span className="memory-tag">{p}</span>}</p>
+                        </div>
+                      );
+                    })}
                   </details>
+                )}
+                {secretLines.length > 0 && (
+                  <SecretFold
+                    id={noteKey}
+                    count={secretLines.length}
+                    asking={!!secretAsks[noteKey]}
+                    shown={!!secretShown[noteKey]}
+                    onAsk={() => setSecretAsks(s => ({ ...s, [noteKey]: true }))}
+                    onCancel={() => setSecretAsks(s => ({ ...s, [noteKey]: false }))}
+                    onConfirm={() => {
+                      setSecretAsks(s => ({ ...s, [noteKey]: false }));
+                      setSecretShown(s => ({ ...s, [noteKey]: true }));
+                    }}
+                  >
+                    {secretLines.map(line => (
+                      <div className="memory-item secret" key={line}>
+                        <p>{factText(line)}<span className="memory-tag secret">瞒</span></p>
+                      </div>
+                    ))}
+                  </SecretFold>
                 )}
                 {(note.evolution?.length ?? 0) > 0 && (
                   <details className="memory-more">
@@ -149,7 +183,8 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
                   </details>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </>
       )}
@@ -178,6 +213,40 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
         ))}
       </div>
       <div className="memory-list">
+        {groups.secrets.length > 0 && (
+          <div className="memory-group">
+            <div className="memory-day secret">隐瞒项<em>{groups.secrets.length} 条 · 永不注入提示词</em></div>
+            <SecretFold
+              id="memories"
+              count={groups.secrets.length}
+              asking={!!secretAsks.memories}
+              shown={!!secretShown.memories}
+              onAsk={() => setSecretAsks(s => ({ ...s, memories: true }))}
+              onCancel={() => setSecretAsks(s => ({ ...s, memories: false }))}
+              onConfirm={() => {
+                setSecretAsks(s => ({ ...s, memories: false }));
+                setSecretShown(s => ({ ...s, memories: true }));
+              }}
+            >
+              {groups.secrets.map(x => (
+                <div className="memory-item secret" key={x.id}>
+                  <p>{factText(x.display ?? x.summary)}<span className="memory-tag secret">瞒</span></p>
+                  <small>{x.source_round ? `自动提取 #${x.source_round}` : '手动添加'} · {x.created_at.slice(11, 16)}</small>
+                  {x.evidence && (
+                    <small className="memory-evidence">
+                      「{x.evidence}」{x.evidence_ref ? ` · ${x.evidence_ref}` : ''}
+                    </small>
+                  )}
+                  {removeMemory && (
+                    <button className="memory-del" title="删除这条记忆" aria-label="删除这条记忆" onClick={() => removeMemory(x.id)}>
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </SecretFold>
+          </div>
+        )}
         {groups.unsure.length > 0 && (
           <div className="memory-group">
             <div className="memory-day unsure">待确认<em>{groups.unsure.length} 条 · 原文里找不到对应的证据句</em></div>
@@ -232,9 +301,53 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
 /** `[身份] 苏菲 担任 恋人 #角色` → `苏菲 担任 恋人`；只负责展示，回传后端要原始行 */
 const factText = (line: string) =>
   line
-    .replace(/^\[[^\]]*\]\s*/, '')
+    .replace(/^(?:\[[^\]]*\]\s*)+/, '')
     .replace(/\s*#\S+\s*$/, '')
     .trim();
+
+/** 读一行事实开头的视角标签（B5）：知 / 信 / 瞒；没有返回 null */
+const perspectiveOf = (line: string): '知' | '信' | '瞒' | null => {
+  const m = line.trim().replace(/^-\s+/, '').match(/^\[(知|信|瞒)\]/);
+  return (m ? m[1] : null) as '知' | '信' | '瞒' | null;
+};
+
+const isSecretMemory = (m: Memory) => /^\s*\[瞒\]/.test(m.summary || '');
+
+type SecretFoldProps = {
+  id: string;
+  count: number;
+  asking: boolean;
+  shown: boolean;
+  onAsk: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+  children: React.ReactNode;
+};
+
+/** B5 隐瞒项折叠区：默认只显示一把锁；点开先问一句，确认后才把内容摆出来 */
+function SecretFold({ count, asking, shown, onAsk, onCancel, onConfirm, children }: SecretFoldProps) {
+  if (shown) {
+    return <div className="memory-secret opened">{children}</div>;
+  }
+  if (!asking) {
+    return (
+      <div className="memory-secret">
+        <button type="button" className="secondary secret-reveal" onClick={onAsk}>
+          查看隐瞒的 {count} 条（防剧透）
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="memory-secret confirming">
+      <p className="memory-secret-warn">确认后才显示，内容可能直接剧透剧情。</p>
+      <div className="memory-secret-actions">
+        <button type="button" className="secondary secret-confirm" onClick={onConfirm}>确认查看</button>
+        <button type="button" className="secondary" onClick={onCancel}>算了</button>
+      </div>
+    </div>
+  );
+}
 
 function Empty({ icon, text }: { icon: React.ReactNode; text: string }) {
   return <div className="panel-empty compact">{icon}<p>{text}</p></div>;

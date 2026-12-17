@@ -30,6 +30,9 @@ pub(crate) const ENV_THREADS: &str = "ZHUO_THREADS";
 /// 关系账本（B4）：解析 `relations`、写 `事件/关系.md` + `relation_state` 表，并注入【关系】。默认关。
 pub(crate) const ENV_RELATIONS: &str = "ZHUO_RELATIONS";
 
+/// 视角与秘密（B5）：事实可带 `p=知/信/瞒`，写进实体笔记 `[知]/[信]/[瞒]` 标签。默认关。
+pub(crate) const ENV_PERSPECTIVE: &str = "ZHUO_PERSPECTIVE";
+
 /// 引证标记落盘（B2）：打开后在事实行尾写 `@证:<位置>「<原文>」`。默认关。
 pub(crate) const ENV_MEMORY_PROOF: &str = "ZHUO_MEMORY_PROOF";
 

@@ -698,11 +698,14 @@ impl StoreHub {
                     if !crate::vault::is_fact_line(&line) {
                         continue;
                     }
-                    rows.push(crate::types::MemoryRow::from_line(
-                        &line,
-                        true,
-                        note.name.clone(),
-                    ));
+                    let mut row =
+                        crate::types::MemoryRow::from_line(&line, true, note.name.clone());
+                    // B5：`[瞒]` 是角色自己藏着的事——从笔记重建时也不能算「已确认」，
+                    // 否则它会进 FTS，转头从检索通道漏进提示词。
+                    if crate::vault::perspective_of(&line) == Some("瞒") {
+                        row.confirmed = false;
+                    }
+                    rows.push(row);
                 }
                 for line in note.pending {
                     if !crate::vault::is_fact_line(&line) {
@@ -1597,6 +1600,58 @@ mod tests {
             .unwrap_or_else(|| panic!("重建后事实应在：{memories:?}"));
         assert_eq!(found.evidence, "苏菲是学徒", "引证原文应随重建还原");
         assert_eq!(found.evidence_ref, "卷1#12", "引证位置应随重建还原");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// B5 验收：`[瞒]` 行从笔记重建后仍是未确认（不进 FTS，检索漏不出去）。
+    #[test]
+    fn vault_rebuild_keeps_perspective_secret_unconfirmed() {
+        let layout = temp_layout("rebuild_secret");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-s", "card-1", "甲").unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-s");
+        write_book(&hub, &book, "chat-s", "甲");
+
+        let vault = hub.vault();
+        vault
+            .append_entity_fact(&book, "角色", "苏菲", "[知] [身份] 苏菲 是 学徒 #角色")
+            .unwrap();
+        vault
+            .append_entity_fact(&book, "角色", "苏菲", "[瞒] [秘密] 苏菲 是 王国间谍 #角色")
+            .unwrap();
+
+        hub.global().clear_memories("card-1").unwrap();
+        hub.rebuild_memories_from_vault().unwrap();
+        let memories = hub.global().list_memories("card-1", 50).unwrap();
+        assert!(memories.iter().any(|m| m.summary.contains("学徒")), "知 行应重建");
+        assert!(
+            memories.iter().any(|m| m.summary.contains("王国间谍")),
+            "瞒 行也要留档给面板"
+        );
+        let confirmed_of = |like: &str| -> i64 {
+            hub.global()
+                .conn()
+                .query_row(
+                    "SELECT confirmed FROM memories WHERE card_name = 'card-1' AND summary LIKE ?1 LIMIT 1",
+                    [like],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(confirmed_of("%学徒%"), 1, "`[知]` 照常确认");
+        assert_eq!(confirmed_of("%王国间谍%"), 0, "`[瞒]` 必须未确认");
+
+        let fts: i64 = hub
+            .global()
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM memories_fts WHERE body LIKE '%王国间谍%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts, 0, "`[瞒]` 绝不能进 FTS");
 
         let _ = std::fs::remove_dir_all(layout.root());
     }

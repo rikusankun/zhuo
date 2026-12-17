@@ -7,12 +7,12 @@ use zhuo_memory::{MemoryRow, UNCERTAIN_TAG};
 use crate::state::ServerState;
 
 use super::card::{
-    parse_card_with_features, render_card, Card, Claim, Fact, RelationDraft, ThreadDraft,
+    parse_card_with_all, render_card, Card, Claim, Fact, RelationDraft, ThreadDraft,
 };
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{
-    claim_split_enabled, extract_prompt_with_features, quote_lines, recap_prompt,
-    relations_enabled, threads_enabled, EXTRACT_SYSTEM_LEGACY,
+    claim_split_enabled, extract_prompt_with_options, perspective_enabled, quote_lines,
+    recap_prompt, relations_enabled, threads_enabled, EXTRACT_SYSTEM_LEGACY,
 };
 use super::recap::{clean_recap, looks_like_transcript};
 use super::summary::extract_summary;
@@ -177,12 +177,14 @@ pub async fn run_extraction(
     let claim_split = claim_split_enabled();
     let threads_on = threads_enabled();
     let relations_on = relations_enabled();
-    let msgs = extract_prompt_with_features(
+    let perspective_on = perspective_enabled();
+    let msgs = extract_prompt_with_options(
         &transcript,
         &entities,
         claim_split,
         threads_on,
         relations_on,
+        perspective_on,
     );
     // 手动「立即整理」是用户明确指令：只避开正在生成的回复，不再多等 6 秒安静
     let wait = if force {
@@ -200,6 +202,8 @@ pub async fn run_extraction(
         800
     } else if claim_split {
         560
+    } else if perspective_on {
+        400
     } else {
         320
     };
@@ -207,13 +211,14 @@ pub async fn run_extraction(
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
     let (summary, fallback, mut facts, claims, threads, relations, recap) = match
-        parse_card_with_features(
+        parse_card_with_all(
             &raw,
             &transcript,
             &known_cats,
             claim_split,
             threads_on,
             relations_on,
+            perspective_on,
         )
     {
         Some(parsed) => {
@@ -423,14 +428,22 @@ pub(crate) fn memory_rows(facts: &[Fact], recap: &str, stamp: &str) -> Vec<Memor
         if subject.is_empty() {
             continue;
         }
+        let p = fact.p.trim();
+        let prefix = if p.is_empty() {
+            String::new()
+        } else {
+            format!("[{p}] ")
+        };
         let body = format!(
-            "[{}] {} {} {}",
+            "{prefix}[{}] {} {} {}",
             fact.t.trim(),
             subject,
             fact.r.trim(),
             fact.o.trim().trim_end_matches('。')
         );
-        let confirmed = fact.c != "中";
+        // B5：`[瞒]` 是藏起来的事，永远不进检索（confirmed=false → 不建 FTS），
+        // 只留在库里给面板看；其余视角标签照常按置信度决定是否可检索。
+        let confirmed = fact.c != "中" && p != "瞒";
         // OKM 新鲜度：谓语会漂的事实（位于/持有/穿着/好感…）当场盖上日期，
         // 不写日期的状态断言过两天就是谎话，而且读起来还像真话。
         let body = if confirmed {
@@ -642,9 +655,17 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact], claims: &
         // 观察行走 basic-memory 那套 `- [类型] 事实 #标签`，Dataview 能直接查。
         // 会变的状态事实由 `auto_tag_line` 补 `@于<今天>`：笔记是真相源，
         // 索引能重建，标记丢了就再也补不回来，所以必须在落盘这一层盖上。
+        // B5 视角标签：开关打开且模型标了 p 时，行首带 `[知]/[信]/[瞒] `。
+        // 关着时 p 永远为空，行与之前逐字节一致。
+        let p = fact.p.trim();
+        let prefix = if p.is_empty() {
+            String::new()
+        } else {
+            format!("[{p}] ")
+        };
         let tagged = zhuo_memory::freshness::auto_tag_line(
             &format!(
-                "[{}] {} {} {} #{}",
+                "{prefix}[{}] {} {} {} #{}",
                 fact.t,
                 subject,
                 fact.r.trim(),

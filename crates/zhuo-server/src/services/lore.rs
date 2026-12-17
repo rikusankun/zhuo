@@ -255,6 +255,10 @@ pub fn entity_block_with(
                 in_memory = false;
             }
             if in_memory && line.starts_with("- ") && body.lines().count() < 8 {
+                // B5：`[瞒]` 是角色藏着的事，永不进提示词（不管开关开没开，安全兜底）。
+                if zhuo_memory::vault::perspective_of(line) == Some("瞒") {
+                    continue;
+                }
                 body.push_str(line);
                 body.push('\n');
             }

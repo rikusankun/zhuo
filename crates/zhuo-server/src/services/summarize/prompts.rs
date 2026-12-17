@@ -83,15 +83,29 @@ pub(crate) fn extract_prompt_with_all(
     extract_prompt_with_features(transcript, entities, claim_split, threads, false)
 }
 
-/// 带话中 / 线索 / 关系三个开关的提取 prompt 组装（B4）。全 `false` 时与旧 `extract_prompt` 逐字节一致。
-pub(crate) fn extract_prompt_with_features(
+/// 视角与秘密（B5）：事实行可带 `[知]/[信]/[瞒]`，句中的秘密永不进提示词。默认关。
+pub(crate) fn perspective_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_PERSPECTIVE)
+}
+
+/// 视角（B5）的额外提示词：给每条 fact 一个可选的 p 字段，不改变卡片结构。
+pub(crate) fn perspective_addon(number: usize) -> String {
+    format!(
+        "\n\n{number}. 每条 facts 可选带一个 p 字段，标出这条事实的视角：知=角色亲眼看见或亲历，信=角色听别人说的、未必属实，瞒=角色自己知道但不想让人知道。拿不准就不写 p。例：{{\"s\":\"苏菲\",\"r\":\"是\",\"o\":\"王国间谍\",\"t\":\"身份\",\"q\":\"原话\",\"p\":\"瞒\"}}。"
+    )
+}
+
+/// 带话中 / 线索 / 关系 / 视角四个开关的提取 prompt 组装（B5）。
+/// 全 `false` 时与旧 `extract_prompt` 逐字节一致。
+pub(crate) fn extract_prompt_with_options(
     transcript: &str,
     entities: &[String],
     claim_split: bool,
     threads: bool,
     relations: bool,
+    perspective: bool,
 ) -> Vec<Msg> {
-    if !claim_split && !threads && !relations {
+    if !claim_split && !threads && !relations && !perspective {
         return extract_prompt(transcript, entities);
     }
     let mut system = String::from(EXTRACT_SYSTEM);
@@ -109,7 +123,33 @@ pub(crate) fn extract_prompt_with_features(
         let number = 12 + usize::from(claim_split) + usize::from(threads);
         system.push_str(&relations_addon(number, claim_split, threads));
     }
+    if perspective {
+        let number = 12
+            + usize::from(claim_split)
+            + usize::from(threads)
+            + usize::from(relations);
+        system.push_str(&perspective_addon(number));
+    }
     prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
+}
+
+/// 带话中 / 线索 / 关系三个开关的提取 prompt 组装（B4，测试用）。全 `false` 时与旧 `extract_prompt` 逐字节一致。
+#[cfg(test)]
+pub(crate) fn extract_prompt_with_features(
+    transcript: &str,
+    entities: &[String],
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+) -> Vec<Msg> {
+    extract_prompt_with_options(
+        transcript,
+        entities,
+        claim_split,
+        threads,
+        relations,
+        false,
+    )
 }
 
 /// 组装提取 prompt。要点：
@@ -277,6 +317,48 @@ mod tests {
         assert!(
             sys.contains("\"claims\":[...],\"threads\":[...],\"relations\":[...]"),
             "{sys}"
+        );
+    }
+
+    #[test]
+    fn perspective_prompt_is_opt_in_and_numbers_after_other_addons() {
+        let plain = extract_prompt("苏菲：我会回来的。", &[]);
+        let off = extract_prompt_with_options(
+            "苏菲：我会回来的。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(off[1].content, plain[1].content);
+
+        let only = extract_prompt_with_options(
+            "苏菲：我会回来的。",
+            &[],
+            false,
+            false,
+            false,
+            true,
+        );
+        let sys = &only[0].content;
+        assert!(sys.starts_with(EXTRACT_SYSTEM));
+        assert!(sys.contains("\n\n12. 每条 facts 可选带一个 p 字段"), "{sys}");
+        assert!(sys.contains("知=角色亲眼看见") && sys.contains("瞒=角色自己知道"));
+
+        let all = extract_prompt_with_options(
+            "苏菲：我会回来的。",
+            &[],
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(
+            all[0].content.contains("\n\n15. 每条 facts 可选带一个 p 字段"),
+            "{}",
+            all[0].content
         );
     }
 }
