@@ -248,6 +248,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/memories/export", get(routes::memory::export_memories))
         .route("/api/memories/source", get(routes::memory::memory_source))
+        .route("/api/memories/restore", post(routes::memory::restore_memory))
         .route("/api/injections", get(routes::history::injection_log))
         .route("/api/summarize", post(routes::memory::summarize))
         .route("/api/state", get(routes::get_state).put(routes::set_state))

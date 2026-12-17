@@ -193,7 +193,7 @@ impl MemoryRepo {
              FROM memories_fts f
              JOIN memories m ON m.id = f.mem_id
              WHERE f.card_name = ?2 AND memories_fts MATCH ?1 AND m.confirmed = 1
-               AND m.status = 'stable'
+               AND m.status = 'stable' AND m.summary NOT LIKE '%@废:%'
              ORDER BY bm25(memories_fts)
              LIMIT ?3",
         )?;
@@ -229,7 +229,7 @@ impl MemoryRepo {
              FROM memories_fts
              JOIN memories m ON m.id = memories_fts.mem_id
              WHERE memories_fts.card_name = ?2 AND memories_fts MATCH ?1
-               AND m.confirmed = 1 AND m.status = 'stable'
+               AND m.confirmed = 1 AND m.status = 'stable' AND m.summary NOT LIKE '%@废:%'
              ORDER BY bm25(memories_fts)
              LIMIT ?3",
         )?;
@@ -342,6 +342,79 @@ impl MemoryRepo {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// B6 重生成撤销：把这条会话 `message_id` 及之后派生的记忆打上 `@废:<reason>`，
+    /// 不物理删除，并从 FTS 里摘掉；返回被作废的原始正文（供笔记同步打标记）。
+    pub fn void_memories_from(
+        conn: &Connection,
+        card_name: &str,
+        chat_id: &str,
+        message_id: i64,
+        reason: &str,
+    ) -> Result<Vec<String>> {
+        let tx = conn.unchecked_transaction()?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, summary FROM memories
+                 WHERE card_name = ?1 AND source_chat_id = ?2 AND source_message_id >= ?3
+                   AND summary NOT LIKE '%@废:%'",
+            )?;
+            let mapped = stmt.query_map(rusqlite::params![card_name, chat_id, message_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut updated = Vec::new();
+        for (id, summary) in rows {
+            let marked = crate::freshness::mark_void(&summary, reason);
+            tx.execute(
+                "UPDATE memories SET summary = ?1 WHERE card_name = ?2 AND id = ?3",
+                rusqlite::params![marked, card_name, id],
+            )?;
+            tx.execute("DELETE FROM memories_fts WHERE mem_id = ?1", [id])?;
+            updated.push(summary);
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// B6 恢复：去掉某条记忆行尾的 `@废:` 标记；确认过的记忆重新写回 FTS。
+    pub fn restore_memory(conn: &Connection, card_name: &str, id: i64) -> Result<bool> {
+        let tx = conn.unchecked_transaction()?;
+        let found: Option<(String, String, i64, String)> = tx
+            .query_row(
+                "SELECT summary, keywords, confirmed, kind FROM memories
+                 WHERE card_name = ?1 AND id = ?2",
+                rusqlite::params![card_name, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
+        let Some((summary, keywords, confirmed, kind)) = found else {
+            return Ok(false);
+        };
+        if !crate::freshness::is_voided(&summary) {
+            return Ok(false);
+        }
+        let restored = crate::freshness::strip_void(&summary);
+        tx.execute(
+            "UPDATE memories SET summary = ?1 WHERE card_name = ?2 AND id = ?3",
+            rusqlite::params![restored, card_name, id],
+        )?;
+        let in_fts: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM memories_fts WHERE mem_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if in_fts == 0 && confirmed == 1 && kind != "claim" {
+            let body = seg(&format!("{} {}", restored, keywords));
+            tx.execute(
+                "INSERT INTO memories_fts (mem_id, card_name, body) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, card_name, body],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// 按稳定事实键找一条生效记忆的出处（B2 面板「看原文」用）。
     ///
     /// `fact_key` 是检索命中项里的 `key`；找不到返回 None。
@@ -354,6 +427,7 @@ impl MemoryRepo {
             "SELECT id, summary, keywords, source_round, created_at, evidence, evidence_ref
              FROM memories
              WHERE card_name = ?1 AND fact_key = ?2 AND confirmed = 1 AND status = 'stable'
+               AND summary NOT LIKE '%@废:%'
              ORDER BY id DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map(rusqlite::params![card_name, fact_key], |r| {

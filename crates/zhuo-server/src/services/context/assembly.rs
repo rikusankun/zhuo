@@ -1271,4 +1271,35 @@ mod tests {
         assert!(!prompt.contains("[瞒]"), "连标签都不该出现：{prompt}");
         let _ = std::fs::remove_dir_all(&p);
     }
+
+    #[test]
+    fn voided_fact_never_reaches_prompt() {
+        // B6 验收：带 `@废` 的行不注入提示词
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_b6_void_prompt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        let book = "钟表店";
+        let dir = vault.book_dir(book).join("角色");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("苏菲.md"),
+            "---\ntype: entity\nbook: \"钟表店\"\ncategory: \"角色\"\nname: \"苏菲\"\n---\n\n# 苏菲\n\n## 记忆\n\n- [身份] 苏菲 是 学徒 #角色 @证:卷1#7「我是学徒」\n- [身份] 苏菲 是 叛徒 #角色 @废:第7轮重写\n",
+        )
+        .unwrap();
+        let ask = "苏菲是谁？";
+        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false)
+            .expect("正常行应命中");
+        assert!(block.contains("学徒"), "{block}");
+        assert!(!block.contains("叛徒"), "作废行不能进档案：{block}");
+        assert!(!block.contains("@废"), "{block}");
+        let mut view = view_with(None, Some(&block), vec![]);
+        view.entity = Some(block);
+        let out = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
+        let prompt = out.messages.last().unwrap().content.clone();
+        assert!(prompt.contains("学徒"));
+        assert!(!prompt.contains("叛徒"), "{prompt}");
+        let _ = std::fs::remove_dir_all(&p);
+    }
 }

@@ -67,6 +67,19 @@ pub struct RelationDraft {
     pub c: String,
 }
 
+/// 一条「世界状态变化」（B6）：谁·槽位 = 新值。
+///
+/// 关掉 `ZHUO_WORLD_DELTA` 时永远为空，旧行为不变。
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldDraft {
+    pub s: String,
+    pub k: String,
+    pub v: String,
+    pub q: String,
+    /// 高 = q 前 8 字命中原文且主体在原文出现；中 = 证据不足
+    pub c: String,
+}
+
 /// 一张记忆卡片：若干事实 + 本段剧情推进 + 本轮被校验拦下的条目。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Card {
@@ -75,8 +88,10 @@ pub struct Card {
     pub claims: Vec<Claim>,
     /// 悬而未决的线索（`ZHUO_THREADS` 开启时才解析，默认空）
     pub threads: Vec<ThreadDraft>,
-    /// 人与人之间的情感状态词（`ZHUO_RELATIONS` 开启时才解析，默认空）
+    /// 人与人的情感状态词（`ZHUO_RELATIONS` 开启时才解析，默认空）
     pub relations: Vec<RelationDraft>,
+    /// 世界状态变化（`ZHUO_WORLD_DELTA` 开启时才解析，默认空）
+    pub worlds: Vec<WorldDraft>,
     pub recap: String,
     /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
     /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
@@ -489,6 +504,34 @@ pub fn parse_card_with_all(
     relations: bool,
     perspective: bool,
 ) -> Option<Card> {
+    parse_card_with_everything(
+        raw,
+        transcript,
+        known,
+        claim_split,
+        threads,
+        relations,
+        perspective,
+        false,
+    )
+}
+
+/// 带话中 / 线索 / 关系 / 视角 / 世界状态五个开关的解析（B6）。
+/// 全 `false` 时与 [`parse_card_with`] 完全等价；世界状态关着时不读 `world` 字段。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "解析器要显式收齐各批次开关，拆结构体反而绕"
+)]
+pub fn parse_card_with_everything(
+    raw: &str,
+    transcript: &str,
+    known: &[(String, String)],
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+    perspective: bool,
+    world_delta: bool,
+) -> Option<Card> {
     let v = extract_json(raw)?;
 
     let mut facts: Vec<Fact> = Vec::new();
@@ -879,6 +922,63 @@ pub fn parse_card_with_all(
         }
     }
 
+    // B6 世界状态：只有开关打开时才读 `world`；关着时整段不存在，旧卡片解析逐字节不变。
+    let mut worlds_out: Vec<WorldDraft> = Vec::new();
+    if world_delta {
+        if let Some(arr) = v.get("world").and_then(|x| x.as_array()) {
+            for item in arr.iter().take(6) {
+                let s_raw = item.get("s").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let k = item.get("k").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let val = item.get("v").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let line = format!("{s_raw}.{k} = {val}");
+                if s_raw.is_empty() || k.is_empty() || val.is_empty() {
+                    rejected.push(Rejected {
+                        reason: "empty",
+                        line,
+                    });
+                    continue;
+                }
+                let s = canonical_actor(s_raw);
+                let s_seen = name_seen(&s, transcript);
+                if !s_seen && !name_seen(val, transcript) {
+                    rejected.push(Rejected {
+                        reason: "invented",
+                        line,
+                    });
+                    continue;
+                }
+                if echoes_prompt([s.as_str(), k, val, q]) {
+                    rejected.push(Rejected {
+                        reason: "echo",
+                        line,
+                    });
+                    continue;
+                }
+                let q_head: String = q.chars().take(MAX_QUOTE_HEAD).collect();
+                let has_proof = !q_head.is_empty() && transcript.contains(&q_head) && s_seen;
+                let draft = WorldDraft {
+                    s: clamp_chars(&s, MAX_SUBJECT),
+                    k: clamp_chars(k, 8),
+                    v: clamp_chars(val, MAX_OBJECT),
+                    q: clamp_chars(q, MAX_QUOTE),
+                    c: if has_proof { "高" } else { "中" }.to_string(),
+                };
+                match worlds_out
+                    .iter_mut()
+                    .find(|w| w.s == draft.s && w.k == draft.k)
+                {
+                    Some(old) => {
+                        if old.c == "中" && draft.c == "高" {
+                            *old = draft;
+                        }
+                    }
+                    None => worlds_out.push(draft),
+                }
+            }
+        }
+    }
+
     let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
@@ -890,6 +990,7 @@ pub fn parse_card_with_all(
         && v.get("facts").is_none()
         && threads_out.is_empty()
         && relations_out.is_empty()
+        && worlds_out.is_empty()
     {
         return None;
     }
@@ -898,6 +999,7 @@ pub fn parse_card_with_all(
         claims,
         threads: threads_out,
         relations: relations_out,
+        worlds: worlds_out,
         recap,
         rejected,
     })
@@ -1403,6 +1505,22 @@ mod b4_relation_tests {
             let told = on.facts.iter().find(|f| f.o == "铜钥匙").expect("钥匙事实");
             assert_eq!(told.p, "信", "听说 应归一到 信");
             assert_eq!(secret.c, "高", "视角不影响置信度判定");
+        }
+
+        #[test]
+        fn world_field_parses_only_when_switch_on() {
+            let raw = r#"{"facts":[],"world":[{"s":"苏菲","k":"位置","v":"雪原","q":"苏菲：我到了雪原。"}],"recap":"苏菲到了雪原。"}"#;
+            let trans = "苏菲：我到了雪原。";
+            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false)
+                .expect("可解析");
+            assert!(off.worlds.is_empty(), "开关关着时不读 world");
+            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, true)
+                .expect("可解析");
+            assert_eq!(on.worlds.len(), 1);
+            assert_eq!(on.worlds[0].s, "苏菲");
+            assert_eq!(on.worlds[0].k, "位置");
+            assert_eq!(on.worlds[0].v, "雪原");
+            assert_eq!(on.worlds[0].c, "高");
         }
     }
 }

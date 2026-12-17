@@ -281,14 +281,50 @@ impl StoreHub {
         expected_last_id: i64,
         regenerate: bool,
     ) -> Result<()> {
+        self.commit_chat_turn_mode(
+            chat_id,
+            card,
+            user,
+            assistant,
+            expected_last_id,
+            regenerate,
+            world_delta_enabled(),
+        )
+    }
+
+    /// 同 [`Self::commit_chat_turn`]，但显式指定 B6 的「作废不删除」模式（测试用）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "commit_chat_turn 原有六个参数 + B6 开关布尔，拆结构体改动面更大"
+    )]
+    pub fn commit_chat_turn_mode(
+        &self,
+        chat_id: &str,
+        card: &str,
+        user: &str,
+        assistant: &str,
+        expected_last_id: i64,
+        regenerate: bool,
+        world_delta: bool,
+    ) -> Result<()> {
         self.with_chat(chat_id, |chat| {
             chat.commit_turn(card, user, assistant, expected_last_id, regenerate)
         })?;
 
         let global = self.global();
+        let mut voided_summaries: Vec<String> = Vec::new();
         if regenerate {
-            // 被重写的那条回复可能已产出记忆：同步失效，避免污染后续提示词
-            global.invalidate_memories_from(card, chat_id, expected_last_id)?;
+            if world_delta {
+                // B6：重生成撤销不物理删除，旧记忆打 `@废:第N轮重写`，不再进检索/注入，可恢复
+                let reason = format!("第{expected_last_id}轮重写");
+                match global.void_memories_from(card, chat_id, expected_last_id, &reason) {
+                    Ok(rows) => voided_summaries = rows,
+                    Err(e) => tracing::warn!("[vault] {chat_id}: 记忆作废标记失败(已跳过): {e:#}"),
+                }
+            } else {
+                // 被重写的那条回复可能已产出记忆：同步失效，避免污染后续提示词
+                global.invalidate_memories_from(card, chat_id, expected_last_id)?;
+            }
         }
         global.touch_chat(chat_id)?;
         drop(global);
@@ -296,6 +332,33 @@ impl StoreHub {
         // 原文层同步：失败只记日志，绝不阻断对话落库
         if let Err(e) = self.sync_vault_turn(chat_id, card, regenerate) {
             tracing::warn!("[vault] {chat_id}: 同步 Markdown 失败(已跳过): {e:#}");
+        }
+        if regenerate && world_delta {
+            let book = self
+                .with_chat(chat_id, |c| c.meta())
+                .ok()
+                .flatten()
+                .map(|m| crate::vault::Vault::book_key(&m.chat_title, chat_id));
+            if let Some(book) = book.filter(|b| !b.trim().is_empty()) {
+                let reason = format!("第{expected_last_id}轮重写");
+                let vault = self.vault();
+                if let Err(e) = vault.void_entity_notes_for(
+                    &book,
+                    &reason,
+                    expected_last_id,
+                    &voided_summaries,
+                ) {
+                    tracing::warn!("[vault] {book}: 笔记作废标记失败(已跳过): {e:#}");
+                }
+                if let Err(e) = vault.void_world_from_round(
+                    &book,
+                    expected_last_id,
+                    expected_last_id,
+                    &reason,
+                ) {
+                    tracing::warn!("[vault] {book}: 世界状态撤销失败(已跳过): {e:#}");
+                }
+            }
         }
         Ok(())
     }
@@ -702,7 +765,10 @@ impl StoreHub {
                         crate::types::MemoryRow::from_line(&line, true, note.name.clone());
                     // B5：`[瞒]` 是角色自己藏着的事——从笔记重建时也不能算「已确认」，
                     // 否则它会进 FTS，转头从检索通道漏进提示词。
-                    if crate::vault::perspective_of(&line) == Some("瞒") {
+                    // B6：带 `@废` 的行已被重生成撤销，同样不置确认，交给面板「已作废」区。
+                    if crate::vault::perspective_of(&line) == Some("瞒")
+                        || crate::freshness::is_voided(&line)
+                    {
                         row.confirmed = false;
                     }
                     rows.push(row);
@@ -1108,6 +1174,18 @@ impl ImportReport {
     pub fn changed(&self) -> bool {
         self.inserted > 0 || self.updated > 0
     }
+}
+
+/// B6 开关：世界状态流水 + 重生成撤销（默认关）。
+fn world_delta_enabled() -> bool {
+    matches!(
+        std::env::var("ZHUO_WORLD_DELTA")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "on" | "yes"
+    )
 }
 
 #[cfg(test)]
@@ -1652,6 +1730,87 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fts, 0, "`[瞒]` 绝不能进 FTS");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// B6 验收：重生成后旧记忆带 `@废` 且不再能检索/注入；恢复后复活。
+    #[test]
+    fn regenerate_voids_memories_notes_world_and_restore_revives() {
+        let layout = temp_layout("regen_void");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-r", "card-1", "甲").unwrap();
+        hub.commit_chat_turn_mode("chat-r", "card-1", "你好", "旧回复", 0, false, true)
+            .unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-r");
+        write_book(&hub, &book, "chat-r", "甲");
+        let vault = hub.vault();
+        vault
+            .append_world_delta(&book, 1, "苏菲", "位置", "冬堡")
+            .unwrap();
+        vault
+            .append_world_delta(&book, 2, "苏菲", "位置", "雪原")
+            .unwrap();
+        vault
+            .append_entity_fact(
+                &book,
+                "角色",
+                "苏菲",
+                "[身份] 苏菲 是 学徒 #角色 @证:卷1#2「我是学徒」",
+            )
+            .unwrap();
+
+        {
+            let global = hub.global();
+            global
+                .commit_memory_batch_in(
+                    "card-1",
+                    "chat-r",
+                    &[crate::types::MemoryRow::fact("[身份] 苏菲 是 学徒", true, "苏菲 学徒")],
+                    2,
+                )
+                .unwrap();
+            assert_eq!(global.search("card-1", "学徒", 5).unwrap().len(), 1);
+        }
+
+        // 重新生成第 2 轮（助手消息 id=2）
+        hub.commit_chat_turn_mode("chat-r", "card-1", "你好", "新回复", 2, true, true)
+            .unwrap();
+
+        let memories = hub.global().list_memories("card-1", 20).unwrap();
+        let hit = memories
+            .iter()
+            .find(|m| m.summary.contains("苏菲 是 学徒"))
+            .expect("作废后仍留档");
+        assert!(hit.summary.contains("@废:第2轮重写"), "{:?}", hit.summary);
+        assert!(
+            hub.global()
+                .search("card-1", "学徒", 5)
+                .unwrap()
+                .is_empty(),
+            "带 @废 的旧记忆不能再被检索到"
+        );
+
+        let note = std::fs::read_to_string(vault.book_dir(&book).join("角色").join("苏菲.md")).unwrap();
+        assert!(note.contains("@废:第2轮重写"), "笔记行也要带作废标记：{note}");
+        let world = std::fs::read_to_string(vault.world_state_path(&book)).unwrap();
+        assert!(world.contains("- @第2轮 苏菲.位置 = 雪原 @废:第2轮重写"), "{world}");
+        assert!(world.contains("← 撤销（第2轮重写）"), "{world}");
+        let state = vault.read_world_state(&book);
+        assert_eq!(state.len(), 1);
+        assert_eq!(state[0].value, "冬堡", "世界状态应退回重写前的值");
+
+        // 恢复可复活：去掉标记后重新能检索到
+        let restored = hub.global().restore_memory("card-1", hit.id).unwrap();
+        assert!(restored);
+        let again = hub.global().list_memories("card-1", 20).unwrap();
+        let hit2 = again.iter().find(|m| m.id == hit.id).unwrap();
+        assert!(!hit2.summary.contains("@废:"), "{:?}", hit2.summary);
+        assert_eq!(
+            hub.global().search("card-1", "学徒", 5).unwrap().len(),
+            1,
+            "恢复后记忆应重新被检索到"
+        );
 
         let _ = std::fs::remove_dir_all(layout.root());
     }

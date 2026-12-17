@@ -21,6 +21,25 @@ pub struct AddMemoryRequest {
 }
 
 #[derive(Deserialize)]
+pub struct RestoreMemoryRequest {
+    pub card: String,
+    pub id: i64,
+}
+
+/// POST /api/memories/restore — 去掉一条记忆的 `@废` 标记（B6 重生成撤销后可复活）。
+pub async fn restore_memory(
+    State(st): State<ServerState>,
+    Json(req): Json<RestoreMemoryRequest>,
+) -> Response {
+    let key = st.card_key(&req.card);
+    let store = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+    match store.restore_memory(&key, req.id) {
+        Ok(restored) => ok_json(json!({"ok": true, "restored": restored})),
+        Err(e) => internal(format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct SummarizeRequest {
     pub card: String,
     /// 指定会话；不传则取该角色最近的会话

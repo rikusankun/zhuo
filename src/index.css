@@ -832,3 +832,5 @@ body,.app-shell,.left-sidebar,.main-stage{font-family:var(--font-sans)}
 .memory-secret .memory-item.secret{border-left:2px solid #b8864b}
 .memory-tag.secret{background:#3a2a1a;color:#e7bf8f}
 .memory-day.secret{color:#e7bf8f}
+.memory-item.voided{opacity:.65}
+.memory-restore{width:auto;padding:0 8px;font-size:12px}

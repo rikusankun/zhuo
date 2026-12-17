@@ -95,17 +95,48 @@ pub(crate) fn perspective_addon(number: usize) -> String {
     )
 }
 
-/// 带话中 / 线索 / 关系 / 视角四个开关的提取 prompt 组装（B5）。
+/// 世界状态开关（B6，默认关）。
+pub(crate) fn world_delta_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_WORLD_DELTA)
+}
+
+/// 世界状态（B6）的额外提示词：只记会变的世界状态槽位（位置/持有/状态），
+/// 每条带 `s/k/v/q`，写进 `事件/世界状态.md`。
+pub(crate) fn world_addon(
+    number: usize,
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+) -> String {
+    let mut keys = vec!["\"recap\":\"一句话\"", "\"facts\":[...]"];
+    if claim_split {
+        keys.push("\"claims\":[...]");
+    }
+    if threads {
+        keys.push("\"threads\":[...]");
+    }
+    if relations {
+        keys.push("\"relations\":[...]");
+    }
+    keys.push("\"world\":[...]");
+    format!(
+        "\n\n{number}. 另加一个 world 数组，只记会变的世界状态（谁在哪里、拿着什么、当前状态），每项格式 {{\"s\":\"苏菲\",\"k\":\"位置\",\"v\":\"雪原\",\"q\":\"原话\"}}；s 是主体，k 是槽位（2~6 字，如 位置、持有、状态），v 是新值，q 是原文引证。没有就输出 []。这些不算 facts，不要写进 facts。整个 JSON 结构为 {{{}}}。",
+        keys.join(",")
+    )
+}
+
+/// 带话中 / 线索 / 关系 / 视角 / 世界状态五个开关的提取 prompt 组装（B6）。
 /// 全 `false` 时与旧 `extract_prompt` 逐字节一致。
-pub(crate) fn extract_prompt_with_options(
+pub(crate) fn extract_prompt_with_all_features(
     transcript: &str,
     entities: &[String],
     claim_split: bool,
     threads: bool,
     relations: bool,
     perspective: bool,
+    world_delta: bool,
 ) -> Vec<Msg> {
-    if !claim_split && !threads && !relations && !perspective {
+    if !claim_split && !threads && !relations && !perspective && !world_delta {
         return extract_prompt(transcript, entities);
     }
     let mut system = String::from(EXTRACT_SYSTEM);
@@ -123,14 +154,45 @@ pub(crate) fn extract_prompt_with_options(
         let number = 12 + usize::from(claim_split) + usize::from(threads);
         system.push_str(&relations_addon(number, claim_split, threads));
     }
+    let mut number = 12
+        + usize::from(claim_split)
+        + usize::from(threads)
+        + usize::from(relations);
     if perspective {
-        let number = 12
-            + usize::from(claim_split)
-            + usize::from(threads)
-            + usize::from(relations);
         system.push_str(&perspective_addon(number));
+        number += 1;
+    }
+    if world_delta {
+        system.push_str(&world_addon(
+            number,
+            claim_split,
+            threads,
+            relations,
+        ));
     }
     prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
+}
+
+/// 带话中 / 线索 / 关系 / 视角四个开关的提取 prompt 组装（B5，测试用）。
+/// 全 `false` 时与旧 `extract_prompt` 逐字节一致。
+#[cfg(test)]
+pub(crate) fn extract_prompt_with_options(
+    transcript: &str,
+    entities: &[String],
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+    perspective: bool,
+) -> Vec<Msg> {
+    extract_prompt_with_all_features(
+        transcript,
+        entities,
+        claim_split,
+        threads,
+        relations,
+        perspective,
+        false,
+    )
 }
 
 /// 带话中 / 线索 / 关系三个开关的提取 prompt 组装（B4，测试用）。全 `false` 时与旧 `extract_prompt` 逐字节一致。
@@ -360,5 +422,29 @@ mod tests {
             "{}",
             all[0].content
         );
+
+        let plain = extract_prompt("苏菲：我到了雪原。", &[]);
+        let off = extract_prompt_with_all_features(
+            "苏菲：我到了雪原。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(off[0].content, plain[0].content);
+        let on = extract_prompt_with_all_features(
+            "苏菲：我到了雪原。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        let sys = &on[0].content;
+        assert!(sys.contains("\n\n12. 另加一个 world 数组"), "{sys}");
+        assert!(sys.contains("{\"recap\":\"一句话\",\"facts\":[...],\"world\":[...]}"));
     }
 }

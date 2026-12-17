@@ -50,7 +50,7 @@ function AppContent() {
     lore_entries: lore,
   }), [activePersona.name, activePersona.description, lore]);
   const { data: { chats, chatId, messages, input, busy, loading, usage, promptChars, promptTokens, contextUsage, streamText, abort }, actions: { selectChat, setInput, newChat, deleteChat, renameChat, send, regenerate, editMessage, deleteMessage, cycleSwipe, swipeCount, exportChat, importChat } } = useConversation(cardId, context, regexScripts);
-  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, evolveNotes, exportMemory } } = useMemory(cardId, chatId);
+  const { data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText }, actions: { setStateText, loadMemory, saveState, removeMemory, restoreMemory, promoteFact, evolveNotes, exportMemory } } = useMemory(cardId, chatId);
 
   const [summarizing, setSummarizing] = useState(false);
   const handleSummarize = useCallback(async () => {
@@ -263,6 +263,7 @@ function AppContent() {
               promoteFact={(note, line) => promoteFact(note, line).then(ok => { addToast(ok ? 'success' : 'error', ok ? '这条已确认' : '确认失败，请重试'); return ok; })}
               loadMemory={loadMemory} stateText={stateText} setStateText={setStateText} 
               removeMemory={(id) => { void removeMemory(id).then(ok => ok ? addToast('success', '已删除这条记忆') : addToast('error', '删除失败，请重试')); }}
+              restoreMemory={(id) => { void restoreMemory(id).then(ok => ok ? addToast('success', '已恢复这条记忆') : addToast('error', '恢复失败，请重试')); }}
               saveState={() => saveState(stateText).then(r => r.ok ? addToast('success', '角色状态已保存') : addToast('error', r.error || '')).catch(e => addToast('error', String(e)))} 
             />
           )}

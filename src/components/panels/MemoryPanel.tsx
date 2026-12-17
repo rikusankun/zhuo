@@ -9,6 +9,8 @@ export type MemoryPanelProps = {
   messagesLength: number;
   loadMemory: () => void;
   removeMemory?: (id: number) => void;
+  /** B6：恢复一条被重生成撤销（带 `@废`）的记忆 */
+  restoreMemory?: (id: number) => void;
   stateText: string;
   setStateText: (text: string) => void;
   saveState: () => void;
@@ -45,7 +47,7 @@ const dayLabel = (created: string) => {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 };
 
-export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onEvolve, onExport }: MemoryPanelProps) {
+export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLength, loadMemory, removeMemory, restoreMemory, stateText, setStateText, saveState, entityNotes = [], pendingCount = 0, unprocessed = 0, promoteFact, onSummarize, summarizing = false, onEvolve, onExport }: MemoryPanelProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [busyLine, setBusyLine] = useState('');
@@ -59,7 +61,8 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
     const matched = q ? memories.filter(x => (x.display ?? x.summary).includes(q) || x.summary.includes(q)) : memories;
     const list = filter === 'all' ? matched : matched.filter(x => (x.confidence ?? 'high') === filter);
     const secrets = list.filter(isSecretMemory);
-    const visible = list.filter(x => !isSecretMemory(x));
+    const voided = list.filter(x => !isSecretMemory(x) && isVoidedMemory(x));
+    const visible = list.filter(x => !isSecretMemory(x) && !isVoidedMemory(x));
     // 待确认的单独成组，放在最上面：归属没核实过，看的时候得先知道
     const unsure = visible.filter(x => x.confidence === 'mid');
     const rest = visible.filter(x => x.confidence !== 'mid');
@@ -68,7 +71,7 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
       const key = dayLabel(m.created_at);
       map.set(key, [...(map.get(key) || []), m]);
     }
-    return { list, secrets, unsure, entries: [...map.entries()] };
+    return { list, secrets, voided, unsure, entries: [...map.entries()] };
   }, [memories, query, filter]);
 
   const counts = useMemo(() => {
@@ -247,6 +250,24 @@ export function MemoryPanel({ memories, memoryTotal, memoryUncertain, messagesLe
             </SecretFold>
           </div>
         )}
+        {groups.voided.length > 0 && (
+          <div className="memory-group">
+            <details className="memory-more memory-voided">
+              <summary>已作废 {groups.voided.length} 条（重生成撤销，可恢复）</summary>
+              {groups.voided.map(x => (
+                <div className="memory-item voided" key={x.id}>
+                  <p>{factText(stripVoid(x.display ?? x.summary))}</p>
+                  <small>{stripVoid(x.summary).includes('@废:') ? '' : (x.summary.match(/@废:([^@]*)$/)?.[1] || '已作废')}</small>
+                  {restoreMemory && (
+                    <button className="memory-ok memory-restore" title="恢复这条记忆" aria-label="恢复这条记忆" onClick={() => restoreMemory(x.id)}>
+                      恢复
+                    </button>
+                  )}
+                </div>
+              ))}
+            </details>
+          </div>
+        )}
         {groups.unsure.length > 0 && (
           <div className="memory-group">
             <div className="memory-day unsure">待确认<em>{groups.unsure.length} 条 · 原文里找不到对应的证据句</em></div>
@@ -312,6 +333,11 @@ const perspectiveOf = (line: string): '知' | '信' | '瞒' | null => {
 };
 
 const isSecretMemory = (m: Memory) => /^\s*\[瞒\]/.test(m.summary || '');
+
+/** B6：被重生成撤销的旧记忆，summary 行尾带 `@废:第N轮重写` */
+const isVoidedMemory = (m: Memory) => (m.summary || '').includes('@废:');
+
+const stripVoid = (text: string) => text.replace(/\s*@废:[^@]*$/, '').trim();
 
 type SecretFoldProps = {
   id: string;

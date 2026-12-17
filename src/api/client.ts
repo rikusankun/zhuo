@@ -357,6 +357,12 @@ export const api = {
       requestJson<MemorySource>(
         `/api/memories/source?card=${encodeURIComponent(card)}&key=${encodeURIComponent(key)}`,
       ),
+    // B6 恢复：把一条带 `@废` 标记的记忆复活。
+    restore: (card: string, id: number) =>
+      requestJson<{ ok?: boolean; restored?: boolean; error?: string }>(
+        '/api/memories/restore',
+        jsonBody('POST', { card, id }),
+      ),
   },
   injections: {
     // B2 注入台账：最近几轮真正喂给模型的条目与字数（只读）。

@@ -63,10 +63,33 @@ pub struct ParsedFact {
     pub evidence: String,
 }
 
-/// 标记：`@恒` / `@于<when>` / `@源:<ref>`。
+/// 标记：`@恒` / `@于<when>` / `@源:<ref>` / `@证:<位置>「原文」` / `@废:<原因>`（B6 作废）。
 pub const MARK_TIMELESS: &str = "@恒";
 pub const MARK_DATED: &str = "@于";
 pub const MARK_POINTER: &str = "@源:";
+/// B6 作废标记：行尾追加 `@废:第N轮重写`，读取/检索/注入一律跳过带它的行。
+pub const VOID_MARK: &str = "@废:";
+
+pub fn is_voided(line: &str) -> bool {
+    line.contains(VOID_MARK)
+}
+
+/// 给一行打上作废标记（幂等）。标记落在行尾，不删原行。
+pub fn mark_void(line: &str, reason: &str) -> String {
+    let s = line.trim_end();
+    if is_voided(s) {
+        return s.to_string();
+    }
+    format!("{s} {VOID_MARK}{}", reason.trim())
+}
+
+/// 去掉行尾的作废标记（恢复用）。
+pub fn strip_void(line: &str) -> String {
+    match line.find(VOID_MARK) {
+        Some(i) => line[..i].trim_end().to_string(),
+        None => line.trim_end().to_string(),
+    }
+}
 
 /// 把一行事实（可带 `- ` 前缀、可带 `#类目` 尾巴）拆成正文与新鲜度。
 ///

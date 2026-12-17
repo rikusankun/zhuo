@@ -691,6 +691,175 @@ impl Vault {
         Ok(RelationWrite::Updated)
     }
 
+    /// 世界状态流水的路径：`事件/世界状态.md`（B6）。
+    pub fn world_state_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book).join("事件").join(WORLD_FILE)
+    }
+
+    /// 只读：按轮次折出当前世界状态。文件不存在就返回空，**绝不创建或修改文件**。
+    pub fn read_world_state(&self, book: &str) -> Vec<WorldStateRow> {
+        match fs::read_to_string(self.world_state_path(book)) {
+            Ok(text) => fold_world_state(&text),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// 追加一条世界状态变化：`- @第{round}轮 苏菲.位置 = 冬堡`。
+    /// 当前值一样就不重复写（返回 false）。
+    pub fn append_world_delta(
+        &self,
+        book: &str,
+        round: i64,
+        subject: &str,
+        slot: &str,
+        value: &str,
+    ) -> Result<bool> {
+        let subject = subject.trim();
+        let slot = slot.trim();
+        let value = value.trim();
+        anyhow::ensure!(
+            !subject.is_empty() && !slot.is_empty() && !value.is_empty(),
+            "世界状态字段为空"
+        );
+        anyhow::ensure!(round > 0, "世界状态轮次必须大于 0");
+        if self
+            .read_world_state(book)
+            .iter()
+            .any(|r| r.subject == subject && r.slot == slot && r.value == value)
+        {
+            return Ok(false);
+        }
+        let dir = self.book_dir(book).join("事件");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(WORLD_FILE);
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let mut text = if existing.trim().is_empty() {
+            "# 世界状态\n\n".to_string()
+        } else {
+            existing
+        };
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("- @第{round}轮 {subject}.{slot} = {value}\n"));
+        write_atomic(&path, text.as_bytes())?;
+        Ok(true)
+    }
+
+    /// 重生成撤销（B6）：把 `from_round` 及之后的世界状态行打上 `@废:<reason>`，
+    /// 并为受影响的槽位追加一行 `- @第{at_round}轮 苏菲.位置 ← 撤销（第{from_round}轮重写）`。
+    /// 只追加不删行；返回被打上作废标记的行数。
+    pub fn void_world_from_round(
+        &self,
+        book: &str,
+        from_round: i64,
+        at_round: i64,
+        reason: &str,
+    ) -> Result<usize> {
+        let path = self.world_state_path(book);
+        let Ok(existing) = fs::read_to_string(&path) else {
+            return Ok(0); // 只读语义：文件不存在不创建
+        };
+        if existing.trim().is_empty() {
+            return Ok(0);
+        }
+        let mut next_lines: Vec<String> = Vec::new();
+        let mut slots: Vec<(String, String)> = Vec::new();
+        let mut marked = 0usize;
+        for line in existing.lines() {
+            if let Some(parsed) = parse_world_line(line) {
+                if parsed.round >= from_round && !crate::freshness::is_voided(line) {
+                    if parsed.value.is_some()
+                        && !slots
+                            .iter()
+                            .any(|(s, k)| s == &parsed.subject && k == &parsed.slot)
+                    {
+                        slots.push((parsed.subject.clone(), parsed.slot.clone()));
+                    }
+                    next_lines.push(crate::freshness::mark_void(line, reason));
+                    marked += 1;
+                    continue;
+                }
+            }
+            next_lines.push(line.to_string());
+        }
+        if marked == 0 && slots.is_empty() {
+            return Ok(0);
+        }
+        for (subject, slot) in slots {
+            let undo = format!(
+                "- @第{at_round}轮 {subject}.{slot} ← 撤销（第{from_round}轮重写）"
+            );
+            if !next_lines.iter().any(|l| l.trim() == undo) {
+                next_lines.push(undo);
+            }
+        }
+        let mut text = next_lines.join("\n");
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        write_atomic(&path, text.as_bytes())?;
+        Ok(marked)
+    }
+
+    /// 重生成撤销（B6）：实体笔记里由这条消息派生的事实行打上 `@废:<reason>`。
+    /// 认两种线索：`@证:…#{message_id}「…」`，或行里包含某条被作废记忆的正文。
+    pub fn void_entity_notes_for(
+        &self,
+        book: &str,
+        reason: &str,
+        message_id: i64,
+        summaries: &[String],
+    ) -> Result<usize> {
+        if summaries.is_empty() && message_id <= 0 {
+            return Ok(0);
+        }
+        let root = self.book_dir(book);
+        let mut changed = 0usize;
+        let marker = format!("#{message_id}「");
+        for category in CATEGORIES {
+            let dir = root.join(category);
+            let Ok(files) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let mut any = false;
+                let mut out: Vec<String> = Vec::new();
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    let hit = trimmed.starts_with("- ")
+                        && !crate::freshness::is_voided(trimmed)
+                        && ((trimmed.contains("@证:") && trimmed.contains(&marker))
+                            || summaries
+                                .iter()
+                                .any(|s| !s.trim().is_empty() && trimmed.contains(s.trim())));
+                    if hit {
+                        out.push(crate::freshness::mark_void(line, reason));
+                        any = true;
+                        changed += 1;
+                    } else {
+                        out.push(line.to_string());
+                    }
+                }
+                if any {
+                    let mut next = out.join("\n");
+                    if text.ends_with('\n') {
+                        next.push('\n');
+                    }
+                    write_atomic(&path, next.as_bytes())?;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     /// 把一条事实追加到实体笔记（`角色/苏菲.md`、`地点/冬堡.md` 这类）。
     ///
     /// 写入前先做一次别名归一：同一类目里已有高度相似的笔记，就并进去，不另开一份。
@@ -2551,7 +2720,11 @@ fn contains_near_fact(text: &str, line: &str) -> bool {
         return false;
     }
     text.lines()
-        .filter(|l| l.trim_start().starts_with("- ") && is_canonical_fact_line(l))
+        .filter(|l| {
+            l.trim_start().starts_with("- ")
+                && is_canonical_fact_line(l)
+                && !crate::freshness::is_voided(l)
+        })
         .any(|l| {
             let have = fact_body(l);
             have != want && near_same_fact(&have, &want)
@@ -2570,6 +2743,17 @@ fn contains_same_fact(text: &str, line: &str) -> bool {
 }
 
 // ---------- 线索账本（B3：`事件/线索.md`） ----------
+
+const WORLD_FILE: &str = "世界状态.md";
+
+/// 世界状态流水折出来的一条当前值（B6）：`苏菲.位置 = 冬堡`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorldStateRow {
+    pub subject: String,
+    pub slot: String,
+    pub value: String,
+    pub round: i64,
+}
 
 const THREAD_FILE: &str = "线索.md";
 const THREAD_OPEN_SECTION: &str = "## 未了";
@@ -2603,6 +2787,100 @@ fn parse_round(s: &str) -> i64 {
 /// - [承诺] 苏菲 答应 会回来 @结:第30轮
 /// ```
 /// 读完 `## 已了` 的行不会删掉 `## 未了` 的原行；状态以文件里靠后的那一行为准。
+/// 世界状态流水的一行（B6）：`- @第11轮 苏菲.位置 = 冬堡` 或 `- @第15轮 苏菲.位置 ← 撤销（第14轮重写）`。
+#[derive(Debug, Clone)]
+struct WorldLine {
+    round: i64,
+    subject: String,
+    slot: String,
+    /// `Some(值)` = 赋值；`None` = 撤销（`undo_from` 是被撤销的轮次）
+    value: Option<String>,
+    undo_from: Option<i64>,
+}
+
+fn parse_world_line(line: &str) -> Option<WorldLine> {
+    let t = line.trim().strip_prefix("- ")?;
+    let rest = t.strip_prefix("@第")?;
+    let idx = rest.find("轮 ")?;
+    let round: i64 = rest[..idx].trim().parse().ok()?;
+    let body = rest[idx + "轮 ".len()..].trim();
+    if let Some(pos) = body.find("← 撤销") {
+        let slot_part = body[..pos].trim();
+        let (subject, slot) = slot_part.rsplit_once('.')?;
+        let undo_from = body[pos..].find("第").and_then(|i| {
+            let tail = &body[pos + i + "第".len()..];
+            tail.find("轮")
+                .and_then(|j| tail[..j].parse::<i64>().ok())
+        });
+        return Some(WorldLine {
+            round,
+            subject: subject.trim().to_string(),
+            slot: slot.trim().to_string(),
+            value: None,
+            undo_from,
+        });
+    }
+    let (slot_part, value) = body.split_once(" = ")?;
+    let (subject, slot) = slot_part.trim().rsplit_once('.')?;
+    Some(WorldLine {
+        round,
+        subject: subject.trim().to_string(),
+        slot: slot.trim().to_string(),
+        value: Some(value.trim().to_string()),
+        undo_from: None,
+    })
+}
+
+/// 按文件顺序折出当前世界状态：跳过带 `@废` 的行；遇到 `← 撤销` 时，
+/// 把该槽位此前在目标轮次及之后的赋值全部丢掉，退回到目标轮次之前最近的一条。
+/// 撤销只影响它所在行之前的历史，行之后的新赋值照常生效。
+fn fold_world_state(text: &str) -> Vec<WorldStateRow> {
+    let mut histories: Vec<((String, String), Vec<WorldStateRow>)> = Vec::new();
+    for line in text.lines() {
+        if crate::freshness::is_voided(line) {
+            continue;
+        }
+        let Some(parsed) = parse_world_line(line) else {
+            continue;
+        };
+        let key = (parsed.subject.clone(), parsed.slot.clone());
+        let idx = match histories.iter().position(|(k, _)| k == &key) {
+            Some(i) => i,
+            None => {
+                histories.push((key, Vec::new()));
+                histories.len() - 1
+            }
+        };
+        match &parsed.value {
+            Some(v) => histories[idx].1.push(WorldStateRow {
+                subject: parsed.subject,
+                slot: parsed.slot,
+                value: v.clone(),
+                round: parsed.round,
+            }),
+            None => {
+                if let Some(from) = parsed.undo_from {
+                    histories[idx].1.retain(|r| r.round < from);
+                }
+            }
+        }
+    }
+    let mut out: Vec<WorldStateRow> = histories
+        .into_iter()
+        .filter_map(|(_, rows)| {
+            rows.into_iter()
+                .max_by_key(|r| r.round)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.round
+            .cmp(&b.round)
+            .then(a.subject.cmp(&b.subject))
+            .then(a.slot.cmp(&b.slot))
+    });
+    out
+}
+
 fn parse_threads(text: &str, book: &str) -> Vec<ThreadRow> {
     let mut out: Vec<ThreadRow> = Vec::new();
     let mut section = 0u8; // 0 = 区块外，1 = 未了，2 = 已了

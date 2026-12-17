@@ -1713,3 +1713,71 @@ fn relation_spec_sample_parses_and_pair_key_is_order_free() {
         crate::types::relation_pair_key("苏菲", "陆山君")
     );
 }
+
+#[test]
+fn world_state_appends_folds_undoes_and_read_is_zero_write() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_b6_world_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "钟表店";
+
+    // 只读模式：没有文件时不创建、不改任何东西
+    assert!(vault.read_world_state(book).is_empty());
+    assert!(!vault.world_state_path(book).exists(), "read_world_state 不能建文件");
+
+    assert!(vault.append_world_delta(book, 11, "苏菲", "位置", "冬堡").unwrap());
+    assert!(!vault.append_world_delta(book, 12, "苏菲", "位置", "冬堡").unwrap(), "同值不重复写");
+    assert!(vault.append_world_delta(book, 13, "苏菲", "位置", "雪原").unwrap());
+    assert!(vault.append_world_delta(book, 14, "苏菲", "位置", "王都").unwrap());
+    assert_eq!(vault.read_world_state(book)[0].value, "王都");
+
+    // 第14轮被重写：第14轮的行打 @废，并追加撤销行
+    let marked = vault.void_world_from_round(book, 14, 15, "第14轮重写").unwrap();
+    assert_eq!(marked, 1);
+    let text = fs::read_to_string(vault.world_state_path(book)).unwrap();
+    assert!(text.contains("- @第14轮 苏菲.位置 = 王都 @废:第14轮重写"), "{text}");
+    assert!(text.contains("- @第15轮 苏菲.位置 ← 撤销（第14轮重写）"), "{text}");
+    let state = vault.read_world_state(book);
+    assert_eq!(state.len(), 1);
+    assert_eq!(state[0].value, "雪原", "应退回第14轮之前的值");
+    assert_eq!(state[0].round, 13);
+
+    // 读取前后文件逐字节不变（只读零写回）
+    let before = fs::read_to_string(vault.world_state_path(book)).unwrap();
+    let _ = vault.read_world_state(book);
+    let _ = vault.read_world_state("不存在的书");
+    assert_eq!(fs::read_to_string(vault.world_state_path(book)).unwrap(), before);
+    let _ = fs::remove_dir_all(&p);
+}
+
+#[test]
+fn void_entity_notes_marks_proof_lines_and_read_paths_skip_them() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_b6_voidnote_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "钟表店";
+    vault
+        .append_entity_fact(
+            book,
+            "角色",
+            "苏菲",
+            "[身份] 苏菲 是 学徒 #角色 @证:卷1#7「我是学徒」",
+        )
+        .unwrap();
+    let marked = vault.void_entity_notes_for(book, "第7轮重写", 7, &[]).unwrap();
+    assert_eq!(marked, 1);
+    let path = vault.book_dir(book).join("角色").join("苏菲.md");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("@废:第7轮重写"), "{text}");
+    assert!(
+        crate::freshness::is_voided(
+            text.lines().find(|l| l.contains("苏菲 是 学徒")).unwrap()
+        ),
+        "作废标记应落在原行行尾且不删原行"
+    );
+    let _ = fs::remove_dir_all(&p);
+}

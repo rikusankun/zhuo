@@ -63,6 +63,22 @@ impl MemoryStore {
         MemoryRepo::list_memories(&self.conn, card_name, limit)
     }
 
+    /// B6 重生成撤销：给这条消息及之后派生的记忆打 `@废`，返回被作废的原正文。
+    pub fn void_memories_from(
+        &self,
+        card_name: &str,
+        chat_id: &str,
+        message_id: i64,
+        reason: &str,
+    ) -> Result<Vec<String>> {
+        MemoryRepo::void_memories_from(&self.conn, card_name, chat_id, message_id, reason)
+    }
+
+    /// B6 恢复：去掉 `@废` 标记，确认过的记忆重新写回 FTS。
+    pub fn restore_memory(&self, card_name: &str, id: i64) -> Result<bool> {
+        MemoryRepo::restore_memory(&self.conn, card_name, id)
+    }
+
     /// 按稳定事实键找一条生效记忆（带引证），给面板「看原文」用。
     pub fn find_memory_evidence(
         &self,

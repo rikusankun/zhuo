@@ -21,6 +21,8 @@ export type UseMemoryActions = {
   loadMemory: () => Promise<void>;
   saveState: (text: string) => Promise<{ ok: boolean; error?: string }>;
   removeMemory: (id: number) => Promise<boolean>;
+  /** B6：去掉 `@废` 标记，让被重生成撤销的记忆复活 */
+  restoreMemory: (id: number) => Promise<boolean>;
   promoteFact: (note: EntityNote, line: string) => Promise<boolean>;
   /** 跑一轮记忆自进化整理，返回发生的动作条数 */
   evolveNotes: () => Promise<number>;
@@ -146,6 +148,22 @@ export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData
     }
   }, [cardId]);
 
+  const restoreMemory = useCallback(async (id: number): Promise<boolean> => {
+    if (!cardId) return false;
+    try {
+      const r = await api.memory.restore(cardId, id);
+      if (isApiError(r)) {
+        setMemError(r.error);
+        return false;
+      }
+      await loadMemory();
+      return !!r.restored;
+    } catch (e) {
+      setMemError(String(e));
+      return false;
+    }
+  }, [cardId, loadMemory]);
+
   const promoteFact = useCallback(async (note: EntityNote, line: string): Promise<boolean> => {
     if (!chatId) return false;
     try {
@@ -218,7 +236,7 @@ export function useMemory(cardId: string, chatId = ''): HookReturn<UseMemoryData
 
   return {
     data: { memories, memoryTotal, memoryUncertain, entityNotes, pendingCount, unprocessed, stateText },
-    actions: { setStateText, loadMemory, saveState, removeMemory, promoteFact, evolveNotes, exportMemory, clearMemory },
+    actions: { setStateText, loadMemory, saveState, removeMemory, restoreMemory, promoteFact, evolveNotes, exportMemory, clearMemory },
     status: {
       isLoading: loading,
       error: memError,

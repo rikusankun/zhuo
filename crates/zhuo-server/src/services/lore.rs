@@ -259,6 +259,10 @@ pub fn entity_block_with(
                 if zhuo_memory::vault::perspective_of(line) == Some("瞒") {
                     continue;
                 }
+                // B6：带 `@废` 的行是被重生成撤销的旧事实，一律跳过。
+                if zhuo_memory::freshness::is_voided(line) {
+                    continue;
+                }
                 body.push_str(line);
                 body.push('\n');
             }
