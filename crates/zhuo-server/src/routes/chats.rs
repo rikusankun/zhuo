@@ -116,6 +116,7 @@ pub async fn warmup(State(st): State<ServerState>) -> Response {
             include_usage: false,
             dump_path: None,
             response_format: None,
+            response_schema: None,
             temperature: Some(0.0),
             max_tokens: Some(1),
             top_p: None,

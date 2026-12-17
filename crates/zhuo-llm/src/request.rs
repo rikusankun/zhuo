@@ -16,7 +16,7 @@ pub(crate) struct ChatReq<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_options: Option<StreamOptionsReq>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) response_format: Option<ResponseFormatReq<'a>>,
+    pub(crate) response_format: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,11 +53,6 @@ impl ChatOptions {
     }
 }
 
-#[derive(Serialize)]
-pub(crate) struct ResponseFormatReq<'a> {
-    #[serde(rename = "type")]
-    pub(crate) kind: &'a str,
-}
 
 #[derive(Serialize)]
 pub(crate) struct StreamOptionsReq {
@@ -141,7 +136,10 @@ pub(crate) fn ollama_native_body(cfg: &StreamConfig<'_>, messages: &[Msg], num_g
         "stream": true,
         "options": options,
     });
-    if cfg.response_format == Some("json_object") {
+    if let Some(schema) = cfg.response_schema {
+        // Ollama 原生 `format` 直接接受 JSON Schema 对象（llama.cpp 系同样认）。
+        body["format"] = schema.clone();
+    } else if cfg.response_format == Some("json_object") {
         body["format"] = json!("json");
     }
     // 闲置后不要立刻卸载模型：重读 18GB 权重比生成本身还慢。
@@ -167,6 +165,7 @@ mod tests {
             include_usage: false,
             dump_path: None,
             response_format: None,
+            response_schema: None,
             temperature: Some(0.8),
             max_tokens: Some(400),
             top_p: Some(0.9),
@@ -181,6 +180,37 @@ mod tests {
             think: Some(false),
         };
         ollama_native_body(&cfg, &[Msg::user("你好")], 12)
+    }
+
+    #[test]
+    fn native_body_passes_json_schema_as_format() {
+        let schema = json!({"type": "object", "required": ["recap", "facts"]});
+        let mut cfg = StreamConfig {
+            base_url: "http://127.0.0.1:11434",
+            api_key: "ollama",
+            model: "glm-4.7-flash",
+            include_usage: false,
+            dump_path: None,
+            response_format: None,
+            response_schema: Some(&schema),
+            temperature: Some(0.0),
+            max_tokens: Some(400),
+            top_p: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            repetition_penalty: Some(1.1),
+            num_gpu: Some(12),
+            num_ctx: Some(4096),
+            ollama_native: true,
+            keep_alive: Some("30m"),
+            stop: None,
+            think: Some(false),
+        };
+        let body = ollama_native_body(&cfg, &[Msg::user("你好")], 12);
+        assert_eq!(body["format"], schema);
+        cfg.response_schema = None;
+        let body = ollama_native_body(&cfg, &[Msg::user("你好")], 12);
+        assert!(body.get("format").is_none(), "关着时请求体没有 format");
     }
 
     #[test]

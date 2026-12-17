@@ -238,6 +238,7 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 include_usage: st2.include_usage,
                 dump_path: None,
                 response_format: None,
+            response_schema: None,
                 temperature: Some(connection.temperature),
                 max_tokens: Some(connection.max_tokens),
                 top_p: Some(connection.top_p),

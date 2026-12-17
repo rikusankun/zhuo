@@ -66,6 +66,9 @@ pub struct StreamConfig<'a> {
     pub dump_path: Option<&'a Path>,
     /// 强制 JSON 输出模式（如 "json_object"），用于让模型稳定吐合法 JSON（抽取类任务）
     pub response_format: Option<&'a str>,
+    /// B8 约束解码：JSON Schema（OpenAI `response_format.json_schema` / Ollama `format`）。
+    /// 设了它优先于 `response_format`；不支持的服务端由调用方捕获错误后回退。
+    pub response_schema: Option<&'a serde_json::Value>,
     /// 采样温度（None 用服务端默认）；抽取类任务建议设 0 以获得稳定可复现结果
     pub temperature: Option<f32>,
     /// Maximum generated tokens. None uses the provider default.

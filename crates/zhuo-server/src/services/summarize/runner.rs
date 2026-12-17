@@ -213,7 +213,7 @@ pub async fn run_extraction(
     } else {
         320
     };
-    let raw = call_summary_model(st, &msgs, max_tokens, wait).await?;
+    let raw = call_summary_model(st, &msgs, max_tokens, wait, true).await?;
 
     // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
     let (summary, fallback, mut facts, claims, threads, relations, worlds, recap) = match
@@ -259,7 +259,7 @@ pub async fn run_extraction(
                 quote_lines(&transcript)
             );
             let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
-            let raw2 = call_summary_model(st, &msgs, 512, wait).await?;
+            let raw2 = call_summary_model(st, &msgs, 512, wait, false).await?;
             match extract_summary(&raw2) {
                 Some(s) => (
                     s,

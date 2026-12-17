@@ -9,7 +9,7 @@
 //! 新增厂商只需要给 [`crate::wire::Wire`] 加分支，不需要再写一套 reqwest + 流状态机。
 
 use crate::request::{
-    apply, ollama_native_body, ollama_native_url, ChatOptions, ChatReq, ResponseFormatReq,
+    apply, ollama_native_body, ollama_native_url, ChatOptions, ChatReq,
     StreamOptionsReq,
 };
 use crate::sse::{NdjsonBridge, SseParser};
@@ -160,7 +160,14 @@ pub async fn stream_chat_ex_with_first_token_timeout(
             stream_options: cfg.include_usage.then_some(StreamOptionsReq {
                 include_usage: true,
             }),
-            response_format: cfg.response_format.map(|k| ResponseFormatReq { kind: k }),
+            response_format: if let Some(schema) = cfg.response_schema {
+                Some(serde_json::json!({
+                    "type": "json_schema",
+                    "json_schema": { "name": "zhuo_extract", "schema": schema, "strict": false }
+                }))
+            } else {
+                cfg.response_format.map(|k| serde_json::json!({ "type": k }))
+            },
             temperature: cfg.temperature,
             max_tokens: cfg.max_tokens,
             top_p: cfg.top_p,
@@ -340,6 +347,7 @@ pub async fn stream_chat(
         include_usage: false,
         dump_path: None,
         response_format: None,
+            response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,

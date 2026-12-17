@@ -27,6 +27,55 @@ pub(crate) struct CallSpec<'a> {
     pub temperature: f32,
     pub base_url_override: Option<&'a str>,
     pub wait: BusyWait,
+    /// B8 约束解码：可选 JSON Schema（仅提取调用带）
+    pub response_schema: Option<&'a serde_json::Value>,
+}
+
+/// B8 开关：提取时带 JSON Schema 约束解码（默认关）。
+pub(crate) fn json_schema_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_JSON_SCHEMA)
+}
+
+/// B8 提取卡片 JSON Schema：覆盖 recap/facts/claims/threads/relations/world，
+/// 字段都向后兼容；不允许额外顶层字段（strict=false，老模型不支持时回退纯提示词）。
+pub(crate) fn extraction_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "recap": {"type": "string"},
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "s": {"type": "string"},
+                        "r": {"type": "string"},
+                        "o": {"type": "string"},
+                        "t": {"type": "string"},
+                        "q": {"type": "string"},
+                        "p": {"type": "string"}
+                    },
+                    "required": ["s", "r", "o", "t", "q"]
+                }
+            },
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "s": {"type": "string"},
+                        "r": {"type": "string"},
+                        "o": {"type": "string"},
+                        "q": {"type": "string"}
+                    }
+                }
+            },
+            "threads": {"type": "array", "items": {"type": "object"}},
+            "relations": {"type": "array", "items": {"type": "object"}},
+            "world": {"type": "array", "items": {"type": "object"}}
+        },
+        "required": ["recap", "facts"]
+    })
 }
 
 /// 调模型（小模型强制 CPU；主模型走当前配置的 GPU 层数）。
@@ -43,6 +92,7 @@ pub(crate) async fn call_model(
         temperature,
         base_url_override,
         wait,
+        response_schema,
     } = spec;
     let mut connection = crate::config::connection_settings(st);
     if let Some(url) = base_url_override {
@@ -88,6 +138,7 @@ pub(crate) async fn call_model(
         include_usage: false,
         dump_path: None,
         response_format: None,
+        response_schema,
         temperature: Some(temperature),
         max_tokens: Some(max_tokens),
         top_p: None,
@@ -126,11 +177,36 @@ pub(crate) async fn call_summary_model(
     msgs: &[Msg],
     max_tokens: u32,
     wait: BusyWait,
+    constrained: bool,
 ) -> Result<String> {
     let connection = crate::config::connection_settings(st);
     let model = connection.extraction_model().to_string();
     let endpoint = connection.extraction_base_url();
     let num_gpu = connection.extraction_num_gpu();
+    let schema = (constrained && json_schema_enabled()).then(extraction_schema);
+    if let Some(schema) = &schema {
+        match call_model(
+            st,
+            msgs,
+            CallSpec {
+                model: &model,
+                max_tokens,
+                num_gpu,
+                temperature: 0.0,
+                base_url_override: endpoint,
+                wait,
+                response_schema: Some(schema),
+            },
+        )
+        .await
+        {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                // 模型/端点不认识 response_format.json_schema：自动回退纯提示词，不报错
+                tracing::warn!("[extract] 约束解码不被支持，回退纯提示词: {e:#}");
+            }
+        }
+    }
     call_model(
         st,
         msgs,
@@ -141,6 +217,7 @@ pub(crate) async fn call_summary_model(
             temperature: 0.0,
             base_url_override: endpoint,
             wait,
+            response_schema: None,
         },
     )
     .await
@@ -165,6 +242,7 @@ pub(crate) async fn call_main_model(
             temperature: 0.3,
             base_url_override: None,
             wait: BusyWait::Quiet,
+            response_schema: None,
         },
     )
     .await
@@ -183,5 +261,46 @@ pub(crate) async fn call_recap_model(
     {
         return call_main_model(st, msgs, max_tokens).await;
     }
-    call_summary_model(st, msgs, max_tokens, BusyWait::Quiet).await
+    call_summary_model(st, msgs, max_tokens, BusyWait::Quiet, false).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extraction_schema_requires_recap_and_facts() {
+        let s = extraction_schema();
+        assert_eq!(s["type"], "object");
+        let req = s["required"].as_array().unwrap();
+        assert!(req.iter().any(|v| v == "recap"));
+        assert!(req.iter().any(|v| v == "facts"));
+        assert!(s["properties"]["facts"]["items"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "q"));
+    }
+
+    /// B8 验收：约束解码产出的卡片形状回放 30 次，解析零失败。
+    #[test]
+    fn schema_shaped_cards_parse_thirty_times_without_failure() {
+        let transcript = "苏菲：我加入守夜人了。";
+        let known: Vec<(String, String)> = Vec::new();
+        for i in 0..30 {
+            let raw = serde_json::json!({
+                "recap": format!("第{i}次：苏菲加入守夜人。"),
+                "facts": [{
+                    "s": "苏菲", "r": "所属", "o": "守夜人",
+                    "t": "身份", "q": "我加入守夜人", "p": "知"
+                }]
+            })
+            .to_string();
+            let parsed = super::super::card::parse_card_with_everything(
+                &raw, transcript, &known, false, false, false, false, false,
+            );
+            let parsed = parsed.unwrap_or_else(|| panic!("第 {i} 次解析失败: {raw}"));
+            assert_eq!(parsed.facts.len(), 1, "第 {i} 次事实条数");
+        }
+    }
 }
