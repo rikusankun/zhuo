@@ -12,7 +12,7 @@
 
 不需要云端账号，不需要 Docker，也没有桌面壳。装好 Rust 和 Ollama，`cargo run -p zhuo-server` 一条命令把服务开起来，浏览器打开 `http://127.0.0.1:1120` 就是完整界面——前端产物由后端直接托管，**运行时不需要 Node**。只有改前端源码时才需要 Node 工具链。
 
-> 文档入口：[`docs/README.md`](docs/README.md)。想先看整个项目现在长什么样，读 [`docs/架构总览.md`](docs/架构总览.md)；要知道做到哪了，读 [`docs/进度.md`](docs/进度.md)。
+> 文档入口：[`docs/README.md`](docs/README.md)。想先看整个项目现在长什么样，读 [`docs/架构方案.md`](docs/架构方案.md)；要知道做到哪了，读 [`docs/进度.md`](docs/进度.md)。
 
 ## 当前状态
 
@@ -378,16 +378,16 @@ cargo test --workspace
 
 前后端契约由 `crates/zhuo-server/src/contract_tests.rs` 守着：`cargo test` 会比对「后端路由表 ↔ client.ts 里出现的路径」和「请求 DTO 字段 ↔ TS 类型字段」，两边对不上直接红。响应类型目前是即席 `json!`，所以还没到「全量生成 TS」那一步，只锁住了最容易漂移的两处。
 
-架构现状（四个 crate、一轮对话链路、数据落点、上下文填充条）写在 [`docs/架构总览.md`](docs/架构总览.md)；下一步的目标态与执行批次写在 [`docs/记忆架构V2.md`](docs/记忆架构V2.md)，改之前先看那两份。
+架构现状（四个 crate、一轮对话链路、数据落点、49 处 / 八层与落地账）写在 [`docs/架构方案.md`](docs/架构方案.md)，改之前先看这一份。
 
 ## 项目结构
 
 ```text
 src/                         React 前端
 src/api/                     前端 HTTP API 客户端与 SSE 解析
-docs/                        文档（入口 docs/README.md；现状 docs/架构总览.md；进度 docs/进度.md）
-docs/design/                 单文件设计稿与架构图快照（记忆架构、体验流程、UI 概念、运行时架构）
-docs/archive/                只读归档（质量阶段报告、旧版知识总览）
+docs/                        文档（入口 docs/README.md；架构 docs/架构方案.md；进度 docs/进度.md）
+docs/design/                 单文件设计稿快照（现只剩体验流程一份）
+docs/archive/                只读归档（旧版架构总览、记忆架构V2、旧版知识总览）
 tools/                       运维与校准脚本（书童备份、状态快照、token 校准）
 scripts/                     本地开发启动脚本（后端、EverOS、llama-server）
 tests/                       前端纯逻辑单测

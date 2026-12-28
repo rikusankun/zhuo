@@ -3,7 +3,7 @@
 //! 这里**只做请求映射**：拼 URL、拼请求头、拼请求体，然后交给
 //! `zhuo_llm::stream_wire` 统一传输与解析。所以本模块没有 reqwest、没有流状态机、
 //! 没有 async trait —— 以前那套「每个 provider 自带一份 HTTP 客户端 + 流解析」
-//! 会变成修了一边漏一边（见 `docs/架构总览.md` 第 8 节「模型传输只有一条路」）。
+//! 会变成修了一边漏一边（见 `docs/架构方案.md` 第 2.1 节「zhuo-memory 不依赖 zhuo-llm」）。
 //!
 //! 新增厂商：写一个 `fn request(...) -> VendorRequest`，再给 `zhuo_llm::Wire` 加一个解析分支。
 

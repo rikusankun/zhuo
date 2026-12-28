@@ -45,8 +45,7 @@ Line '本机 git' $(if (Get-Command git -ErrorAction SilentlyContinue) { '有' }
 Write-Output ''
 Write-Output '=== 2. 方案与文档 ==='
 $docs = @(
-    @{ n = '架构总览.md';   d = '现状架构（代码为准）' },
-    @{ n = '记忆架构V2.md'; d = '记忆架构 V2 目标态' },
+    @{ n = '架构方案.md'; d = '唯一架构入口（49 处 / 落地账）' },
     @{ n = '进度.md';       d = '唯一维护的进度' },
     @{ n = '检索契约.md';   d = '检索可判定条款' },
     @{ n = 'everos-接入.md'; d = 'EverOS 旁挂说明' },

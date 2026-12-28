@@ -31,7 +31,7 @@ const QUESTIONS: &str = include_str!("../tests/fixtures/memory_eval/questions.js
 
 /// ``cargo test -p zhuo-server memory_eval -- --ignored --nocapture`` 跑出来的基线。
 #[test]
-#[ignore = "评测尺子：手动跑，见记忆架构V2 B0"]
+#[ignore = "评测尺子：手动跑，见 docs/archive/记忆架构V2-B0B8已落地.md B0"]
 fn memory_eval_baseline() {
     let scripts: Vec<Value> = serde_json::from_str::<Value>(SCRIPTS)
         .expect("scripts.json 解析")
