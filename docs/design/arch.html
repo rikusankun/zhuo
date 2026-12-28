@@ -1,0 +1,394 @@
+<html style="margin:0;padding:0;">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zhuo 运行时架构（修正版 · a9a15df）</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#111820; --card:#151e28; --card2:#1a2531;
+    --line:#26323f; --txt:#dbe6f0; --dim:#7c8fa3; --dim2:#5c6f82;
+    --cy:#22d3ee; --vio:#a78bfa; --amb:#fbbf24; --grn:#34d399; --red:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font:13px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1240px;margin:0 auto;padding:18px 20px 28px}
+  header{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px 22px;padding-bottom:12px;
+         border-bottom:1px solid var(--line)}
+  h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+  h1 em{font-style:normal;color:var(--cy)}
+  .commit{font:11px/1 ui-monospace,Consolas,monospace;color:var(--dim);
+          border:1px solid var(--line);border-radius:5px;padding:5px 7px;background:#0e141b}
+  .metrics{margin-left:auto;display:flex;gap:16px;flex-wrap:wrap}
+  .m{font-size:11px;color:var(--dim2)}
+  .m b{display:block;font-size:14px;color:var(--txt);font-weight:600;
+       font:600 14px/1.2 ui-monospace,Consolas,monospace}
+  .tabs{display:flex;gap:8px;margin:14px 0 10px;flex-wrap:wrap;align-items:center}
+  .tab{cursor:pointer;user-select:none;padding:6px 12px;border-radius:999px;font-size:12px;
+       border:1px solid var(--line);background:#0e141b;color:var(--dim);transition:.16s}
+  .tab:hover{color:var(--txt);border-color:#37485a}
+  .tab.on{color:#06121a;font-weight:600;border-color:transparent}
+  .tab[data-k="first"].on{background:var(--cy)}
+  .tab[data-k="mem"].on{background:var(--vio)}
+  .tab[data-k="disk"].on{background:var(--amb)}
+  .hint{font-size:11px;color:var(--dim2);margin-left:auto}
+
+  .stage{position:relative;background:var(--panel);border:1px solid var(--line);
+         border-radius:12px;overflow-x:auto;overflow-y:hidden}
+  .inner{position:relative;width:1180px;height:800px;margin:0 auto}
+  svg.wires{position:absolute;left:0;top:0;width:1180px;height:800px;pointer-events:none}
+  .node{position:absolute;background:var(--card);border:1px solid var(--line);border-radius:9px;
+        padding:9px 11px;cursor:pointer;transition:.18s;overflow:hidden;z-index:2}
+  .node:hover{border-color:#3f5470;background:var(--card2)}
+  .node .t{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+  .node .s{font-size:10.5px;color:var(--dim);margin-top:3px;font-family:ui-monospace,Consolas,monospace}
+  .node .d{font-size:11px;color:var(--dim2);margin-top:2px}
+  .tag{font-size:9.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--line);
+       color:var(--dim);font-weight:400;font-family:ui-monospace,Consolas,monospace}
+  .tag.cy{color:var(--cy);border-color:#155e6b;background:#0c2b31}
+  .tag.vio{color:var(--vio);border-color:#4c3a78;background:#1e1830}
+  .tag.amb{color:var(--amb);border-color:#6b5314;background:#2a2210}
+  .tag.grn{color:var(--grn);border-color:#1c5240;background:#0d2620}
+  .node.on{box-shadow:0 0 0 1px currentColor, 0 0 22px -6px currentColor}
+  .n-cy{color:var(--cy)} .n-vio{color:var(--vio)} .n-amb{color:var(--amb)}
+  .n-none{color:#4a5b6d}
+
+  .col{position:absolute;font-size:10px;letter-spacing:1.4px;color:var(--dim2);
+       text-transform:uppercase;z-index:2}
+  .footer{position:absolute;left:14px;right:14px;bottom:12px;background:#0d141b;
+          border:1px dashed var(--line);border-radius:9px;padding:10px 14px;min-height:74px;z-index:3}
+  .footer .ft{font-size:11.5px;color:var(--dim);margin-bottom:5px}
+  .footer .ft b{color:var(--txt);font-weight:600}
+  .footer ul{margin:0;padding-left:16px;font-size:11.5px;color:var(--dim)}
+  .footer li{margin:2px 0}
+  .footer code{font:11px ui-monospace,Consolas,monospace;color:#9fb4c8;background:#131c26;
+               padding:1px 4px;border-radius:3px}
+  .footer .warn{color:var(--red)}
+  .back{cursor:pointer;color:var(--cy);font-size:11px;float:right}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>zhuo 运行时架构 <em>· 实时动态</em></h1>
+    <span class="commit">HEAD a9a15df · feat/worldbook-title-fallback</span>
+    <div class="metrics">
+      <div class="m"><b>25.1k</b>Rust 行</div>
+      <div class="m"><b>3.5k</b>前端行</div>
+      <div class="m"><b>4</b>crate</div>
+      <div class="m"><b>268+</b>测试</div>
+      <div class="m"><b>1.4–2.0s</b>首字</div>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <div class="tab on" data-k="first">① 首字链（每轮）</div>
+    <div class="tab" data-k="mem">② 记忆链（后台 · 默认关）</div>
+    <div class="tab" data-k="disk">③ 持久化链（可重建）</div>
+    <span class="hint">点任意模块看它真实负责什么</span>
+  </div>
+
+  <div class="stage">
+    <div class="inner">
+
+      <svg class="wires" viewBox="0 0 1180 800">
+        <defs>
+          <marker id="a-cy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#22d3ee"/></marker>
+          <marker id="a-vio" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a78bfa"/></marker>
+          <marker id="a-amb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#fbbf24"/></marker>
+        </defs>
+
+        <g id="g-first">
+          <path id="f1" d="M258,200 C274,190 274,150 284,146" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+          <path id="f2" d="M578,172 L578,188" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+          <path id="f3" d="M427,252 L427,268" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+          <path id="f4" d="M427,336 L427,352" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+          <path id="f5" d="M427,452 L427,468" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+          <path id="f6" d="M568,499 C690,502 780,600 892,632" fill="none" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#a-cy)" opacity=".7"/>
+          <path id="f7" d="M894,655 C760,668 700,606 872,578" fill="none" stroke="#22d3ee" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#a-cy)" opacity=".5"/>
+          <path id="f8" d="M284,574 C228,574 198,506 186,430" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+          <path id="h1" d="M586,403 L572,403" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#a-cy)" opacity=".55"/>
+        </g>
+
+        <g id="g-mem" style="display:none">
+          <path id="m1" d="M700,252 C790,270 840,296 892,310" fill="none" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#a-vio)" opacity=".55"/>
+          <path id="m2" d="M1031,368 L1031,386" fill="none" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#a-vio)" opacity=".55"/>
+          <path id="m3" d="M1031,478 L1031,496" fill="none" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#a-vio)" opacity=".55"/>
+          <path id="m4" d="M894,536 C780,520 600,466 572,424" fill="none" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#a-vio)" opacity=".7"/>
+          <path id="m5" d="M572,418 C650,438 700,458 726,474" fill="none" stroke="#a78bfa" stroke-width="1.4" marker-end="url(#a-vio)" opacity=".5"/>
+          <path id="m6" d="M729,334 C790,362 850,420 892,430" fill="none" stroke="#a78bfa" stroke-width="1.2" stroke-dasharray="3 5" marker-end="url(#a-vio)" opacity=".45"/>
+        </g>
+
+        <g id="g-disk" style="display:none">
+          <path id="d1" d="M620,250 C700,262 716,278 726,290" fill="none" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#a-amb)" opacity=".6"/>
+          <path id="d2" d="M800,334 C860,362 878,398 892,418" fill="none" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#a-amb)" opacity=".6"/>
+          <path id="d3" d="M840,334 C910,386 940,470 958,494" fill="none" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#a-amb)" opacity=".6"/>
+          <path id="d4" d="M1031,588 C1031,470 1031,420 1031,392" fill="none" stroke="#fbbf24" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#a-amb)" opacity=".5"/>
+        </g>
+      </svg>
+
+      <div class="col" style="left:14px;top:96px">浏览器 · React</div>
+      <div class="col" style="left:286px;top:96px">zhuo-server · axum :1120</div>
+      <div class="col" style="left:896px;top:96px">zhuo-memory · 推理进程</div>
+
+      <div class="node" data-id="front" style="left:14px;top:118px;width:246px;height:118px">
+        <div class="t">Web 前端 <span class="tag">3.5k 行</span></div>
+        <div class="s">ChatView · ChatComposer · Sidebar</div>
+        <div class="d">3 个面板：上下文 / 记忆 / 设置</div>
+        <div class="d">fetch + ReadableStream 解析 SSE</div>
+      </div>
+      <div class="node" data-id="sseRender" style="left:14px;top:338px;width:246px;height:90px">
+        <div class="t">逐帧渲染</div>
+        <div class="s">useConversation</div>
+        <div class="d">token 到达即追加气泡，不等整段</div>
+      </div>
+      <div class="node" data-id="hooks" style="left:14px;top:448px;width:246px;height:96px">
+        <div class="t">hooks · 状态层</div>
+        <div class="s">11 个 hooks + personaStore</div>
+        <div class="d">人设唯一 key：zhuo.personas</div>
+      </div>
+
+      <div class="node" data-id="router" style="left:286px;top:118px;width:584px;height:54px">
+        <div class="t">axum 路由层 <span class="tag">30+ 端点</span></div>
+        <div class="s">cards · chat · connection · vault · memories · compat · state</div>
+      </div>
+      <div class="node" data-id="chat" style="left:286px;top:190px;width:584px;height:62px">
+        <div class="t">/api/chat <span class="tag cy">全项目唯一模型出口</span></div>
+        <div class="s">POST → SSE 流式响应</div>
+      </div>
+      <div class="node" data-id="view" style="left:286px;top:270px;width:282px;height:66px">
+        <div class="t">view::load <span class="tag grn">spawn_blocking</span></div>
+        <div class="s">读卡片 / 历史 / 世界书</div>
+        <div class="d">阻塞 IO 不占 worker</div>
+      </div>
+      <div class="node" data-id="persist" style="left:588px;top:270px;width:282px;height:66px">
+        <div class="t">persist::commit_turn_blocking</div>
+        <div class="s">落本轮 + spawn_after_turn</div>
+        <div class="d">写完再放行，失败不静默</div>
+      </div>
+      <div class="node" data-id="assembly" style="left:286px;top:354px;width:282px;height:98px">
+        <div class="t">assembly::build <span class="tag cy">纯函数</span></div>
+        <div class="s">3400 token 预算 + 硬截断</div>
+        <div class="d">超预算逐条丢最老历史</div>
+        <div class="d">背景块每 6 轮一次</div>
+      </div>
+      <div class="node" data-id="histfmt" style="left:588px;top:354px;width:282px;height:98px">
+        <div class="t">history_formatter</div>
+        <div class="s">75% / 40% 水位裁剪</div>
+        <div class="d">单条 160 字 · 按句截断</div>
+        <div class="d">锚点窗口 → 纯追加前缀</div>
+      </div>
+      <div class="node" data-id="provider" style="left:286px;top:470px;width:282px;height:58px">
+        <div class="t">providers 适配层</div>
+        <div class="s">llamacpp · ollama · anthropic · google</div>
+      </div>
+      <div class="node" data-id="lore" style="left:588px;top:470px;width:282px;height:58px">
+        <div class="t">lore_injector</div>
+        <div class="s">≤700 字 / 600 tok / 单条 120</div>
+      </div>
+      <div class="node" data-id="sseOut" style="left:286px;top:546px;width:584px;height:56px">
+        <div class="t">SSE 逐帧回传 <span class="tag grn">zhuo-llm / stream_wire</span></div>
+        <div class="s">首字 1.4–2.0s（12/41 层上卡）</div>
+      </div>
+
+      <div class="node" data-id="memHub" style="left:896px;top:118px;width:270px;height:120px">
+        <div class="t">zhuo-memory hub <span class="tag vio">9.9k 行</span></div>
+        <div class="s">单写连接 + 读连接</div>
+        <div class="d">锁只护写入，不护读</div>
+        <div class="d">持锁调 vault() 会自锁死</div>
+      </div>
+      <div class="node" data-id="fts" style="left:896px;top:258px;width:270px;height:110px">
+        <div class="t">jieba + FTS5 <span class="tag vio">不上向量</span></div>
+        <div class="s">cut_for_search 预分词</div>
+        <div class="d">OR 查询 + bm25 排序</div>
+        <div class="d">两表分开取，不混排</div>
+      </div>
+      <div class="node" data-id="sqlite" style="left:896px;top:388px;width:270px;height:90px">
+        <div class="t">SQLite 索引 <span class="tag">可重建</span></div>
+        <div class="s">memories · lore_entries · 两套 FTS5</div>
+      </div>
+      <div class="node" data-id="vault" style="left:896px;top:498px;width:270px;height:90px">
+        <div class="t">Vault（Markdown）<span class="tag amb">唯一真相</span></div>
+        <div class="s">一对话 = 一本书 = 一个世界</div>
+        <div class="d">删索引不删正文</div>
+      </div>
+      <div class="node" data-id="llama" style="left:896px;top:610px;width:270px;height:64px">
+        <div class="t">llama-server :8080 <span class="tag cy">-np 1</span></div>
+        <div class="s">-c 3072 · -ngl 12 · GLM-4.7-Flash</div>
+      </div>
+
+      <div class="footer" id="footer">
+        <div class="ft"><b>三条链的边界（这也是当前的真实瓶颈）</b></div>
+        <ul>
+          <li>单卡 <code>-np 1</code>：并发两路是排队，不是并行——第二路首字等第一路算完</li>
+          <li>首字下限由 prefill 决定：小批量约 20ms/token，要 400ms 得增量 ≤20 token，物理不可达</li>
+          <li>检索注入默认 <code>Cadence</code>（关），<code>ZHUO_INJECT_RETRIEVAL=1</code> 才每轮走</li>
+          <li class="warn">预算越界：<code>MAX_PROMPT_TOKENS=3400</code> 大于 <code>-c 3072</code> 的上下文池，靠 1.45 字/token 的估算误差兜着，属未爆的雷</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var detail = {
+    front:{t:'Web 前端（React + Vite，3.5k 行）',c:'#22d3ee',x:[
+      'ChatView / ChatComposer / ChatList / CharacterList / Sidebar 五块组件，加 Context / Memory / Settings 三个面板。',
+      '11 个 hooks：useConversation 管消息流，useContext 管组装上下文，useMemory 管事实确认，useAssetManager 管卡与导出。',
+      '人设自 b1662b3 起收敛到 lib/personaStore.ts，唯一 key 是 zhuo.personas = {activeId, personas}，旧数组与旧单值读时迁移。',
+      '与后端只走 fetch + ReadableStream，不引第三方 SSE 库。'
+    ]},
+    sseRender:{t:'前端逐帧渲染',c:'#22d3ee',x:[
+      '后端每产一个 token 就推一帧，前端解析完立刻进气泡，不做整段等待。',
+      '首字时间 = 往返 + prefill + 首 token，三者里 prefill 占大头。'
+    ]},
+    hooks:{t:'hooks 与状态层',c:'#22d3ee',x:[
+      '状态全部在 hooks 里，组件只读不持有；换会话不重建 store。',
+      'personaStore 是这次修的断链点：之前 useContext 自己管人设，和设置面板写的 key 对不上，人设会「自己变回去」。'
+    ]},
+    router:{t:'axum 路由层（30+ 端点，11.5k 行 crate）',c:'#22d3ee',x:[
+      '七组：cards（导入导出）、chat、connection（模型列表/连接测试）、compatibility（预设/regex）、memories（含 export）、vault（rebuild/checkpoint/reclassify/retag/entity-probe/notes/promote/import）、recap 与 state。',
+      '静态资源走 static_files，前端 build 产物由同一进程托管，生产环境没有第二个服务。'
+    ]},
+    chat:{t:'/api/chat —— 全项目唯一的模型出口',c:'#22d3ee',x:[
+      '每轮只调一次模型，聊天、改写、提要都排在这条 SSE 里，不并发抢实例。',
+      '流式写回逐帧 flush，任何一帧失败都显式报错，不允许静默吞掉（P0 修过这条）。'
+    ]},
+    view:{t:'view::load —— 读侧的 spawn_blocking',c:'#34d399',x:[
+      '卡片、历史、世界书三条读都在阻塞线程池里做，worker 只做调度。',
+      '实测：并发两路 /api/chat，响应头 50ms / 53ms，说明一路的磁盘读没卡住另一路。'
+    ]},
+    persist:{t:'persist::commit_turn_blocking',c:'#fbbf24',x:[
+      '本轮消息、角色状态、锚点位置一次事务写入，写完才向前端发 done。',
+      'spawn_after_turn 只把后续整理排进后台，不等它跑完。',
+      '失败必须返回错误码，不能假装写成功——P0 的「静默失败」条目。'
+    ]},
+    assembly:{t:'assembly::build —— 拼 prompt 的纯函数',c:'#22d3ee',x:[
+      '不碰 state、不持锁、不写盘，所以能直接单测（这是它能进测试套的前提）。',
+      '结构固定：system → 世界书 → 记忆 → 历史，前缀稳定，token 级缓存才命中。',
+      'MAX_PROMPT_TOKENS = 3400，budget_chars 取 context×55% 与 2344 字的较小值，下限 1200 字；超了逐条丢最老历史。',
+      '检索块开关 RetrievalInjection::from_env()，默认 Cadence（跟背景块节奏，与引入前逐字节一致）。',
+      '注意：3400 与 llama-server 的 -c 3072 不一致，靠估算保守度兜着，见底部红色那条。'
+    ]},
+    histfmt:{t:'history_formatter —— 裁剪与锚点',c:'#22d3ee',x:[
+      '被 assembly::build 调用：先算水位，再产出可追加的历史序列。',
+      '水位 75% 触发裁剪，裁到 40%，给下一轮留余量，避免每轮都动前缀。',
+      '单条历史 160 字，超了按句截断，不切半个字（切字符 panic 是 P0 之一）。',
+      '锚点窗口：从末尾用指纹回溯取稳定窗口，让 prompt 变成纯追加——首字从 7.5s 掉到 1.4–2.0s 的关键。'
+    ]},
+    provider:{t:'providers —— 传输与厂商适配分层',c:'#22d3ee',x:[
+      '统一 SSE/JSON 传输层 + 各家适配（anthropic、google），llamacpp 复用 ollama 的 OpenAI 兼容形状。',
+      'llamacpp 拉模型列表走 /v1/models，服务端必须带 -a 别名，否则返回 blob 路径。'
+    ]},
+    lore:{t:'lore_injector —— 设定注入',c:'#22d3ee',x:[
+      '硬上限 700 字 / 600 token，单条 ≤120 字。',
+      '世界书条目按序号标题退化成正文标题（a9a15df），不再伪装成「设定/6」这种假章节。'
+    ]},
+    sseOut:{t:'SSE 逐帧回传',c:'#22d3ee',x:[
+      '帧解析与传输在 zhuo-llm 的 stream_wire.rs，服务端只负责把 chunk 推进通道。',
+      '首字 1.4–2.0s，生成 73.8ms/token（约 13.5 tok/s）。',
+      '12/41 层在 GPU，显存 5483/6144MB 已满；-ngl 13 只快 0.2s 却挤爆显存，12 是实测最优。'
+    ]},
+    memHub:{t:'zhuo-memory hub —— 单写连接 + 读连接',c:'#a78bfa',x:[
+      '一写多读：写走被 mutex 保护的唯一连接，读走单独只读连接，读不被写阻塞拖住。',
+      '已知坑：持 memory 锁时再调 hub.vault() 或 with_chat() 会自锁死整个 worker。',
+      '对外操作都在这里收口，上层拿不到裸连接。'
+    ]},
+    fts:{t:'jieba + FTS5 检索',c:'#a78bfa',x:[
+      '中文不靠默认分词：入库前 jieba cut_for_search 预分词，查询同样切词再拼 OR 语句。',
+      '排序用 bm25，记忆表与设定表分开取再合并——两表分数不可比，混排会把设定挤掉。',
+      '明确不上向量：6G 卡上 embedding 的收益抵不过复杂度，先要确定性。'
+    ]},
+    sqlite:{t:'SQLite 索引',c:'#a78bfa',x:[
+      'memories（带 kind / confirmed / fact_key）、lore_entries、两套 FTS5 虚表。',
+      '定位是可丢弃的索引：删了能从 Markdown 重建，入口 /api/vault/rebuild。'
+    ]},
+    vault:{t:'Vault —— Markdown 是唯一真相',c:'#fbbf24',x:[
+      '一个对话 = 一本书 = 一个世界，落盘为 frontmatter + 正文的 md。',
+      '正文只增不删；删笔记记墓碑（书目录 .zhuo-state.json），提取不复活，新建同名笔记即恢复。',
+      '/api/vault/checkpoint、/api/memories/export、vault 纳入备份范围，恢复链带增量快照。'
+    ]},
+    llama:{t:'推理进程',c:'#22d3ee',x:[
+      'llama-server.exe -c 3072 -ngl 12 -np 1 --jinja，端口 8080；CUDA 版比 Vulkan 版快约 15 倍。',
+      'Ollama :11434 留作回退，同一份权重不重复加载。',
+      '-np 1 是硬边界：两路并发必然串行；-c 8192 实测 38.5/12.6/10.3s，所以没往上抬。',
+      '-c 3072 是 prompt 与生成共用的池子，这是 3400 预算越界的另一半原因。'
+    ]}
+  };
+
+  var tabs = document.querySelectorAll('.tab');
+  var groups = {first:document.getElementById('g-first'), mem:document.getElementById('g-mem'), disk:document.getElementById('g-disk')};
+  var footer = document.getElementById('footer');
+  var defaultFooter = footer.innerHTML;
+  var stage = document.querySelector('.stage');
+
+  function clearParticles(){
+    Array.prototype.forEach.call(stage.querySelectorAll('.particle'), function(p){p.parentNode.removeChild(p);});
+  }
+
+  function particles(k){
+    clearParticles();
+    var map = {first:['f1','f2','f3','f4','f5','f6','f7','f8','h1'],
+               mem:['m1','m2','m3','m4','m5','m6'],
+               disk:['d1','d2','d3','d4']};
+    var color = {first:'#22d3ee', mem:'#a78bfa', disk:'#fbbf24'}[k];
+    var svg = stage.querySelector('svg.wires');
+    map[k].forEach(function(id, i){
+      var path = document.getElementById(id);
+      if(!path) return;
+      var c = document.createElementNS('http://www.w3.org/2000/svg','circle');
+      c.setAttribute('r','3');
+      c.setAttribute('fill',color);
+      c.setAttribute('class','particle');
+      c.setAttribute('opacity','.9');
+      var am = document.createElementNS('http://www.w3.org/2000/svg','animateMotion');
+      am.setAttribute('dur', (2.2 + (i%3)*0.4) + 's');
+      am.setAttribute('repeatCount','indefinite');
+      am.setAttribute('begin', (i*0.18) + 's');
+      var mp = document.createElementNS('http://www.w3.org/2000/svg','mpath');
+      mp.setAttribute('href','#'+id);
+      am.appendChild(mp);
+      c.appendChild(am);
+      svg.appendChild(c);
+    });
+  }
+
+  function setTab(k){
+    Array.prototype.forEach.call(tabs, function(t){t.classList.toggle('on', t.dataset.k===k);});
+    Object.keys(groups).forEach(function(g){
+      groups[g].style.display = (g===k)?'':'none';
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.node'), function(n){
+      n.classList.remove('on','n-cy','n-vio','n-amb','n-none');
+      n.classList.add('n-none');
+    });
+    var lit = {
+      first:['front','sseRender','hooks','router','chat','view','assembly','histfmt','provider','sseOut','llama'],
+      mem:['chat','persist','memHub','fts','sqlite','vault','assembly','lore'],
+      disk:['chat','persist','sqlite','vault','memHub']
+    }[k];
+    var cls = {first:'n-cy', mem:'n-vio', disk:'n-amb'}[k];
+    lit.forEach(function(id){
+      var el = document.querySelector('.node[data-id="'+id+'"]');
+      if(el){ el.classList.remove('n-none'); el.classList.add(cls,'on'); }
+    });
+    particles(k);
+    footer.innerHTML = defaultFooter;
+  }
+
+  Array.prototype.forEach.call(tabs, function(t){ t.addEventListener('click', function(){ setTab(t.dataset.k); }); });
+
+  Array.prototype.forEach.call(document.querySelectorAll('.node'), function(n){
+    n.addEventListener('click', function(){
+      var d = detail[n.dataset.id];
+      if(!d) return;
+      var lis = d.x.map(function(s){return '<li>'+s+'</li>';}).join('');
+      footer.innerHTML = '<span class="back" id="backBtn">← 返回</span>' +
+        '<div class="ft" style="color:'+d.c+'"><b>'+d.t+'</b></div><ul>'+lis+'</ul>';
+      document.getElementById('backBtn').addEventListener('click', function(){ footer.innerHTML = defaultFooter; });
+    });
+  });
+
+  setTab('first');
+})();
+</script>
+</html>
