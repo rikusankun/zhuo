@@ -386,8 +386,6 @@ cargo test --workspace
 src/                         React 前端
 src/api/                     前端 HTTP API 客户端与 SSE 解析
 docs/                        文档（入口 docs/README.md；架构 docs/架构方案.md；进度 docs/进度.md）
-docs/design/                 单文件设计稿快照（现只剩体验流程一份）
-docs/archive/                只读归档（旧版架构总览、记忆架构V2、旧版知识总览）
 tools/                       运维与校准脚本（书童备份、状态快照、token 校准）
 scripts/                     本地开发启动脚本（后端、EverOS、llama-server）
 tests/                       前端纯逻辑单测
