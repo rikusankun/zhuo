@@ -359,7 +359,18 @@ pub(crate) fn finish((id, role, time, body): (i64, String, String, String)) -> M
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("md.tmp");
-    fs::write(&tmp, bytes).with_context(|| format!("write tmp: {}", tmp.display()))?;
+    // 先落盘再改名：sync_all 把内容真正写进盘。
+    // 断电/崩溃时最坏是「新内容完整躺在 tmp」，而不是 rename 已完成、
+    // 数据还在系统缓存里，重启后打开一份半截账本。
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)
+            .with_context(|| format!("create tmp: {}", tmp.display()))?;
+        f.write_all(bytes)
+            .with_context(|| format!("write tmp: {}", tmp.display()))?;
+        f.sync_all()
+            .with_context(|| format!("sync tmp: {}", tmp.display()))?;
+    }
     fs::rename(&tmp, path).with_context(|| format!("rename to: {}", path.display()))?;
     Ok(())
 }
@@ -766,4 +777,29 @@ pub(crate) fn volume_of(path: &Path) -> Option<usize> {
     let stem = path.file_stem()?.to_str()?;
     let digits = stem.strip_prefix('卷')?;
     digits.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_overwrites_and_leaves_no_tmp() {
+        let dir =
+            std::env::temp_dir().join(format!("zhuo-write-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.md");
+
+        write_atomic(&path, b"old\n").unwrap();
+        write_atomic(&path, "第一行\n第二行\n".as_bytes()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "第一行\n第二行\n");
+        assert!(
+            !path.with_extension("md.tmp").exists(),
+            "写完后 tmp 文件不能残留"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
