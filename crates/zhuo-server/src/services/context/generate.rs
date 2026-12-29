@@ -231,51 +231,69 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
             }
         } else {
             // 统一传输层：ollama 走原生 NDJSON（num_gpu 才生效），其余走 OpenAI SSE
-            let cfg = StreamConfig {
-                base_url: base.as_str(),
-                api_key: connection.api_key.as_str(),
-                model: model.as_str(),
-                include_usage: st2.include_usage,
-                dump_path: None,
-                response_format: None,
-            response_schema: None,
-                temperature: Some(connection.temperature),
-                max_tokens: Some(connection.max_tokens),
-                top_p: Some(connection.top_p),
-                frequency_penalty: Some(connection.frequency_penalty),
-                presence_penalty: Some(connection.presence_penalty),
-                // 非正数不发：Ollama 把 repeat_penalty: 0 当非法参数直接 400
-                repetition_penalty: (connection.repetition_penalty > 0.0)
-                    .then_some(connection.repetition_penalty),
-                num_gpu: connection.ollama_num_gpu(),
-                // 和后台提取传同一个 num_ctx，否则每次「聊天↔提取」切换都会重载 18GB 模型。
-                num_ctx: connection.ollama_num_ctx(),
-                ollama_native: native,
-                keep_alive: Some(crate::config::OLLAMA_KEEP_ALIVE),
-                stop: Some(&stop_strings),
-                // 本地思考模型（GLM-4.7-Flash / qwen3）不关思考会返回空正文。
-                // 云端走 SSE，这个字段根本不会进请求体，设了无害。
-                think: (connection.provider == "ollama").then_some(false),
-            };
-            // 首字超时按通道区分：本地大模型冷加载要读十几 GB 权重（实测 19GB 模型
-            // 首次进显存远超 30 秒），云端只是网络往返，卡住就是真挂了。
-            let first_token_timeout = if connection.provider == "ollama" {
-                std::time::Duration::from_secs(240)
-            } else {
-                std::time::Duration::from_secs(30)
-            };
-            let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
-                &cfg,
-                &messages,
-                Some(first_token_timeout),
-                |tok| {
-                    partial.push_str(tok);
-                    batcher.push(tok, &client_aborted)
-                },
-            );
-            tokio::select! {
-                result = generation => Some(result),
-                _ = tx.closed() => None,
+            // 有些云端网关（转发到 Responses API 的那类）不收 stop 参数，
+            // 且以 SSE 错误帧而非 HTTP 4xx 拒绝。首帧就报「不支持 stop」时，
+            // 去掉 stop 原地重试一次——宁可少一道截断护栏，不能让整轮说不出去。
+            let mut send_stop = true;
+            loop {
+                let cfg = StreamConfig {
+                    base_url: base.as_str(),
+                    api_key: connection.api_key.as_str(),
+                    model: model.as_str(),
+                    include_usage: st2.include_usage,
+                    dump_path: None,
+                    response_format: None,
+                    response_schema: None,
+                    temperature: Some(connection.temperature),
+                    max_tokens: Some(connection.max_tokens),
+                    top_p: Some(connection.top_p),
+                    frequency_penalty: Some(connection.frequency_penalty),
+                    presence_penalty: Some(connection.presence_penalty),
+                    // 非正数不发：Ollama 把 repeat_penalty: 0 当非法参数直接 400
+                    repetition_penalty: (connection.repetition_penalty > 0.0)
+                        .then_some(connection.repetition_penalty),
+                    num_gpu: connection.ollama_num_gpu(),
+                    // 和后台提取传同一个 num_ctx，否则每次「聊天↔提取」切换都会重载 18GB 模型。
+                    num_ctx: connection.ollama_num_ctx(),
+                    ollama_native: native,
+                    keep_alive: Some(crate::config::OLLAMA_KEEP_ALIVE),
+                    stop: send_stop.then_some(stop_strings.as_slice()),
+                    // 本地思考模型（GLM-4.7-Flash / qwen3）不关思考会返回空正文。
+                    // 云端走 SSE，这个字段根本不会进请求体，设了无害。
+                    think: (connection.provider == "ollama").then_some(false),
+                };
+                // 首字超时按通道区分：本地大模型冷加载要读十几 GB 权重（实测 19GB 模型
+                // 首次进显存远超 30 秒），云端只是网络往返，卡住就是真挂了。
+                let first_token_timeout = if connection.provider == "ollama" {
+                    std::time::Duration::from_secs(240)
+                } else {
+                    std::time::Duration::from_secs(30)
+                };
+                let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
+                    &cfg,
+                    &messages,
+                    Some(first_token_timeout),
+                    |tok| {
+                        partial.push_str(tok);
+                        batcher.push(tok, &client_aborted)
+                    },
+                );
+                let outcome = tokio::select! {
+                    result = generation => Some(result),
+                    _ = tx.closed() => None,
+                };
+                match &outcome {
+                    // 只有「一个字都还没说出去」才允许重试，避免半截回复接两遍。
+                    Some(Err(e))
+                        if send_stop
+                            && partial.is_empty()
+                            && stop_unsupported_error(&e.to_string()) =>
+                    {
+                        send_stop = false;
+                        continue;
+                    }
+                    _ => break outcome,
+                }
             }
         };
         // 生成结束，强制刷新剩余 token
@@ -367,6 +385,38 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
         }
         let _ = tx.send("[DONE]".into());
     });
+}
+
+/// 上游是否明确说「不收 stop 参数」。只认点名 stop 的拒绝，
+/// 别的错误（鉴权/限流/模型名）不能误吞——那类重试一万次也不会好。
+fn stop_unsupported_error(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("stop")
+        && (lower.contains("not support")
+            || lower.contains("unsupported")
+            || msg.contains("不支持"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stop_unsupported_error;
+
+    #[test]
+    fn detects_stop_rejection_but_not_other_errors() {
+        assert!(stop_unsupported_error(
+            "SSE error frame: stop: Responses does not support stop sequences"
+        ));
+        assert!(stop_unsupported_error(
+            "upstream returned HTTP 400: Unsupported parameter: 'stop'"
+        ));
+        assert!(stop_unsupported_error("该模型不支持 stop 参数"));
+        // 点名别的参数、或压根没提 stop 的错，不许触发去 stop 重试
+        assert!(!stop_unsupported_error(
+            "Unsupported parameter: 'temperature'"
+        ));
+        assert!(!stop_unsupported_error("upstream returned HTTP 401: bad key"));
+        assert!(!stop_unsupported_error("first token timeout"));
+    }
 }
 
 fn prompt_payload(
