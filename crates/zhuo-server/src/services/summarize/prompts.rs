@@ -130,6 +130,44 @@ pub(crate) fn rules_enabled() -> bool {
     crate::config::env_truthy(crate::config::ENV_RULES)
 }
 
+/// 文风偏好开关（借鉴 EverOS SKILL.md，默认关）。
+pub(crate) fn style_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_STYLE)
+}
+
+/// 文风偏好的额外提示词：只记玩家对叙事/文风的持久偏好与修正，
+/// 写进 `设定/偏好.md`，由 D5 常驻注入。区别于 facts（角色事实）与 rules（世界规则）。
+pub(crate) fn style_addon(
+    number: usize,
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+    world: bool,
+    rules: bool,
+) -> String {
+    let mut keys = vec!["\"recap\":\"一句话\"", "\"facts\":[...]"];
+    if claim_split {
+        keys.push("\"claims\":[...]");
+    }
+    if threads {
+        keys.push("\"threads\":[...]");
+    }
+    if relations {
+        keys.push("\"relations\":[...]");
+    }
+    if world {
+        keys.push("\"world\":[...]");
+    }
+    if rules {
+        keys.push("\"rules\":[...]");
+    }
+    keys.push("\"style\":[...]");
+    format!(
+        "\n\n{number}. 另加一个 style 数组，只记玩家对写作风格的持久偏好或明确修正（例如「不要翻译腔」「多描写环境氛围」「少替主角做决定」「回复简短些」），每项是一句不超过 20 字的偏好陈述。只记玩家反复要求或明确纠正过的写作偏好，不记角色事实、不记剧情、不记一次性要求。没有就输出 []。这些不算 facts，不要写进 facts。整个 JSON 结构为 {{{}}}。",
+        keys.join(",")
+    )
+}
+
 /// 规则（D1）的额外提示词：只记「如果…就…」式的条件规则，
 /// 写进 `设定/规则.md`，聊天时消息命中条件词才带进上下文。
 pub(crate) fn rules_addon(
@@ -170,8 +208,9 @@ pub(crate) fn extract_prompt_with_all_features(
     perspective: bool,
     world_delta: bool,
     rules: bool,
+    style: bool,
 ) -> Vec<Msg> {
-    if !claim_split && !threads && !relations && !perspective && !world_delta && !rules {
+    if !claim_split && !threads && !relations && !perspective && !world_delta && !rules && !style {
         return extract_prompt(transcript, entities);
     }
     let mut system = String::from(EXTRACT_SYSTEM);
@@ -214,6 +253,17 @@ pub(crate) fn extract_prompt_with_all_features(
             relations,
             world_delta,
         ));
+        number += 1;
+    }
+    if style {
+        system.push_str(&style_addon(
+            number,
+            claim_split,
+            threads,
+            relations,
+            world_delta,
+            rules,
+        ));
     }
     prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
 }
@@ -236,6 +286,7 @@ pub(crate) fn extract_prompt_with_options(
         threads,
         relations,
         perspective,
+        false,
         false,
         false,
     )
@@ -517,6 +568,7 @@ mod tests {
             false,
             false,
             false,
+            false,
         );
         assert_eq!(off[0].content, plain[0].content);
         let on = extract_prompt_with_all_features(
@@ -527,6 +579,7 @@ mod tests {
             false,
             false,
             true,
+            false,
             false,
         );
         let sys = &on[0].content;
@@ -546,6 +599,7 @@ mod tests {
             false,
             false,
             false,
+            false,
         );
         assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
         assert_eq!(off[1].content, plain[1].content);
@@ -559,6 +613,7 @@ mod tests {
             false,
             false,
             true,
+            false,
         );
         let sys = &only[0].content;
         assert!(sys.starts_with(EXTRACT_SYSTEM));
@@ -574,6 +629,7 @@ mod tests {
             true,
             true,
             true,
+            false,
         );
         let sys = &all[0].content;
         assert!(sys.contains("\n\n17. 另加一个 rules 数组"), "{sys}");
@@ -581,5 +637,18 @@ mod tests {
             sys.contains("\"claims\":[...],\"threads\":[...],\"relations\":[...],\"world\":[...],\"rules\":[...]"),
             "{sys}"
         );
+    }
+
+    #[test]
+    fn style_addon_only_when_on_and_lists_style_key() {
+        let off = extract_prompt_with_all_features("苏菲：你好。", &[], false, false, false, false, false, false, false);
+        assert!(!off[0].content.contains("style"), "关着时不出现 style");
+        let on = extract_prompt_with_all_features("苏菲：你好。", &[], false, false, false, false, false, false, true);
+        let sys = &on[0].content;
+        assert!(sys.contains("另加一个 style 数组"), "{sys}");
+        assert!(sys.contains("\"style\":[...]"), "{sys}");
+        assert!(sys.contains("不要翻译腔"), "{sys}");
+        // style 单独开（rules 关）时，keys 里不该混进 rules
+        assert!(!sys.contains("\"rules\":[...]"), "{sys}");
     }
 }

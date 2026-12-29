@@ -110,6 +110,8 @@ pub struct Card {
     pub worlds: Vec<WorldDraft>,
     /// 如果…就…规则（`ZHUO_RULES` 开启时才解析，默认空）
     pub rules: Vec<RuleDraft>,
+    /// 玩家文风/叙事偏好（`ZHUO_STYLE` 开启时才解析，默认空），落 `设定/偏好.md`
+    pub style: Vec<String>,
     pub recap: String,
     /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
     /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
@@ -563,6 +565,7 @@ pub fn parse_card_with_all(
         perspective,
         false,
         false,
+        false,
     )
 }
 
@@ -582,6 +585,7 @@ pub fn parse_card_with_everything(
     perspective: bool,
     world_delta: bool,
     rules: bool,
+    style: bool,
 ) -> Option<Card> {
     let v = extract_json(raw)?;
 
@@ -1087,6 +1091,28 @@ pub fn parse_card_with_everything(
         }
     }
 
+    // 文风偏好（借鉴 EverOS）：只有开关打开时才读 `style`；关着时整段不存在，旧行为不变。
+    let mut style_out: Vec<String> = Vec::new();
+    if style {
+        if let Some(arr) = v.get("style").and_then(|x| x.as_array()) {
+            for item in arr.iter().take(4) {
+                let Some(s) = item.as_str() else { continue };
+                let s = s.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                // 偏好是写作要求，不该混进身体过程或 prompt 回声。
+                if mentions_body(s) || echoes_prompt([s, "", "", ""]) {
+                    continue;
+                }
+                let line = clamp_chars(s, 20);
+                if !style_out.iter().any(|x| x == &line) {
+                    style_out.push(line);
+                }
+            }
+        }
+    }
+
     let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
@@ -1100,6 +1126,7 @@ pub fn parse_card_with_everything(
         && relations_out.is_empty()
         && worlds_out.is_empty()
         && rules_out.is_empty()
+        && style_out.is_empty()
     {
         return None;
     }
@@ -1110,6 +1137,7 @@ pub fn parse_card_with_everything(
         relations: relations_out,
         worlds: worlds_out,
         rules: rules_out,
+        style: style_out,
         recap,
         rejected,
     })
@@ -1621,10 +1649,10 @@ mod b4_relation_tests {
         fn world_field_parses_only_when_switch_on() {
             let raw = r#"{"facts":[],"world":[{"s":"苏菲","k":"位置","v":"雪原","q":"苏菲：我到了雪原。"}],"recap":"苏菲到了雪原。"}"#;
             let trans = "苏菲：我到了雪原。";
-            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false)
+            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, false)
                 .expect("可解析");
             assert!(off.worlds.is_empty(), "开关关着时不读 world");
-            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, true, false)
+            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, true, false, false)
                 .expect("可解析");
             assert_eq!(on.worlds.len(), 1);
             assert_eq!(on.worlds[0].s, "苏菲");
@@ -1640,11 +1668,11 @@ mod b4_relation_tests {
                 {"if":"天下雨","then":"地面湿","q":""}
             ],"recap":"苏菲讲了妹妹的事。"}"#;
             let trans = "苏菲：我一提到妹妹，就难受。";
-            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false)
+            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, false)
                 .expect("可解析");
             assert!(off.rules.is_empty(), "开关关着时不读 rules");
 
-            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, true)
+            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, true, false)
                 .expect("可解析");
             assert_eq!(on.rules.len(), 1, "条件词没出现的规则是编的，应被拦：{:?}", on.rules);
             assert_eq!(on.rules[0].if_, "苏菲提到妹妹");
@@ -1654,6 +1682,27 @@ mod b4_relation_tests {
                 on.rejected.iter().any(|x| x.reason == "invented"),
                 "编造规则要留 rejected：{:?}",
                 on.rejected
+            );
+        }
+
+        #[test]
+        fn style_field_parses_only_when_switch_on_and_dedups() {
+            let raw = r#"{"facts":[],"style":["不要翻译腔","不要翻译腔","多写环境氛围","苏菲感到开心"]}"#;
+            let trans = "玩家：别用翻译腔，多写点环境。苏菲感到开心。";
+            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, false)
+                .expect("可解析");
+            assert!(off.style.is_empty(), "开关关着时不读 style");
+
+            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, true)
+                .expect("可解析");
+            // 去重后只剩两条写作偏好；「苏菲感到开心」是角色事实不是文风，但提取器不在此拦
+            // （它不含身体过程词、也非 prompt 回声），由模型自律 + 偏好块只读玩家要求兜底。
+            assert!(on.style.contains(&"不要翻译腔".to_string()));
+            assert!(on.style.contains(&"多写环境氛围".to_string()));
+            assert_eq!(
+                on.style.iter().filter(|x| *x == "不要翻译腔").count(),
+                1,
+                "重复偏好要去重"
             );
         }
     }

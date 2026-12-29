@@ -1409,7 +1409,7 @@ mod tests {
         .unwrap();
 
         let ask = "苏菲，你到底是谁？";
-        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false)
+        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false, false)
             .expect("实体档案应命中");
         assert!(!block.contains("王国间谍"), "档案块里不能出现瞒着的事：{block}");
         assert!(block.contains("学徒"));
@@ -1442,7 +1442,7 @@ mod tests {
         )
         .unwrap();
         let ask = "苏菲是谁？";
-        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false)
+        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false, false)
             .expect("正常行应命中");
         assert!(block.contains("学徒"), "{block}");
         assert!(!block.contains("叛徒"), "作废行不能进档案：{block}");

@@ -156,13 +156,18 @@ pub fn entity_block(
     max_chars: usize,
 ) -> Option<String> {
     let include_claims = crate::config::env_truthy(crate::config::ENV_INJECT_CLAIMS);
-    entity_block_with(vault, book, query, limit, max_chars, include_claims)
+    let disclosure = crate::config::env_truthy(crate::config::ENV_DISCLOSURE);
+    entity_block_with(vault, book, query, limit, max_chars, include_claims, disclosure)
 }
 
 /// 实体档案（显式开关版，测试与回放用这个，不读进程环境）。
 ///
 /// `include_claims=true` 时把笔记 `## 话中` 的行也塞进来，每条前面固定加
 /// 「（说过，未证实）」（契约 R9）；`false` 时输出与 B1 之前逐字节一致。
+///
+/// `disclosure=true`（借鉴 EverOS 渐进式披露）：问句直接点名的实体（score≥6）照旧给全文；
+/// 只是擦边命中的（score<6）只给一句话定位 + 「略」标记，模型追问这个名字时下一轮自然展开。
+/// `false` 时输出与之前逐字节一致。
 pub fn entity_block_with(
     vault: &zhuo_memory::vault::Vault,
     book: &str,
@@ -170,6 +175,7 @@ pub fn entity_block_with(
     limit: usize,
     max_chars: usize,
     include_claims: bool,
+    disclosure: bool,
 ) -> Option<String> {
     const STOP: [&str; 10] = [
         "什么", "怎么", "一下", "这个", "那个", "我们", "他们", "自己", "现在", "还是",
@@ -238,11 +244,15 @@ pub fn entity_block_with(
     let mut out = String::from("【实体档案】\n");
     let mut used = 0usize;
     let mut picked: Vec<String> = Vec::new();
-    for (_, name, category) in scored.into_iter().take(limit) {
+    let mut any_weak = false;
+    for (score, name, category) in scored.into_iter().take(limit) {
         let Ok(text) = std::fs::read_to_string(root.join(&category).join(format!("{name}.md")))
         else {
             continue;
         };
+        // 渐进式披露：擦边命中（没被问句直接点名）只给一句话定位，省 token。
+        let weak = disclosure && score < 6;
+        let max_lines = if weak { 1 } else { 8 };
         let mut body = String::new();
         let mut in_memory = false;
         for line in text.lines() {
@@ -254,7 +264,7 @@ pub fn entity_block_with(
             if line.starts_with("## ") {
                 in_memory = false;
             }
-            if in_memory && line.starts_with("- ") && body.lines().count() < 8 {
+            if in_memory && line.starts_with("- ") && body.lines().count() < max_lines {
                 // B5：`[瞒]` 是角色藏着的事，永不进提示词（不管开关开没开，安全兜底）。
                 if zhuo_memory::vault::perspective_of(line) == Some("瞒") {
                     continue;
@@ -268,7 +278,8 @@ pub fn entity_block_with(
             }
         }
         // B1：话中只进提示词、永远是「说过，未证实」，且必须排在记忆之后。
-        if include_claims {
+        // 弱命中只给定位，不展开话中。
+        if include_claims && !weak {
             for line in zhuo_memory::vault::split_claims(&text).iter().take(4) {
                 body.push_str("（说过，未证实）");
                 body.push_str("- ");
@@ -279,7 +290,12 @@ pub fn entity_block_with(
         if body.trim().is_empty() {
             continue;
         }
-        let block = format!("### {name}（{category}）\n{body}");
+        let block = if weak {
+            any_weak = true;
+            format!("### {name}（{category}·略）\n{body}")
+        } else {
+            format!("### {name}（{category}）\n{body}")
+        };
         let len = block.chars().count();
         if used + len > max_chars {
             break;
@@ -290,6 +306,9 @@ pub fn entity_block_with(
     }
     if used == 0 {
         return None;
+    }
+    if any_weak {
+        out.push_str("（标「略」的只给一句话定位，追问这个名字可展开详情）\n");
     }
     tracing::debug!("[retrieval] 实体档案注入 {book}: {}", picked.join("、"));
     Some(out)
@@ -537,11 +556,50 @@ mod tests {
             .append_entity_claim(book, "角色", "苏菲", "[话] 苏菲 说 会回来 #角色")
             .unwrap();
 
-        let off = entity_block_with(&vault, book, "苏菲会回来吗？", 2, 800, false).unwrap();
+        let off = entity_block_with(&vault, book, "苏菲会回来吗？", 2, 800, false, false).unwrap();
         assert!(!off.contains("会回来"), "关着时不注入话中：{off}");
-        let on = entity_block_with(&vault, book, "苏菲会回来吗？", 2, 800, true).unwrap();
+        let on = entity_block_with(&vault, book, "苏菲会回来吗？", 2, 800, true, false).unwrap();
         assert!(on.contains("（说过，未证实）"), "{on}");
         assert!(on.contains("[话] 苏菲 说 会回来"), "{on}");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// 借鉴 EverOS 渐进式披露：点名的实体给全文，擦边命中的只给一句话定位 + 「略」。
+    #[test]
+    fn disclosure_gives_full_for_named_and_locator_for_weak() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_lore_disclosure_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::vault::Vault::new(&p);
+        vault.ensure().unwrap();
+        let book = "披露测试";
+        let dir = vault.book_dir(book).join("角色");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 直接写多行记忆笔记，确保强/弱实体都有 5 行可裁。
+        let sufei = "---\ntype: entity\n---\n\n## 记忆\n- [身份] 苏菲 是 学徒第0条 #角色\n- [身份] 苏菲 是 学徒第1条 #角色\n- [身份] 苏菲 是 学徒第2条 #角色\n- [身份] 苏菲 是 学徒第3条 #角色\n- [身份] 苏菲 是 学徒第4条 #角色\n";
+        let weier = "---\ntype: entity\n---\n\n## 记忆\n- [关系] 维尔 认识 苏菲第0条 #角色\n- [关系] 维尔 认识 苏菲第1条 #角色\n- [关系] 维尔 认识 苏菲第2条 #角色\n- [关系] 维尔 认识 苏菲第3条 #角色\n- [关系] 维尔 认识 苏菲第4条 #角色\n";
+        std::fs::write(dir.join("苏菲.md"), sufei).unwrap();
+        std::fs::write(dir.join("维尔.md"), weier).unwrap();
+
+        let ask = "苏菲最近怎么样？";
+        // 关着：苏菲被点名（score≥6）、维尔擦边（score<6），两者都给全文。
+        let off = entity_block_with(&vault, book, ask, 4, 1600, false, false).unwrap();
+        assert!(off.contains("苏菲（角色）"), "{off}");
+        assert!(off.contains("维尔 认识 苏菲第4条"), "关着时弱实体也给全文：{off}");
+        // 开着：苏菲全文（5 条），维尔只给一句话定位（标「略」）。
+        let on = entity_block_with(&vault, book, ask, 4, 1600, false, true).unwrap();
+        assert!(on.contains("苏菲（角色）"), "点名实体给全文：{on}");
+        assert!(on.contains("苏菲 是 学徒第4条"), "点名实体保留全部记忆：{on}");
+        assert!(on.contains("维尔（角色·略）"), "擦边实体只给定位：{on}");
+        assert!(on.contains("追问这个名字可展开详情"), "{on}");
+        assert!(!on.contains("维尔 认识 苏菲第1条"), "弱命中只给一句话：{on}");
+        // 披露版整体更短（省 token）。
+        assert!(
+            on.chars().count() < off.chars().count(),
+            "披露应更省字符 on={} off={}",
+            on.chars().count(),
+            off.chars().count()
+        );
         let _ = std::fs::remove_dir_all(&p);
     }
 }

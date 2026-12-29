@@ -195,3 +195,30 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v2/memory/search -
 | `crates/zhuo-server/src/services/context/assembly.rs` | `merge_context` 多接一段【久远旧事】，跟背景块同一节奏 |
 | `crates/zhuo-server/src/services/context/generate.rs` | 落库成功后把这轮塞进缓冲（regenerate 不推） |
 | `crates/zhuo-server/src/services/context/persist.rs` | 后台搬运末尾 flush；即使没配提取模型也照跑 |
+
+## 9. 不接它的代码，也抄了它三个设计点（2026-12-29）
+
+上面第 1–8 节是「把 EverOS 当旁挂服务接进来」。除此之外，EverOS 作为同路线的高星开源项目，
+有三个设计点值得直接融进 酌 自己的 Rust 架构——**不依赖 EverOS 服务在不在跑**：
+
+1. **沉淀「叙事规则与文风偏好」（已落地，`ZHUO_STYLE`，默认关）**
+   EverOS 不只记事实，还会从历史里提炼可复用的偏好写成 SKILL.md。酌 的做法：整理时让模型
+   多吐一个 `style` 数组，把玩家反复纠正的写作要求（「别用翻译腔」「多写环境氛围」「少替主角
+   做决定」）提炼成 ≤20 字的偏好陈述，去重、拦掉身体过程词与 prompt 回声后，只增不删追加进
+   书库 `设定/偏好.md`（`vault::append_preferences`）。D5 偏好块每轮读它注进提示词，于是这些
+   要求被持续记住，且随时能在 Obsidian 里改一行就开关。载体见《架构方案.md》§3.4 增1。
+
+2. **渐进式披露省 token（已落地，`ZHUO_DISCLOSURE`，默认关）**
+   EverOS 召回时很克制，先给目录/摘要索引，需要细节再按需读段落。酌 的做法：实体档案按命中
+   分强弱——问句直接点名的（score≥6）照旧给 ≤8 行全文，只是擦边命中的（score<6）只给一句话
+   定位 + 标题标「略」，弱命中不展开话中，块尾附「追问这个名字可展开详情」。模型下一轮真问到
+   这个名字时命中变强、自然展开全文。既保住前缀缓存命中，又撑得起超长篇 RP。载体见 §3.4 增2。
+
+3. **双向目录互通（零代码，纯文件层面）**
+   因为大家都是纯 Markdown + Obsidian 友好，**不需要写一行 API 对接代码**。本机若同时用着
+   EverOS 和 酌，只需在 Obsidian 里把两者指向同一个 Vault 下的不同子目录，或用双链互相引用，
+   两套系统就在文件系统层面天然共享知识，各自管好自己的索引。酌 的书库目录（A2：角色/地点/
+   道具/事件/设定/摘要）本来就能被 Obsidian 直接打开，EverOS 的落地物
+   （`~/.everos/<app>/<project>/users/<id>/…`）也是 Markdown，互引即可。
+
+前两点是默认关的新开关，关着时提示词、解析、注入与基线逐字节不变；第三点连开关都不需要。

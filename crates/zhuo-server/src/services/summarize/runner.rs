@@ -13,8 +13,8 @@ use super::card::{
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{
     claim_split_enabled, extract_prompt_with_all_features, perspective_enabled, quote_lines,
-    recap_prompt, relations_enabled, rules_enabled, threads_enabled, world_delta_enabled,
-    EXTRACT_SYSTEM_LEGACY,
+    recap_prompt, relations_enabled, rules_enabled, style_enabled, threads_enabled,
+    world_delta_enabled, EXTRACT_SYSTEM_LEGACY,
 };
 use super::recap::{clean_recap, looks_like_transcript};
 use super::summary::extract_summary;
@@ -177,6 +177,7 @@ pub async fn run_extraction(
     let perspective_on = perspective_enabled();
     let world_on = world_delta_enabled();
     let rules_on = rules_enabled();
+    let style_on = style_enabled();
     let segmenter_on = crate::config::env_truthy(crate::config::ENV_SEGMENTER);
     let predictor_on = crate::config::env_truthy(crate::config::ENV_PREDICTOR);
     let segments: Vec<Vec<(i64, zhuo_llm::Msg)>> = if segmenter_on && snapshot.len() >= 8 {
@@ -268,6 +269,7 @@ pub async fn run_extraction(
     let mut relations: Vec<RelationDraft> = Vec::new();
     let mut worlds: Vec<WorldDraft> = Vec::new();
     let mut rules: Vec<RuleDraft> = Vec::new();
+    let mut styles: Vec<String> = Vec::new();
     let mut recaps: Vec<String> = Vec::new();
     let mut saw_any = false;
     for (seg_idx, seg) in segments.iter().enumerate() {
@@ -288,6 +290,7 @@ pub async fn run_extraction(
             perspective_on,
             world_on,
             rules_on,
+            style_on,
         );
         // 只有第一段遵守「安静 6 秒」：同一批的后续段之间本来就没有新聊天
         let first_wait = if seg_idx == 0 {
@@ -306,6 +309,7 @@ pub async fn run_extraction(
             perspective_on,
             world_on,
             rules_on,
+            style_on,
         ) {
             Some(parsed) => {
                 report_card_quality(card, &parsed);
@@ -315,6 +319,7 @@ pub async fn run_extraction(
                     && parsed.relations.is_empty()
                     && parsed.worlds.is_empty()
                     && parsed.rules.is_empty()
+                    && parsed.style.is_empty()
                 {
                     // 空段是合法结果：这段没有值得记的事
                     continue;
@@ -336,6 +341,7 @@ pub async fn run_extraction(
                     zhuo_memory::relation_pair_key(&x.a, &x.b)
                 });
                 merge_unique(&mut rules, parsed.rules, |x| format!("{}|{}", x.if_, x.then_));
+                merge_unique(&mut styles, parsed.style, |x| x.clone());
                 if !parsed.recap.trim().is_empty() {
                     recaps.push(parsed.recap);
                 }
@@ -477,6 +483,13 @@ pub async fn run_extraction(
             .collect();
         if let Err(e) = st.hub.vault().append_rules(&book, &pairs) {
             tracing::warn!("[summarize] 规则落盘失败(已跳过): {e:#}");
+        }
+    }
+    // 文风偏好（借鉴 EverOS）：开关打开时把本轮玩家写作要求追加进 `设定/偏好.md`（只增不删）。
+    // D5 偏好块每轮读它注进提示词，于是「别用翻译腔」这类要求会被持续记住。
+    if style_on && !styles.is_empty() {
+        if let Err(e) = st.hub.vault().append_preferences(&book, &styles) {
+            tracing::warn!("[summarize] 文风偏好落盘失败(已跳过): {e:#}");
         }
     }
     // C7/C8 卷账：开关打开时，正文或关系变了就重建图与卷报告（毫秒级）。

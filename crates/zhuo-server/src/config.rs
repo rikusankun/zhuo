@@ -45,6 +45,14 @@ pub(crate) const ENV_PREDICTOR: &str = "ZHUO_PREDICTOR";
 /// 规则通道（D1 第五路）：提取 `rules` 写 `设定/规则.md`，聊天时消息命中条件词才注入【规则】块。默认关。
 pub(crate) const ENV_RULES: &str = "ZHUO_RULES";
 
+/// 文风偏好（借鉴 EverOS SKILL.md）：提取玩家对叙事/文风的持久偏好（如「不要翻译腔」
+/// 「多描写环境氛围、少替主角做决定」）写 `设定/偏好.md`，由 D5 常驻注入。默认关。
+pub(crate) const ENV_STYLE: &str = "ZHUO_STYLE";
+
+/// 渐进式披露（借鉴 EverOS）：实体档案两段式——没被点名的弱命中笔记只给一句话定位，
+/// 点名才展开全文事实，省 token 又保 KV 缓存。默认关。
+pub(crate) const ENV_DISCLOSURE: &str = "ZHUO_DISCLOSURE";
+
 /// 清道夫（C9）：总开关，默认关。打开后按四旋钮裁会话库里的旧历史，书库文件不动。
 pub(crate) const ENV_JANITOR: &str = "ZHUO_JANITOR";
 

@@ -2182,6 +2182,39 @@ impl Vault {
         Ok(path)
     }
 
+    /// 追加玩家文风/叙事偏好到 `设定/偏好.md`（只增不删，同一条不重复写）。
+    ///
+    /// 借鉴 EverOS 的 SKILL.md 理念：把玩家反复修正的写作偏好沉淀成可开关的规则。
+    /// 每行 `- 偏好内容`，由 D5（`ZHUO_PREFERENCES`）常驻注入【偏好】块。
+    /// 文件即真相：Obsidian 里删掉某一行，下一轮就不再带它。
+    pub fn append_preferences(&self, book: &str, prefs: &[String]) -> Result<PathBuf> {
+        let dir = self.book_dir(book).join("设定");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("偏好.md");
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        if !text.trim().is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let mut changed = false;
+        for pref in prefs {
+            let pref = pref.trim();
+            if pref.is_empty() {
+                continue;
+            }
+            let line = format!("- {pref}");
+            if text.lines().any(|l| l.trim() == line) {
+                continue;
+            }
+            text.push_str(&line);
+            text.push('\n');
+            changed = true;
+        }
+        if changed {
+            write_atomic(&path, text.as_bytes())?;
+        }
+        Ok(path)
+    }
+
     // ---------- 目录结构迁移：纯标题目录 → 标题_会话id ----------
 
     /// 把旧的纯标题目录搬到新键上。

@@ -297,7 +297,7 @@ mod tests {
             })
             .to_string();
             let parsed = super::super::card::parse_card_with_everything(
-                &raw, transcript, &known, false, false, false, false, false, false,
+                &raw, transcript, &known, false, false, false, false, false, false, false,
             );
             let parsed = parsed.unwrap_or_else(|| panic!("第 {i} 次解析失败: {raw}"));
             assert_eq!(parsed.facts.len(), 1, "第 {i} 次事实条数");
