@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/gzip-assets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/persona-store.test.ts",
     "backend": "node scripts/run-backend.mjs",

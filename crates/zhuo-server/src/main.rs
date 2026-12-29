@@ -54,7 +54,7 @@ mod prompt_tests;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -267,9 +267,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/evolve", post(routes::evolve_notes))
         .route("/api/vault/import", post(routes::import_vault))
         // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
-        .fallback(move |uri: Uri| {
+        .fallback(move |req: Request<Body>| {
             let root = spa_root.clone();
-            async move { static_files::serve(root.as_deref(), uri.path()).await }
+            async move {
+                static_files::serve(root.as_deref(), req.uri().path(), req.headers()).await
+            }
         })
         .layer(middleware::from_fn_with_state(
             CorsAllow::for_port(port),
