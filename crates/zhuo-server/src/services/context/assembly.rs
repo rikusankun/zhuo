@@ -179,6 +179,14 @@ pub fn build_with(
         everos,
         hits_block,
     );
+    // D5【偏好】常驻块：不跟背景节奏走，每轮都带（开关关/书里没写就是 None）。
+    // 排在最前面，后面拼不拼背景都不影响它的前缀；内容只在 `偏好.md` 变时才变，
+    // 所以它不吃前缀缓存。
+    let retrieval = match (view.preferences.as_deref(), retrieval) {
+        (Some(pref), Some(retr)) => Some(format!("{pref}\n{retr}")),
+        (Some(pref), None) => Some(pref.to_string()),
+        (None, retr) => retr,
+    };
 
     let messages = assemble_rag_messages_with_budget(
         &system,
@@ -259,7 +267,8 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
     if ctx.is_empty() {
         return Vec::new();
     }
-    const MARKERS: [(&str, &str); 7] = [
+    const MARKERS: [(&str, &str); 8] = [
+        ("【偏好】", "偏好"),
         ("【前情提要】", "前情提要"),
         ("【实体档案】", "实体档案"),
         ("【未完的事】", "未完的事"),
@@ -281,6 +290,35 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
             continue;
         }
         match *label {
+            // D5 偏好：每条 `- …` 是一个条目
+            "偏好" => {
+                let mut any = false;
+                for line in segment.lines().skip(1) {
+                    let line = line.trim();
+                    let Some(rest) = line.strip_prefix("- ") else {
+                        continue;
+                    };
+                    let rest = rest.trim();
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: format!("pref:{}", zhuo_memory::normalized_key(rest)),
+                        title: rest.to_string(),
+                        chars: line.chars().count(),
+                    });
+                    any = true;
+                }
+                if !any {
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: "preferences".into(),
+                        title: "偏好".into(),
+                        chars: segment.chars().count(),
+                    });
+                }
+            }
             "前情提要" => ledger.push(InjectionEntry {
                 channel: label.to_string(),
                 hit_key: "recap".into(),
@@ -481,7 +519,8 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         let ctx = &last.content[..last.content.len() - tail.len()];
         push(&mut found, "本轮输入", input);
         if !ctx.is_empty() {
-            const MARKERS: [(&str, &str); 7] = [
+            const MARKERS: [(&str, &str); 8] = [
+                ("【偏好】", "偏好"),
                 ("【前情提要】", "前情提要"),
                 ("【实体档案】", "实体档案"),
                 ("【未完的事】", "未完的事"),
@@ -520,9 +559,10 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         push(&mut found, "本轮输入（含背景）", last.content.as_str());
     }
 
-    const ORDER: [&str; 12] = [
+    const ORDER: [&str; 13] = [
         "系统提示",
         "角色状态",
+        "偏好",
         "前情提要",
         "实体档案",
         "未完的事",
@@ -834,6 +874,7 @@ mod tests {
             entity: entity.map(str::to_string),
             threads: None,
             relations: None,
+            preferences: None,
             everos: None,
             user_name: "旅人".into(),
         }
@@ -874,6 +915,42 @@ mod tests {
         assert!(
             !tail_user(&built.messages).contains("【前情提要】"),
             "非注入轮不该带背景块"
+        );
+    }
+
+    #[test]
+    fn preferences_are_resident_every_round() {
+        // 非注入轮（历史 7 条 + 长句）也照样带【偏好】——它是常驻块，不跟背景节奏走
+        let mut view = view_with(Some("她刚修好一只怀表。"), None, Vec::new());
+        view.history = (0..7)
+            .map(|_| Msg::user("一句正常长度的话，不短也不长"))
+            .collect();
+        view.preferences = Some("【偏好】\n- 回答要短\n- 用白话解释".into());
+        let built = build(
+            &view,
+            "外面下雨了吗，今天还要不要出门去钟表店看看",
+            Some(8192),
+        )
+        .expect("组装应成功");
+        let context = tail_user(&built.messages);
+        assert!(
+            context.contains("【偏好】\n- 回答要短\n- 用白话解释"),
+            "常驻偏好必须在背景段最前，实际：{context}"
+        );
+        assert!(
+            !context.contains("【前情提要】"),
+            "这一轮不该带背景块，但偏好必须在"
+        );
+
+        // 没写偏好时，提示词与引入前逐字节一致：任何位置都不出现【偏好】
+        let plain = view_with(None, None, Vec::new());
+        let built = build(&plain, "在吗", Some(8192)).expect("组装应成功");
+        assert!(
+            built
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("【偏好】")),
+            "偏好关着时不能留下任何痕迹"
         );
     }
 

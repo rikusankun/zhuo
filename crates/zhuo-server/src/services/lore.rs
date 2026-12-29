@@ -707,6 +707,61 @@ fn thread_line(t: &zhuo_memory::ThreadRow) -> String {
     line
 }
 
+/// D5：偏好块注入的标题。
+pub const PREFERENCES_BLOCK_HEAD: &str = "【偏好】";
+
+/// 【偏好】块的字数封顶：约 100 token（中文按 1 字 ≈ 0.7 token 估）。
+pub const PREFERENCES_MAX_CHARS: usize = 140;
+
+/// 【偏好】常驻块（D5）：开关读 `ZHUO_PREFERENCES`，默认关 → 永远返回 `None`。
+pub fn preferences_block(vault: &zhuo_memory::Vault, book: &str) -> Option<String> {
+    preferences_block_with(
+        vault,
+        book,
+        PREFERENCES_MAX_CHARS,
+        crate::config::env_truthy(crate::config::ENV_PREFERENCES),
+    )
+}
+
+/// 【偏好】常驻块（D5）：
+///
+/// - 读 `设定/偏好.md`（文件即真相，Obsidian 里改完下一轮生效）；
+/// - 只收 `- ` 开头的行，一行算一条偏好；
+/// - 只按整行切，超 [`PREFERENCES_MAX_CHARS`] 的行跳过；一条都没有返回 `None`。
+pub fn preferences_block_with(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    max_chars: usize,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled || book.trim().is_empty() || max_chars <= PREFERENCES_BLOCK_HEAD.chars().count() {
+        return None;
+    }
+    let path = vault.book_dir(book).join("设定").join("偏好.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return None;
+    };
+    let mut out = String::from(PREFERENCES_BLOCK_HEAD);
+    let mut added = 0usize;
+    for raw in text.lines() {
+        let line = raw.trim();
+        let Some(body) = line.strip_prefix("- ") else {
+            continue;
+        };
+        let body = body.trim();
+        if body.is_empty() {
+            continue;
+        }
+        if out.chars().count() + 1 + line.chars().count() > max_chars {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(line);
+        added += 1;
+    }
+    (added > 0).then_some(out)
+}
+
 #[cfg(test)]
 mod b3_thread_tests {
     use super::*;
@@ -863,6 +918,76 @@ mod b4_relation_tests {
         assert_eq!(cut.lines().count(), 2, "{cut}");
         assert!(cut.lines().all(|l| !l.ends_with('：') && l.chars().count() > 2), "{cut}");
         assert!(relations_block_with(&vault, book, "苏菲和陆山君还有林夏", head + 1, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+}
+
+#[cfg(test)]
+mod d5_preference_tests {
+    use super::*;
+
+    fn temp_vault(tag: &str) -> (zhuo_memory::Vault, std::path::PathBuf) {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_pref_lore_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        (vault, p)
+    }
+
+    fn write_pref_note(vault: &zhuo_memory::Vault, book: &str, text: &str) {
+        let dir = vault.book_dir(book).join("设定");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("偏好.md"), text).unwrap();
+    }
+
+    #[test]
+    fn off_by_default_returns_none() {
+        let (vault, p) = temp_vault("off");
+        write_pref_note(&vault, "书A", "- 回答要短\n");
+        assert!(preferences_block_with(&vault, "书A", PREFERENCES_MAX_CHARS, false).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn missing_note_returns_none() {
+        let (vault, p) = temp_vault("missing");
+        assert!(preferences_block_with(&vault, "书A", PREFERENCES_MAX_CHARS, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn collects_bullet_lines_only() {
+        let (vault, p) = temp_vault("bullets");
+        write_pref_note(
+            &vault,
+            "书A",
+            "---\ntype: entity\nname: 偏好\n---\n# 偏好\n## 记忆\n- 回答要短\n- 用白话解释\n正文段落不算偏好\n",
+        );
+        let block = preferences_block_with(&vault, "书A", PREFERENCES_MAX_CHARS, true).unwrap();
+        assert!(block.starts_with(PREFERENCES_BLOCK_HEAD));
+        assert!(block.contains("- 回答要短"));
+        assert!(block.contains("- 用白话解释"));
+        assert!(!block.contains("正文段落"), "{block}");
+        assert_eq!(block.lines().count(), 3, "{block}");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn whole_line_cuts_and_empty_is_none() {
+        let (vault, p) = temp_vault("cut");
+        write_pref_note(&vault, "书A", "- 第一条\n- 第二条\n- 第三条\n");
+        // 只放得下标题 + 一条
+        let head = PREFERENCES_BLOCK_HEAD.chars().count();
+        let one =
+            preferences_block_with(&vault, "书A", head + 1 + "- 第一条".chars().count(), true)
+                .unwrap();
+        assert_eq!(one.lines().count(), 2, "{one}");
+        // 一条都放不下
+        assert!(preferences_block_with(&vault, "书A", head + 1, true).is_none());
+        // 空文件也没有块
+        write_pref_note(&vault, "书A", "# 偏好\n");
+        assert!(preferences_block_with(&vault, "书A", PREFERENCES_MAX_CHARS, true).is_none());
         let _ = std::fs::remove_dir_all(&p);
     }
 }

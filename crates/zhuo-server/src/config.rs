@@ -30,6 +30,9 @@ pub(crate) const ENV_THREADS: &str = "ZHUO_THREADS";
 /// 关系账本（B4）：解析 `relations`、写 `事件/关系.md` + `relation_state` 表，并注入【关系】。默认关。
 pub(crate) const ENV_RELATIONS: &str = "ZHUO_RELATIONS";
 
+/// 偏好常驻（D5）：读 `设定/偏好.md` 每轮注入【偏好】块（约 100 token 封顶）。默认关。
+pub(crate) const ENV_PREFERENCES: &str = "ZHUO_PREFERENCES";
+
 /// 视角与秘密（B5）：事实可带 `p=知/信/瞒`，写进实体笔记 `[知]/[信]/[瞒]` 标签。默认关。
 pub(crate) const ENV_PERSPECTIVE: &str = "ZHUO_PERSPECTIVE";
 

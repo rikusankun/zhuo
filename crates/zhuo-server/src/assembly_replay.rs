@@ -164,6 +164,7 @@ fn view_for(card_name: &str, hits: Vec<PromptHit>) -> ChatView {
         entity: Some("【实体档案】苏菲(角色)\n年龄：17".into()),
         threads: None,
         relations: None,
+        preferences: None,
         everos: None,
         user_name: "旅人".into(),
     }

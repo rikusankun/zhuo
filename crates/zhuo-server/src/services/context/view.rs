@@ -41,6 +41,8 @@ pub struct ChatView {
     pub threads: Option<String>,
     /// 【关系】块（B4）：只在 `ZHUO_RELATIONS=1` 且句中同时出现这一对时才有。
     pub relations: Option<String>,
+    /// 【偏好】常驻块（D5）：只在 `ZHUO_PREFERENCES=1` 且 `设定/偏好.md` 里有条目时才有。
+    pub preferences: Option<String>,
     /// EverOS 旁挂检索回来的块。
     ///
     /// 在 `view::load` 里永远是 `None`——它要发 HTTP，而这里是同步的文件读。
@@ -179,6 +181,13 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     } else {
         lore::relations_block(&st.hub.vault(), &book_title, &req.message, 800)
     };
+    // D5：偏好是「常驻」块——每轮都带，不跟背景块节奏走；开关默认关，恒 None 时
+    // 与引入前逐字节一致。
+    let preferences = if book_title.trim().is_empty() {
+        None
+    } else {
+        lore::preferences_block(&st.hub.vault(), &book_title)
+    };
 
     let overrides = with_memory(st, |mem| {
         mem.get_setting(&format!("card_overrides:{}", card.id))
@@ -312,6 +321,7 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         entity,
         threads,
         relations,
+        preferences,
         everos: None,
         user_name,
     })
