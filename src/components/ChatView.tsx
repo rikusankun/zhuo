@@ -2,6 +2,7 @@ import React from 'react';
 import { Bot, Check, Copy, History, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import type { Card, Message } from '../api/client';
 import { usePersona } from '../hooks/useConnectionContext';
+import ErrorBoundary from './ErrorBoundary';
 
 export type ChatViewProps = {
   messages: Message[];
@@ -145,6 +146,22 @@ const MessageRow = React.memo(function MessageRow({
   );
 });
 
+/** 一条消息渲染崩了，只占掉这一条的位置，不拖垮整页（数据还在库里） */
+function BrokenMessage({ partnerName }: { partnerName: string }) {
+  return (
+    <article className="message assistant">
+      <span className="avatar">{initials(partnerName)}</span>
+      <div className="message-body">
+        <div className="message-meta">
+          <strong>{partnerName}</strong>
+          <span>角色</span>
+        </div>
+        <div className="message-content broken-msg">这条消息渲染出错了（内容还在库里，刷新可恢复）。</div>
+      </div>
+    </article>
+  );
+}
+
 export function ChatView({
   messages,
   card,
@@ -234,26 +251,27 @@ export function ChatView({
         // 已经开始流入文字：占位气泡让位给下面的流式气泡，避免出现两个空壳
         if (busy && isLast && !m.content && m.role === 'assistant' && streaming) return null;
         return (
-          <MessageRow
-            key={m.id ?? `live-${i}`}
-            message={m}
-            index={i}
-            isLast={isLast}
-            isEditing={editing?.index === i}
-            draft={editing?.index === i ? editing.draft : ''}
-            partnerName={partnerName}
-            personaName={persona.name}
-            oldVersions={m.id ? swipeCount(m.id) : 0}
-            busy={busy}
-            loading={loading}
-            regenerate={regenerate}
-            onStartEdit={startEdit}
-            onDraftChange={draftChange}
-            onCancelEdit={cancelEdit}
-            onCommitEdit={id => void saveEdit(id)}
-            onDelete={onDelete}
-            onSwipe={onSwipe}
-          />
+          <ErrorBoundary key={m.id ?? `live-${i}`} fallback={<BrokenMessage partnerName={partnerName} />}>
+            <MessageRow
+              message={m}
+              index={i}
+              isLast={isLast}
+              isEditing={editing?.index === i}
+              draft={editing?.index === i ? editing.draft : ''}
+              partnerName={partnerName}
+              personaName={persona.name}
+              oldVersions={m.id ? swipeCount(m.id) : 0}
+              busy={busy}
+              loading={loading}
+              regenerate={regenerate}
+              onStartEdit={startEdit}
+              onDraftChange={draftChange}
+              onCancelEdit={cancelEdit}
+              onCommitEdit={id => void saveEdit(id)}
+              onDelete={onDelete}
+              onSwipe={onSwipe}
+            />
+          </ErrorBoundary>
         );
       })}
 
