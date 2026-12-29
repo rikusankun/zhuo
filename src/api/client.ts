@@ -334,9 +334,16 @@ export const api = {
       signal: AbortSignal,
       extraHeaders?: Record<string, string>,
     ): Promise<ReadableStream<Uint8Array>> => {
+      const base = jsonBody('POST', input);
       const response = await fetch(
         '/api/chat',
-        { ...jsonBody('POST', input), headers: extraHeaders, signal },
+        {
+          ...base,
+          // extraHeaders 只能叠加，不能整个替换——否则丢 Content-Type，
+          // 后端 Json 提取器直接拒 415（E6 断线重连时就栽在这）。
+          headers: { ...(base.headers as Record<string, string>), ...extraHeaders },
+          signal,
+        },
       );
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status}`);
