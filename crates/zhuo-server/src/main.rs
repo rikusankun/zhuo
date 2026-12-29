@@ -59,6 +59,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Router};
+use std::future::IntoFuture;
 
 /// 允许跨域的来源：前端可能跑在 Vite（3020），也可能由本服务自己托管（同端口）。
 #[derive(Clone)]
@@ -312,7 +313,49 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    axum::serve(listener, app).await?;
+    // 优雅退出：Ctrl+C（Windows 控制台）或 SIGTERM（Unix）。信号一到停止接新连接，
+    // 给在途请求最多 8 秒收尾；超时强退——未完成的整理带着 jobs 租约，
+    // 下次启动由 startup_sync 认领补账，账不会丢。
+    async fn signal_fired() {
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("注册 SIGTERM 失败");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+
+    // axum 0.7 的 WithGracefulShutdown 只实现 IntoFuture 不实现 Future：
+    // .await 可以，但 pin!/select! 要的是真 Future，得先 .into_future()。
+    let serve = axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            signal_fired().await;
+            tracing::warn!("收到退出信号：停止接新请求，等在途工作收尾（最多 8 秒）");
+        })
+        .into_future();
+    tokio::pin!(serve);
+
+    let force_exit = async {
+        signal_fired().await;
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        tracing::warn!("等在途工作超 8 秒，强退；未完成的整理留着租约，下次启动认领补账");
+    };
+
+    tokio::select! {
+        res = &mut serve => match res {
+            Ok(()) => tracing::info!("在途工作已收尾，正常退出"),
+            Err(e) => return Err(e.into()),
+        },
+        _ = force_exit => {}
+    }
     Ok(())
 }
 
