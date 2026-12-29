@@ -39,6 +39,19 @@ pub struct ExtractedFact {
     pub created_at: String,
 }
 
+/// 清道夫四旋钮的判断依据（C9）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JanitorStats {
+    /// 库里一共有多少条没被软删的消息
+    pub total: usize,
+    /// 最大的消息 id
+    pub max_id: i64,
+    /// 还没被整理过的最小 id（= 已整理与未整理的分界线；None = 全部已整理）
+    pub first_unprocessed: Option<i64>,
+    /// 这条会话最后活跃时间（chat_meta.updated_at，`YYYY-MM-DD HH:MM:SS` 本地时间）
+    pub last_active: String,
+}
+
 pub struct ChatStore {
     pub(crate) conn: Connection,
 }
@@ -332,6 +345,73 @@ impl ChatStore {
             "UPDATE messages SET processed = 1
              WHERE processed = 0 AND is_deleted = 0 AND id <= ?1",
             [upto_id],
+        )?)
+    }
+
+    // ---------- 清道夫（C9） ----------
+
+    pub fn janitor_stats(&self) -> Result<JanitorStats> {
+        let (total, max_id) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM messages WHERE is_deleted = 0",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)?)),
+        )?;
+        let first_unprocessed: Option<i64> = self.conn.query_row(
+            "SELECT MIN(id) FROM messages WHERE processed = 0 AND is_deleted = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let last_active: String = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(updated_at, '') FROM chat_meta WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        Ok(JanitorStats {
+            total,
+            max_id,
+            first_unprocessed,
+            last_active,
+        })
+    }
+
+    /// 清道夫（C9）：数一数 `cutoff` 以内有多少条「已整理」的消息可裁（不真删）。
+    ///
+    /// 旋钮 ③「至少清多少」用它做判断：可删的不足就不动，断缓存比脏更贵。
+    pub fn prune_candidates(&self, cutoff: i64) -> Result<usize> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE processed = 1 AND is_deleted = 0 AND id <= ?1",
+            [cutoff],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    /// 清道夫旋钮 ④「不动谁」（C9）：最后活跃距今不足 `protect_secs` 秒就是「还在动」。
+    ///
+    /// 判断交给 SQLite 的 `datetime` 比较；时间串解析不了的会按字典序落在「未来」，
+    /// 同样算活跃——宁可不清，不可误删。
+    pub fn recently_active(&self, protect_secs: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(
+                 (SELECT updated_at FROM chat_meta WHERE id = 1)
+                 > datetime('now','localtime', printf('-%d seconds', ?1)), 1)",
+            [protect_secs],
+            |r| r.get::<_, i64>(0),
+        )? != 0)
+    }
+
+    /// 清道夫（C9）：删掉「已经整理过、且 id ≤ cutoff」的旧消息。
+    ///
+    /// 没整理过的消息永远不碰——那是还没搬进书库的原文，删了就是丢账。
+    /// 书库（Markdown）不在这里动，只裁会话库。
+    pub fn prune_messages(&self, cutoff: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM messages
+             WHERE processed = 1 AND is_deleted = 0 AND id <= ?1",
+            [cutoff],
         )?)
     }
 

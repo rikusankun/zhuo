@@ -171,6 +171,11 @@ fn env_flag(key: &str, default: bool) -> bool {
     }
 }
 
+/// H5 增量扫描：开机回灌只重扫 mtime/大小变过的正文文件（默认关，关了走全量）。
+pub(crate) fn incremental_import() -> bool {
+    env_flag("ZHUO_INCREMENTAL_IMPORT", false)
+}
+
 impl ServerState {
     pub fn from_env() -> Result<Self> {
         let layout = Layout::from_env_or_default();
@@ -239,6 +244,19 @@ impl ServerState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(card.to_string())
+    }
+
+    /// G2 仪表：正在进行的聊天请求数
+    pub fn inflight_chats(&self) -> usize {
+        self.inflight_chat.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// G2 仪表：正在整理的卡数（后台搬运的排队数）
+    pub fn extracting_now(&self) -> usize {
+        self.extracting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn extraction_guard(&self, card: &str) -> Option<ExtractionGuard> {

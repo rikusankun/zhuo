@@ -228,6 +228,15 @@ pub struct StartupSync {
 /// 否则回灌认不出任何会话，后面那步清理也就没依据了。
 pub fn startup_sync(st: &ServerState) -> StartupSync {
     let mut out = StartupSync::default();
+    // F3 开机补账：认领上次进程中断留下的 running 任务（卡超过一小时的回 pending）。
+    match {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        mem.reset_stale_extraction_jobs()
+    } {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(jobs = n, "开机补账：已认领上次中断的整理任务"),
+        Err(e) => tracing::warn!("[vault] 认领过期任务失败(已跳过): {e:#}"),
+    }
     // 索引空了 = 全局库被删过：先按 Markdown 重建索引
     match st.hub.list_chats(None) {
         Ok(chats) if chats.is_empty() => match st.hub.rebuild_chat_index_from_vault() {
@@ -246,7 +255,13 @@ pub fn startup_sync(st: &ServerState) -> StartupSync {
         Err(e) => tracing::warn!("[vault] 读会话索引失败(已跳过): {e:#}"),
     }
     // 先回灌：Markdown 里改过、加过的正文合并回索引
-    match st.hub.import_from_vault() {
+    // H5：开着增量扫描时只重扫指纹变过的文件（默认关，走全量）。
+    let import_result = if crate::state::incremental_import() {
+        st.hub.import_from_vault_incremental()
+    } else {
+        st.hub.import_from_vault()
+    };
+    match import_result {
         Ok(report) => {
             if report.changed() {
                 tracing::info!(
@@ -297,12 +312,51 @@ pub fn startup_sync(st: &ServerState) -> StartupSync {
         }
         Err(e) => tracing::warn!("[okm] 新鲜度体检失败(已跳过): {e:#}"),
     }
+    // C7/C8：图谱开关打开时，开机把没跟上章数的图补一遍（卷账）。
+    if crate::config::env_truthy(crate::config::ENV_GRAPH) {
+        match st.hub.vault().list_books() {
+            Ok(books) => {
+                for (book, _) in books {
+                    match st.hub.vault().rebuild_graph_if_stale(&book) {
+                        Ok(true) => tracing::info!(book, "开机补账：图/卷报告已重建"),
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!(book, "开机补账：图重建失败(已跳过): {e:#}"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("[graph] 列书失败(已跳过): {e:#}"),
+        }
+    }
+    // C9：清道夫开关打开时，开机先扫一遍会话库（按四旋钮裁旧历史，书库不动）。
+    {
+        let (chats, rows) = crate::services::janitor::sweep(st);
+        if chats > 0 {
+            tracing::info!(chats, rows, "开机补账：清道夫已裁旧历史（书库未动）");
+        }
+    }
     out
 }
 
 /// GET /api/vault —— 当前库位置与规模
 pub async fn get_vault(State(st): State<ServerState>) -> Response {
     ok_json(vault_info(&st))
+}
+
+/// GET /api/vault/janitor —— 手动扫一遍清道夫（C9），返回这轮裁了多少。
+///
+/// 开关关着时立即返回 enabled=false；开着时按四旋钮扫一遍全部会话。
+pub async fn janitor_vault(State(st): State<ServerState>) -> Response {
+    let enabled = crate::config::env_truthy(crate::config::ENV_JANITOR);
+    let (chats, rows) = crate::services::janitor::sweep(&st);
+    ok_json(json!({
+        "enabled": enabled,
+        "pruned_chats": chats,
+        "pruned_rows": rows,
+        "when": crate::config::env_usize_or(crate::config::ENV_JANITOR_WHEN, 4000),
+        "keep": crate::config::env_usize_or(crate::config::ENV_JANITOR_KEEP, 2000),
+        "min_free": crate::config::env_usize_or(crate::config::ENV_JANITOR_MIN_FREE, 200),
+        "protect_secs": crate::config::env_usize_or(crate::config::ENV_JANITOR_PROTECT_SECS, 600),
+    }))
 }
 
 /// PUT /api/vault { path } —— 切换库位置（空 = 默认）

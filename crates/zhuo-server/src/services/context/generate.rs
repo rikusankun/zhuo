@@ -334,6 +334,8 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                         .to_string(),
                 );
                 if let Some(u) = usage {
+                    // G2：进程级计数，/metrics 拿去报总量
+                    crate::metrics::add_usage(&u);
                     let _ = tx.send(serde_json::json!({ "usage": u }).to_string());
                 }
 

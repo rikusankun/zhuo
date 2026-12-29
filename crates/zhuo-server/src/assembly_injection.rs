@@ -90,6 +90,8 @@ fn view(history: Vec<Msg>) -> ChatView {
         threads: None,
         relations: None,
         preferences: None,
+        graph: None,
+        rules: None,
         everos: None,
         user_name: "旅人".into(),
     }

@@ -332,10 +332,11 @@ export const api = {
     stream: async (
       input: ChatInput,
       signal: AbortSignal,
+      extraHeaders?: Record<string, string>,
     ): Promise<ReadableStream<Uint8Array>> => {
       const response = await fetch(
         '/api/chat',
-        { ...jsonBody('POST', input), signal },
+        { ...jsonBody('POST', input), headers: extraHeaders, signal },
       );
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status}`);

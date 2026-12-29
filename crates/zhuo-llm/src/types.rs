@@ -42,6 +42,9 @@ pub struct Usage {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    /// 上游明确报告的缓存命中（OpenAI 风格的 `prompt_tokens_details.cached_tokens`）。
+    /// 不报就是 None，不猜。
+    pub cached_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

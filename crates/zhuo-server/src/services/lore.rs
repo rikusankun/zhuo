@@ -762,6 +762,193 @@ pub fn preferences_block_with(
     (added > 0).then_some(out)
 }
 
+/// D1：规则块注入的标题。
+pub const RULES_BLOCK_HEAD: &str = "【规则】";
+
+/// 【规则】块的字数封顶：2 条规则封顶，超了就按顺序截。
+pub const RULES_MAX_CHARS: usize = 200;
+
+/// 【规则】块（D1 第五路）：开关读 `ZHUO_RULES`，默认关 → 永远返回 `None`。
+pub fn rules_block(vault: &zhuo_memory::Vault, book: &str, message: &str) -> Option<String> {
+    rules_block_with(
+        vault,
+        book,
+        message,
+        RULES_MAX_CHARS,
+        crate::config::env_truthy(crate::config::ENV_RULES),
+    )
+}
+
+/// 【规则】块（D1）：
+///
+/// - 读 `设定/规则.md`（文件即真相，Obsidian 里删一行下一轮就不带）；
+/// - 只带「条件被这轮消息命中」的规则——规则是触发器，不是背景；
+/// - 只按整行切，最多 2 条，超 [`RULES_MAX_CHARS`] 就停；一条都没命中返回 `None`。
+pub fn rules_block_with(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    message: &str,
+    max_chars: usize,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled || book.trim().is_empty() || message.trim().is_empty() {
+        return None;
+    }
+    if max_chars <= RULES_BLOCK_HEAD.chars().count() {
+        return None;
+    }
+    let path = vault.book_dir(book).join("设定").join("规则.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return None;
+    };
+    let mut out = String::from(RULES_BLOCK_HEAD);
+    let mut added = 0usize;
+    for raw in text.lines() {
+        let line = raw.trim();
+        let Some(body) = line.strip_prefix("- 如果 ") else {
+            continue;
+        };
+        // 条件 = 「→」之前的部分
+        let Some((cond, _)) = body.split_once('→') else {
+            continue;
+        };
+        let cond = cond.trim();
+        if cond.is_empty() || !condition_hits_message(cond, message) {
+            continue;
+        }
+        if added >= 2 {
+            break;
+        }
+        if out.chars().count() + 1 + line.chars().count() > max_chars {
+            break;
+        }
+        out.push('\n');
+        out.push_str(line);
+        added += 1;
+    }
+    (added > 0).then_some(out)
+}
+
+/// 条件命中判定（D1，检索侧）：整句出现、切词出现、或 2 字滑动窗口出现
+/// 任中其一即命中——中文没有分词，2 字窗口就是最粗的词。
+fn condition_hits_message(cond: &str, message: &str) -> bool {
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if message.contains(trimmed) {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+    if tokens.iter().any(|t| message.contains(t)) {
+        return true;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    chars.windows(2).any(|w| {
+        let s: String = w.iter().collect();
+        message.contains(&s)
+    })
+}
+
+/// D1·图：图谱块注入的标题。
+pub const GRAPH_BLOCK_HEAD: &str = "【图谱】";
+
+/// 【图谱】块（C7/C8/D1·图）：开关读 `ZHUO_GRAPH`，默认关 → 永远返回 `None`。
+///
+/// 只读 `.zhuo-graph.json`（整理和开机时重建），不在这里写盘：
+/// 快照还没有就等下一轮整理，聊天的读路径不做写。
+pub fn graph_block(vault: &zhuo_memory::Vault, book: &str, message: &str) -> Option<String> {
+    graph_block_with(
+        vault,
+        book,
+        message,
+        800,
+        crate::config::env_truthy(crate::config::ENV_GRAPH),
+    )
+}
+
+/// 【图谱】块：找消息里提到的实体（长名字优先，最多 3 个），
+/// 每个实体列它连着的边（最多 2 条、去重），整行切、超 800 字预算就停。
+pub fn graph_block_with(
+    vault: &zhuo_memory::Vault,
+    book: &str,
+    message: &str,
+    max_chars: usize,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled || book.trim().is_empty() || max_chars <= GRAPH_BLOCK_HEAD.chars().count() {
+        return None;
+    }
+    let snap = vault.read_graph(book)?;
+    // 消息里提到的实体，长名字优先（先命中全名再命中简称）
+    let mut mentioned: Vec<String> = snap
+        .nodes
+        .iter()
+        .filter(|n| message.contains(n.as_str()))
+        .cloned()
+        .collect();
+    if mentioned.is_empty() {
+        return None;
+    }
+    mentioned.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    mentioned.truncate(3);
+    let rels = vault.read_relations(book);
+    let mut out = String::from(GRAPH_BLOCK_HEAD);
+    let mut added = 0usize;
+    let mut seen: Vec<(String, String)> = Vec::new();
+    'outer: for name in &mentioned {
+        let mut lines = 0usize;
+        for e in snap
+            .edges
+            .iter()
+            .filter(|e| &e.a == name || &e.b == name)
+        {
+            if lines >= 2 {
+                continue 'outer;
+            }
+            let other = if &e.a == name { &e.b } else { &e.a };
+            let pair = if name < other {
+                (name.clone(), other.clone())
+            } else {
+                (other.clone(), name.clone())
+            };
+            if seen.contains(&pair) {
+                continue;
+            }
+            let mut line = format!("- {name} — {other}");
+            if e.kind == "关系" {
+                if let Some(r) = rels.iter().find(|r| {
+                    (r.a == *name && r.b == *other) || (r.a == *other && r.b == *name)
+                }) {
+                    let words = r
+                        .descriptors
+                        .iter()
+                        .map(|w| format!("{} {}", w.word, w.level))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    if !words.is_empty() {
+                        line.push_str(&format!("（{words}）"));
+                    }
+                }
+            } else {
+                line.push_str(&format!("（{}）", e.src));
+            }
+            if out.chars().count() + 1 + line.chars().count() > max_chars {
+                continue;
+            }
+            out.push('\n');
+            out.push_str(&line);
+            seen.push(pair);
+            lines += 1;
+            added += 1;
+        }
+    }
+    (added > 0).then_some(out)
+}
+
 #[cfg(test)]
 mod b3_thread_tests {
     use super::*;
@@ -988,6 +1175,96 @@ mod d5_preference_tests {
         // 空文件也没有块
         write_pref_note(&vault, "书A", "# 偏好\n");
         assert!(preferences_block_with(&vault, "书A", PREFERENCES_MAX_CHARS, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+}
+
+#[cfg(test)]
+mod d1_graph_tests {
+    use super::*;
+
+    fn temp_vault(tag: &str) -> (zhuo_memory::Vault, std::path::PathBuf) {
+        let mut p = std::env::temp_dir();
+        p.push(format!("zhuo_graph_lore_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let vault = zhuo_memory::Vault::new(&p);
+        vault.ensure().unwrap();
+        (vault, p)
+    }
+
+    fn build_book(vault: &zhuo_memory::Vault, book: &str) {
+        vault
+            .append_entity_fact(book, "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+            .unwrap();
+        vault
+            .append_entity_fact(book, "角色", "陆山君", "[身份] 陆山君 是 剑修 #角色")
+            .unwrap();
+        vault
+            .append_relation(book, "苏菲", "陆山君", &[("信任".into(), "高".into())], "2026-12-29")
+            .unwrap();
+        let body_dir = vault.book_dir(book).join("正文");
+        std::fs::create_dir_all(&body_dir).unwrap();
+        let body = format!(
+            "---\ntype: chat\nbook: \"{book}\"\ncard: \"苏菲\"\nrelations:\n  relates_to: [\"[[陆山君]]\"]\n---\n\n# 第一卷\n"
+        );
+        std::fs::write(body_dir.join("卷1.md"), body).unwrap();
+        vault.rebuild_graph(book).unwrap();
+    }
+
+    #[test]
+    fn graph_block_is_opt_in_and_follows_message() {
+        let (vault, p) = temp_vault("g1");
+        build_book(&vault, "书A");
+        assert!(
+            graph_block_with(&vault, "书A", "苏菲", 800, false).is_none(),
+            "关着必须没有"
+        );
+        let block = graph_block_with(&vault, "书A", "苏菲今天怎么样", 800, true).unwrap();
+        assert!(block.starts_with("【图谱】"), "{block}");
+        assert!(block.contains("苏菲"), "{block}");
+        assert!(block.contains("陆山君"), "{block}");
+        // 关系账本的词带上（信任 高）
+        assert!(block.contains("信任"), "{block}");
+        // 没提到实体就没有块；没有快照的书也没有块
+        assert!(graph_block_with(&vault, "书A", "今天天气不错", 800, true).is_none());
+        assert!(graph_block_with(&vault, "没这本书", "苏菲", 800, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn graph_block_respects_budget_whole_lines() {
+        let (vault, p) = temp_vault("g2");
+        build_book(&vault, "书A");
+        let head = GRAPH_BLOCK_HEAD.chars().count();
+        assert!(graph_block_with(&vault, "书A", "苏菲", head + 1, true).is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn rules_block_only_fires_when_condition_hits_message() {
+        let (vault, p) = temp_vault("r1");
+        let book = "书A";
+        vault
+            .append_rules(
+                book,
+                &[
+                    ("苏菲提到妹妹".into(), "她变得沉默".into()),
+                    ("雪夜里".into(), "气温骤降".into()),
+                ],
+            )
+            .unwrap();
+        // 开关关：永远不注入
+        assert!(rules_block_with(&vault, book, "苏菲提到妹妹了", 800, false).is_none());
+        // 没踩条件：不注入
+        assert!(rules_block_with(&vault, book, "今天天气不错", 800, true).is_none());
+        // 踩到「妹妹」：只带命中那条，最多 2 条
+        let block = rules_block_with(&vault, book, "你妹妹最近怎么样", 800, true).unwrap();
+        assert!(block.starts_with(RULES_BLOCK_HEAD), "{block}");
+        assert!(block.contains("苏菲提到妹妹 → 她变得沉默"), "{block}");
+        assert!(!block.contains("气温骤降"), "没踩到的规则不该带：{block}");
+        // 预算卡在标题内：没有
+        let head = RULES_BLOCK_HEAD.chars().count();
+        assert!(rules_block_with(&vault, book, "妹妹", head + 1, true).is_none());
         let _ = std::fs::remove_dir_all(&p);
     }
 }

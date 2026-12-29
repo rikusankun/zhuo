@@ -11,6 +11,7 @@
 //! - [`recap`]：前情提要清洗与复读判定
 //! - [`prompts`]：提取 / 提要提示词与消息组装
 //! - [`model`]：模型调用、聊天优先调度与超时
+//! - [`segment`]：C2 语义切段 / C3 先猜再比
 //! - [`runner`]：提取与提要领业务编排
 
 mod card;
@@ -18,6 +19,7 @@ mod model;
 mod prompts;
 pub(crate) mod recap;
 mod runner;
+mod segment;
 mod summary;
 
 pub use card::{parse_card, render_card, Card, Fact};

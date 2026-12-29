@@ -543,13 +543,15 @@ impl StoreHub {
         }
     }
 
-    /// 前情提要落进 Markdown：`<书>/摘要/提要.md`。失败只记日志，不影响聊天。
+    /// 前情提要落进 Markdown：`<书>/摘要/提要.md`（含 `## 分章` 小节，§5.1）。
+    /// 失败只记日志，不影响聊天。
     pub fn sync_vault_recap(&self, chat_id: &str) -> Result<()> {
-        let (title, summary) = self.with_chat(chat_id, |c| {
+        let (title, summary, chapters) = self.with_chat(chat_id, |c| {
             let meta = c.meta()?.context("chat 元数据缺失")?;
-            Ok((meta.chat_title, meta.summary))
+            let chapters = c.recent_chapters(i64::MAX as usize)?;
+            Ok((meta.chat_title, meta.summary, chapters))
         })?;
-        if summary.trim().is_empty() {
+        if summary.trim().is_empty() && chapters.is_empty() {
             return Ok(());
         }
         let (upto, updated) = self.with_chat(chat_id, |c| {
@@ -560,8 +562,14 @@ impl StoreHub {
                 last.map(|r| r.created_at.clone()).unwrap_or_default(),
             ))
         })?;
-        self.vault()
-            .write_summary(&title, chat_id, upto, &updated, &summary)?;
+        self.vault().write_summary_with_chapters(
+            &title,
+            chat_id,
+            upto,
+            &updated,
+            &summary,
+            &chapters,
+        )?;
         Ok(())
     }
 
@@ -587,12 +595,46 @@ impl StoreHub {
     /// 设定与实体笔记本来就是每轮直接读文件（文件即数据库），这里只结算
     /// 笔记账本：盘上没了的实体笔记记墓碑，下次提取不再重建。
     pub fn import_from_vault(&self) -> Result<ImportReport> {
+        self.import_from_vault_impl(false)
+    }
+
+    /// H5 增量扫描：只重扫指纹（mtime 毫秒 + 字节数）变过的正文文件。
+    /// 手动触发的 `/api/vault/import` 仍走全量 `import_from_vault`，这条只给开机回灌用。
+    pub fn import_from_vault_incremental(&self) -> Result<ImportReport> {
+        self.import_from_vault_impl(true)
+    }
+
+    fn import_from_vault_impl(&self, incremental: bool) -> Result<ImportReport> {
         let vault = self.vault();
         let files = vault.read_body_files()?;
         let records = self.list_chats(None)?;
         let mut report = ImportReport::default();
+        report.incremental = incremental;
+        // H5：上一次回灌的文件指纹。键=文件路径，值="mtime毫秒:字节数"。
+        let mut fps: HashMap<String, String> = if incremental {
+            self.global()
+                .get_setting("import_fp")?
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        // 盘上还活着的路径：保存指纹时只留这些，删掉的文件顺手清指纹
+        let alive: HashSet<String> = files
+            .iter()
+            .map(|f| f.path.to_string_lossy().to_string())
+            .collect();
         let mut touched_books: Vec<String> = Vec::new();
         for file in files {
+            let path_str = file.path.to_string_lossy().to_string();
+            let sig = format!("{}:{}", file.mtime_ms, file.size);
+            if incremental
+                && file.mtime_ms != 0
+                && fps.get(&path_str).map(String::as_str) == Some(sig.as_str())
+            {
+                report.stale_skipped += 1;
+                continue;
+            }
             // 两级兜底：先按 frontmatter 里的会话 id 认（最准），
             // 认不到再按新目录键认，最后才按旧目录名（纯标题）认。
             let target = records
@@ -632,6 +674,8 @@ impl StoreHub {
                     report.inserted += inserted;
                     report.updated += updated;
                     report.skipped += skipped;
+                    // 成功回灌就把指纹记下：全量回灌顺手更新基线，增量下次好比对
+                    fps.insert(path_str, sig);
                     if inserted > 0 || updated > 0 {
                         self.global().touch_chat(&chat.id)?;
                     }
@@ -643,10 +687,42 @@ impl StoreHub {
                 touched_books.push(book);
             }
         }
+        // 每次回灌都把指纹基线刷新一遍：全量回灌顺手记账，
+        // 增量回灌只认「这次盘上还活着」的文件（删掉的指纹顺手清掉）。
+        fps.retain(|k, _| alive.contains(k));
+        self.global()
+            .set_setting("import_fp", &serde_json::to_string(&fps)?)?;
         // 正文读不出内容（比如库里只有实体笔记）的书，也要结算笔记账本
         for (book, _) in vault.list_books().unwrap_or_default() {
             if !touched_books.contains(&book) {
                 touched_books.push(book);
+            }
+        }
+        // §5.1 分章提要文件化：chat.db 里的章空了、文件里有（删库重建过）时认回来。
+        for chat in &records {
+            let book = crate::vault::Vault::book_key(&chat.title, &chat.id);
+            let chapters = vault.read_chapters(&book);
+            if chapters.is_empty() {
+                continue;
+            }
+            match self.with_chat(&chat.id, |c| {
+                if !c.recent_chapters(1)?.is_empty() {
+                    return Ok(0usize);
+                }
+                let mut n = 0usize;
+                for (a, b, text) in &chapters {
+                    if c.append_chapter(*a, *b, text)?.is_some() {
+                        n += 1;
+                    }
+                }
+                Ok(n)
+            }) {
+                Ok(0) => {}
+                Ok(n) => {
+                    report.chapters_restored += n;
+                    tracing::info!(book, chapters = n, "分章提要已从文件认回库里");
+                }
+                Err(e) => report.failed.push(format!("{book}: 分章提要 {e:#}")),
             }
         }
         for book in touched_books {
@@ -1168,11 +1244,17 @@ pub struct ImportReport {
     pub deleted: Vec<String>,
     /// 墓碑被撤销的实体笔记（用户把文件放回来了）
     pub restored: Vec<String>,
+    /// §5.1 分章提要文件化：库里的章空了、从 `摘要/提要.md` 认回来的章数
+    pub chapters_restored: usize,
+    /// H5 增量扫描：指纹没变、直接跳过的文件数（全量扫描时恒为 0）
+    pub stale_skipped: usize,
+    /// H5 增量扫描：这次走的是不是增量模式
+    pub incremental: bool,
 }
 
 impl ImportReport {
     pub fn changed(&self) -> bool {
-        self.inserted > 0 || self.updated > 0
+        self.inserted > 0 || self.updated > 0 || self.chapters_restored > 0
     }
 }
 
@@ -1291,10 +1373,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
+    /// H5：增量扫描只看指纹——没动过的文件直接跳过，动过的才重扫。
+    #[test]
+    fn incremental_import_skips_unchanged_and_rescans_touched() {
+        let layout = temp_layout("incr_import");
+        let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
+        hub.create_chat("chat-a", "card-1", "甲").unwrap();
+        let book = crate::vault::Vault::book_key("甲", "chat-a");
+        let dir = hub.vault().book_dir(&book);
+        std::fs::create_dir_all(dir.join("正文")).unwrap();
+        let path = dir.join("正文").join("卷1.md");
+        std::fs::write(
+            &path,
+            format!(
+                "---\ntype: chat\nbook: \"{book}\"\nchat: \"chat-a\"\ntitle: \"甲\"\ncard: \"卡\"\n---\n\n# 甲\n\n<!-- id:1 role:user time:2026-12-29T10:00:00 -->\n\n你好\n"
+            ),
+        )
+        .unwrap();
+
+        // 第一遍全量：入库 + 顺手记下指纹基线
+        let first = hub.import_from_vault().unwrap();
+        assert_eq!(first.files, 1);
+        assert_eq!(first.inserted, 1);
+
+        // 第二遍增量：文件没动过，直接跳过
+        let second = hub.import_from_vault_incremental().unwrap();
+        assert!(second.incremental);
+        assert_eq!(second.stale_skipped, 1, "没动过的文件要跳过");
+        assert_eq!(second.files, 0);
+        assert_eq!(second.inserted, 0);
+
+        // 文件真的改了：指纹（mtime 毫秒 + 字节数）变化，要重扫
+        std::fs::write(
+            &path,
+            format!(
+                "---\ntype: chat\nbook: \"{book}\"\nchat: \"chat-a\"\ntitle: \"甲\"\ncard: \"卡\"\n---\n\n# 甲\n\n<!-- id:1 role:user time:2026-12-29T10:00:00 -->\n\n你好\n\n<!-- id:2 role:user time:2026-12-29T10:01:00 -->\n\n第二句在这\n"
+            ),
+        )
+        .unwrap();
+        let third = hub.import_from_vault_incremental().unwrap();
+        assert_eq!(third.stale_skipped, 0);
+        assert_eq!(third.files, 1, "改过的文件要重扫");
+        assert!(third.inserted >= 1, "新句子要入库：{third:?}");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
     /// 索引空了也能从 Markdown 把会话找回来。
     #[test]
-    fn chat_index_is_rebuilt_from_markdown() {
-        let layout = temp_layout("rebuild_idx");
+    fn chat_index_is_rebuilt_from_markdown() {        let layout = temp_layout("rebuild_idx");
         let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
         hub.create_chat("chat-a", "card-1", "甲").unwrap();
         hub.add_chat_message("chat-a", "card-1", "user", "你好")

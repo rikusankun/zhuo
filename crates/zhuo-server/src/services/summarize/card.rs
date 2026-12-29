@@ -80,6 +80,22 @@ pub struct WorldDraft {
     pub c: String,
 }
 
+/// 一条「规则」（D1）：如果…就…式的世界规则，落 `设定/规则.md`。
+///
+/// 聊天时只有消息命中了 if 里的条件词才带进上下文——规则是「触发器」，
+/// 不是背景，平时不带、踩到条件才响。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleDraft {
+    /// 触发条件（`if` 是保留字，字段名用 `if_`）
+    pub if_: String,
+    /// 随之发生的事
+    pub then_: String,
+    /// 原文引证
+    pub q: String,
+    /// 高 = q 前 8 字命中原文；中 = 证据不足
+    pub c: String,
+}
+
 /// 一张记忆卡片：若干事实 + 本段剧情推进 + 本轮被校验拦下的条目。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Card {
@@ -92,6 +108,8 @@ pub struct Card {
     pub relations: Vec<RelationDraft>,
     /// 世界状态变化（`ZHUO_WORLD_DELTA` 开启时才解析，默认空）
     pub worlds: Vec<WorldDraft>,
+    /// 如果…就…规则（`ZHUO_RULES` 开启时才解析，默认空）
+    pub rules: Vec<RuleDraft>,
     pub recap: String,
     /// 被校验拦下的条目。以前这些是静默 `continue`，出了问题看不出来 ——
     /// 「c 字段填成类目名导致整整两个月零落盘」就是这么被藏住的。
@@ -350,6 +368,37 @@ fn name_seen(name: &str, transcript: &str) -> bool {
     name == PLACEHOLDER || transcript.contains(name)
 }
 
+/// 规则条件校验（D1）：条件与对话「擦边对上」即算触发过。
+///
+/// 三种命中任中其一：整句出现、切词出现（英文按空格分词）、
+/// 或滑动的 2 字窗口出现（中文没有分词，2 字窗口就是最粗的词）。
+fn rule_condition_seen(if_text: &str, transcript: &str) -> bool {
+    condition_seen(if_text, transcript)
+}
+
+/// 条件命中判定（D1，提取侧）：见 [`rule_condition_seen`]。
+pub(crate) fn condition_seen(cond: &str, haystack: &str) -> bool {
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if haystack.contains(trimmed) {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+    if tokens.iter().any(|t| haystack.contains(t)) {
+        return true;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    chars.windows(2).any(|w| {
+        let s: String = w.iter().collect();
+        haystack.contains(&s)
+    })
+}
+
 /// 从模型输出里挖出 JSON 值。容忍思维链残留、代码围栏、被 max_tokens 截断。
 fn extract_json(raw: &str) -> Option<serde_json::Value> {
     let t = raw.trim();
@@ -513,6 +562,7 @@ pub fn parse_card_with_all(
         relations,
         perspective,
         false,
+        false,
     )
 }
 
@@ -531,6 +581,7 @@ pub fn parse_card_with_everything(
     relations: bool,
     perspective: bool,
     world_delta: bool,
+    rules: bool,
 ) -> Option<Card> {
     let v = extract_json(raw)?;
 
@@ -979,6 +1030,63 @@ pub fn parse_card_with_everything(
         }
     }
 
+    // D1 规则：只有开关打开时才读 `rules`；关着时整段不存在，旧卡片解析结果逐字节不变。
+    let mut rules_out: Vec<RuleDraft> = Vec::new();
+    if rules {
+        if let Some(arr) = v.get("rules").and_then(|x| x.as_array()) {
+            for item in arr.iter().take(6) {
+                let if_raw = item.get("if").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let then_raw = item.get("then").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let line = format!("如果 {if_raw} → {then_raw}");
+                if if_raw.is_empty() || then_raw.is_empty() {
+                    rejected.push(Rejected {
+                        reason: "empty",
+                        line,
+                    });
+                    continue;
+                }
+                if mentions_body(&line) {
+                    rejected.push(Rejected {
+                        reason: "body",
+                        line,
+                    });
+                    continue;
+                }
+                if echoes_prompt([if_raw, then_raw, q, ""]) {
+                    rejected.push(Rejected {
+                        reason: "echo",
+                        line,
+                    });
+                    continue;
+                }
+                // 归属校验：条件词必须真的在对话里出现过——规则得是被「触发」过的
+                // 才值得记，凭空推演的规则（「如果下雨 → 地面湿」）是编的。
+                if !rule_condition_seen(if_raw, transcript) {
+                    rejected.push(Rejected {
+                        reason: "invented",
+                        line,
+                    });
+                    continue;
+                }
+                let q_head: String = q.chars().take(MAX_QUOTE_HEAD).collect();
+                let has_proof = !q_head.is_empty() && transcript.contains(&q_head);
+                let draft = RuleDraft {
+                    if_: clamp_chars(if_raw, 20),
+                    then_: clamp_chars(then_raw, 30),
+                    q: clamp_chars(q, MAX_QUOTE),
+                    c: if has_proof { "高" } else { "中" }.to_string(),
+                };
+                if !rules_out
+                    .iter()
+                    .any(|r| r.if_ == draft.if_ && r.then_ == draft.then_)
+                {
+                    rules_out.push(draft);
+                }
+            }
+        }
+    }
+
     let recap = clamp_sentence(
         v.get("recap").and_then(|x| x.as_str()).unwrap_or(""),
         MAX_RECAP_CHARS,
@@ -991,6 +1099,7 @@ pub fn parse_card_with_everything(
         && threads_out.is_empty()
         && relations_out.is_empty()
         && worlds_out.is_empty()
+        && rules_out.is_empty()
     {
         return None;
     }
@@ -1000,6 +1109,7 @@ pub fn parse_card_with_everything(
         threads: threads_out,
         relations: relations_out,
         worlds: worlds_out,
+        rules: rules_out,
         recap,
         rejected,
     })
@@ -1511,16 +1621,40 @@ mod b4_relation_tests {
         fn world_field_parses_only_when_switch_on() {
             let raw = r#"{"facts":[],"world":[{"s":"苏菲","k":"位置","v":"雪原","q":"苏菲：我到了雪原。"}],"recap":"苏菲到了雪原。"}"#;
             let trans = "苏菲：我到了雪原。";
-            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false)
+            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false)
                 .expect("可解析");
             assert!(off.worlds.is_empty(), "开关关着时不读 world");
-            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, true)
+            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, true, false)
                 .expect("可解析");
             assert_eq!(on.worlds.len(), 1);
             assert_eq!(on.worlds[0].s, "苏菲");
             assert_eq!(on.worlds[0].k, "位置");
             assert_eq!(on.worlds[0].v, "雪原");
             assert_eq!(on.worlds[0].c, "高");
+        }
+
+        #[test]
+        fn rules_field_parses_only_when_switch_on_and_guards_invented() {
+            let raw = r#"{"facts":[],"rules":[
+                {"if":"苏菲提到妹妹","then":"她变得沉默","q":"我一提到妹妹"},
+                {"if":"天下雨","then":"地面湿","q":""}
+            ],"recap":"苏菲讲了妹妹的事。"}"#;
+            let trans = "苏菲：我一提到妹妹，就难受。";
+            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false)
+                .expect("可解析");
+            assert!(off.rules.is_empty(), "开关关着时不读 rules");
+
+            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, true)
+                .expect("可解析");
+            assert_eq!(on.rules.len(), 1, "条件词没出现的规则是编的，应被拦：{:?}", on.rules);
+            assert_eq!(on.rules[0].if_, "苏菲提到妹妹");
+            assert_eq!(on.rules[0].then_, "她变得沉默");
+            assert_eq!(on.rules[0].c, "高");
+            assert!(
+                on.rejected.iter().any(|x| x.reason == "invented"),
+                "编造规则要留 rejected：{:?}",
+                on.rejected
+            );
         }
     }
 }

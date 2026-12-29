@@ -33,6 +33,41 @@ pub(crate) const ENV_RELATIONS: &str = "ZHUO_RELATIONS";
 /// 偏好常驻（D5）：读 `设定/偏好.md` 每轮注入【偏好】块（约 100 token 封顶）。默认关。
 pub(crate) const ENV_PREFERENCES: &str = "ZHUO_PREFERENCES";
 
+/// 图谱（C7/C8/D1）：整理后重建 `.zhuo-graph.json` + 卷报告，聊天时按句中实体注入【图谱】块。默认关。
+pub(crate) const ENV_GRAPH: &str = "ZHUO_GRAPH";
+
+/// 语义切段（C2）：整理时先按话题边界把一批对话切成几段再逐段提取。默认关。
+pub(crate) const ENV_SEGMENTER: &str = "ZHUO_SEGMENTER";
+
+/// 先猜再比（C3）：提取前先预测这段会说什么，提取后把没猜中的标为「意外」并记进 `标记/`。默认关。
+pub(crate) const ENV_PREDICTOR: &str = "ZHUO_PREDICTOR";
+
+/// 规则通道（D1 第五路）：提取 `rules` 写 `设定/规则.md`，聊天时消息命中条件词才注入【规则】块。默认关。
+pub(crate) const ENV_RULES: &str = "ZHUO_RULES";
+
+/// 清道夫（C9）：总开关，默认关。打开后按四旋钮裁会话库里的旧历史，书库文件不动。
+pub(crate) const ENV_JANITOR: &str = "ZHUO_JANITOR";
+
+/// 清道夫旋钮 ① 何时清：消息总数超过这个数才考虑裁（默认 4000）。
+pub(crate) const ENV_JANITOR_WHEN: &str = "ZHUO_JANITOR_WHEN";
+
+/// 清道夫旋钮 ② 留多少：永远保留最新的这么多条（默认 2000）。
+pub(crate) const ENV_JANITOR_KEEP: &str = "ZHUO_JANITOR_KEEP";
+
+/// 清道夫旋钮 ③ 至少清多少：可删的不足这个数就不动（默认 200）——断缓存比脏更贵。
+pub(crate) const ENV_JANITOR_MIN_FREE: &str = "ZHUO_JANITOR_MIN_FREE";
+
+/// 清道夫旋钮 ④ 不动谁：最后活跃距今不足这些秒的会话不碰（默认 600）。
+pub(crate) const ENV_JANITOR_PROTECT_SECS: &str = "ZHUO_JANITOR_PROTECT_SECS";
+
+/// 读一个非负整数环境变量，解析失败回退默认值。
+pub(crate) fn env_usize_or(key: &str, default: usize) -> usize {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
 /// 视角与秘密（B5）：事实可带 `p=知/信/瞒`，写进实体笔记 `[知]/[信]/[瞒]` 标签。默认关。
 pub(crate) const ENV_PERSPECTIVE: &str = "ZHUO_PERSPECTIVE";
 
@@ -327,6 +362,78 @@ pub fn config_source(st: &ServerState) -> &'static str {
     }
 }
 
+// ---------- E4 覆盖链：全局 → 书 → 调用点 ----------
+
+/// 书级覆盖（E4）：一本书自己的采样与上下文预算，存在 `book_connection:<书>` 设置里。
+///
+/// 只允许动采样与预算：model / base_url / api_key / num_gpu 是「一份权重」的
+/// 承重墙（冻结线 4），书级换了模型 = 让 Ollama 再加载一份 18GB，聊天卡 20~27 秒。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct BookConnectionOverride {
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub frequency_penalty: Option<f32>,
+    #[serde(default)]
+    pub presence_penalty: Option<f32>,
+    #[serde(default)]
+    pub repetition_penalty: Option<f32>,
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
+}
+
+/// 书级覆盖的设置键：`book_connection:<书目录键>`。
+pub fn book_override_key(book: &str) -> String {
+    format!("book_connection:{book}")
+}
+
+/// 读这本书的覆盖设置，没设过就是 None。
+pub fn saved_book_override(st: &ServerState, book: &str) -> Option<BookConnectionOverride> {
+    if book.trim().is_empty() {
+        return None;
+    }
+    let raw = {
+        let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+        mem.get_setting(&book_override_key(book)).ok().flatten()
+    };
+    raw.and_then(|s| serde_json::from_str::<BookConnectionOverride>(&s).ok())
+}
+
+/// 覆盖链合并（E4）：全局（面板/环境变量）→ 书级 → 调用点（请求里再带 model 等）。
+/// 书级只覆盖写过（Some）的字段，别的字段继续吃全局。
+pub fn connection_settings_for_book(st: &ServerState, book: &str) -> ConnectionSettings {
+    let mut cfg = connection_settings(st);
+    let Some(ov) = saved_book_override(st, book) else {
+        return cfg;
+    };
+    if let Some(v) = ov.temperature {
+        cfg.temperature = v;
+    }
+    if let Some(v) = ov.max_tokens {
+        cfg.max_tokens = v;
+    }
+    if let Some(v) = ov.top_p {
+        cfg.top_p = v;
+    }
+    if let Some(v) = ov.frequency_penalty {
+        cfg.frequency_penalty = v;
+    }
+    if let Some(v) = ov.presence_penalty {
+        cfg.presence_penalty = v;
+    }
+    if let Some(v) = ov.repetition_penalty {
+        cfg.repetition_penalty = v;
+    }
+    if let Some(v) = ov.context_tokens {
+        cfg.context_tokens = Some(v);
+    }
+    cfg
+}
+
 pub fn api_key_source(st: &ServerState) -> &'static str {
     let in_db = saved_connection(st)
         .map(|c| !c.api_key.trim().is_empty() && c.api_key != MASKED_KEY)
@@ -447,6 +554,40 @@ mod tests {
         assert_eq!(cfg.api_key, "panel-key", "冲突时面板 key 赢");
         assert_eq!(cfg.model, "panel-model", "冲突时面板模型赢");
         assert_eq!(cfg.num_gpu, Some(9), "冲突时面板 GPU 层数赢");
+    }
+
+    #[test]
+    fn book_override_layers_on_top_of_global_sampling_only() {
+        let st = ServerState::for_test();
+        {
+            let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
+            mem.set_setting(
+                "connection",
+                r#"{"provider":"ollama","model":"glm-4.7-flash","num_gpu":12,"temperature":0.7,"max_tokens":1200,"context_tokens":8192}"#,
+            )
+            .expect("写入全局设置");
+            mem.set_setting(
+                &book_override_key("书A_chat-1"),
+                r#"{"temperature":1.1,"max_tokens":900}"#,
+            )
+            .expect("写入书级覆盖");
+        }
+        // 没设覆盖的书：原样吃全局
+        let plain = connection_settings_for_book(&st, "别的书");
+        assert!((plain.temperature - 0.7).abs() < 1e-6);
+        assert_eq!(plain.max_tokens, 1200);
+
+        // 设过覆盖的书：采样生效，承重墙字段原封不动
+        let merged = connection_settings_for_book(&st, "书A_chat-1");
+        assert!((merged.temperature - 1.1).abs() < 1e-6, "书级温度应覆盖全局");
+        assert_eq!(merged.max_tokens, 900, "书级 max_tokens 应覆盖全局");
+        assert_eq!(merged.model, "glm-4.7-flash", "模型是承重墙，书级不许动");
+        assert_eq!(merged.num_gpu, Some(12), "GPU 层数是承重墙，书级不许动");
+        assert_eq!(merged.context_tokens, Some(8192), "没写过的字段继续吃全局");
+
+        // 覆盖链只认 Some：全 None 等于没设过
+        let none_all = serde_json::from_str::<BookConnectionOverride>("{}").expect("解析");
+        assert!(none_all.temperature.is_none());
     }
 
     #[test]

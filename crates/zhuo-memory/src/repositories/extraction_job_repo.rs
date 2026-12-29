@@ -178,6 +178,21 @@ impl ExtractionJobRepo {
         )?)
     }
 
+    /// F3 开机补账：把卡在 `running` 超过一小时的任务认领回 `pending`。
+    ///
+    /// 进程崩溃时任务没机会走到 completed/failed；重启后这些「没做完的账」
+    /// 要能被继续认领，而不是永远挂在 running 上。
+    pub fn reset_stale_running(conn: &Connection) -> Result<usize> {
+        Ok(conn.execute(
+            "UPDATE extraction_jobs
+             SET status = 'pending', started_at = NULL,
+                 error_message = '上次进程中断，开机认领'
+             WHERE status = 'running' AND started_at IS NOT NULL
+               AND started_at < datetime('now','localtime','-1 hour')",
+            [],
+        )?)
+    }
+
     /// 清理已完成/失败超过 N 天的旧任务（防止表膨胀）。
     pub fn prune_old(conn: &Connection, days: i64) -> Result<usize> {
         Ok(conn.execute(

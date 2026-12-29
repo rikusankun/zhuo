@@ -1122,6 +1122,7 @@ fn anthropic_wire_reads_text_usage_and_stop() {
                 prompt_tokens: Some(12),
                 completion_tokens: Some(5),
                 total_tokens: Some(17),
+                ..
             })
         )),
         "prompt token 在 message_start、正文 token 在 message_delta，必须合并成一条用量: {events:?}"
@@ -1180,6 +1181,7 @@ fn gemini_wire_reads_sse_frames() {
                 prompt_tokens: Some(9),
                 completion_tokens: Some(2),
                 total_tokens: Some(11),
+                ..
             })
         )),
         "usageMetadata 要转成统一用量: {events:?}"

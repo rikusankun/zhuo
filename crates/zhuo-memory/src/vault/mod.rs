@@ -30,7 +30,7 @@ use crate::types::{RelationRow, RelationWrite, ThreadRow, ThreadWrite};
 /// 数据根目录下的默认库名。
 pub const VAULT_DIR: &str = "vault";
 
-const BODY_DIR: &str = "正文";
+pub(crate) const BODY_DIR: &str = "正文";
 const SUMMARY_DIR: &str = "摘要";
 /// 删掉的会话放这里，不直接抹盘。
 const TRASH_DIR: &str = "_回收站";
@@ -128,6 +128,9 @@ pub struct BodyFile {
     /// 所在的书名（目录名）
     pub book: String,
     pub rows: Vec<MessageRow>,
+    /// 文件指纹（mtime 毫秒 + 字节数）：H5 增量扫描据此跳过没动过的文件
+    pub mtime_ms: u64,
+    pub size: u64,
 }
 
 /// 一条实体笔记当前的事实行（已确认 / 待确认分开）。
@@ -1952,7 +1955,87 @@ impl Vault {
         Ok(path)
     }
 
-    /// 读这本书的提要（`摘要/提要.md` 的正文），没有就 None。
+    /// 把前情提要与分章提要一起写成 `<书>/摘要/提要.md`（§5.1 分章提要文件化）。
+    ///
+    /// 正文是滚动提要，`## 分章` 下每行一章「消息 a~b：内容」。
+    /// 分章以前只活在 chat.db 里，删库重建会退化成一句话；
+    /// 落在文件上，重建时能一章一章认回库里。
+    pub fn write_summary_with_chapters(
+        &self,
+        title: &str,
+        chat_id: &str,
+        upto: i64,
+        updated: &str,
+        content: &str,
+        chapters: &[(i64, i64, String)],
+    ) -> Result<PathBuf> {
+        let key = Self::book_key(title, chat_id);
+        self.ensure_book(&key)?;
+        let path = self.book_dir(&key).join(SUMMARY_DIR).join("提要.md");
+        let mut body = content.trim().to_string();
+        if !chapters.is_empty() {
+            body.push_str("\n\n## 分章\n");
+            for (a, b, text) in chapters {
+                body.push_str(&format!("- 消息 {a}~{b}：{}\n", text.trim()));
+            }
+        }
+        let text = format!(
+            "---\ntype: recap\nbook: \"{}\"\nchat: \"{}\"\nup_to_message: {}\nupdated: \"{}\"\n---\n\n{}\n",
+            escape(&key),
+            escape(chat_id),
+            upto,
+            iso_time(updated),
+            body
+        );
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomic(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
+    /// 读这本书文件里的分章提要（`摘要/提要.md` 的 `## 分章` 小节），
+    /// 供删库重建时把章节认回库里。文件里没有就空。
+    pub fn read_chapters(&self, book: &str) -> Vec<(i64, i64, String)> {
+        let path = self.book_dir(book).join(SUMMARY_DIR).join("提要.md");
+        let Ok(text) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let (_, body) = split_front(&text);
+        let mut out: Vec<(i64, i64, String)> = Vec::new();
+        let mut in_section = false;
+        for line in body.lines() {
+            let l = line.trim();
+            if l == "## 分章" {
+                in_section = true;
+                continue;
+            }
+            if in_section && l.starts_with("## ") {
+                break;
+            }
+            if !in_section {
+                continue;
+            }
+            let Some(rest) = l.strip_prefix("- 消息 ") else {
+                continue;
+            };
+            let Some((range, content)) = rest.split_once('：') else {
+                continue;
+            };
+            let Some((a, b)) = range.split_once('~') else {
+                continue;
+            };
+            let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) else {
+                continue;
+            };
+            if a <= b && !content.trim().is_empty() {
+                out.push((a, b, content.trim().to_string()));
+            }
+        }
+        out
+    }
+
+    /// 读这本书的提要（`摘要/提要.md` 的正文，不含 `## 分章` 小节），没有就 None。
     ///
     /// 重建长期记忆时用：提要在 Markdown 里是「上一段发生了什么」的摘要，
     /// 库里的对应行是 `提要：…`，两边对得上才算重建完整。
@@ -1960,12 +2043,143 @@ impl Vault {
         let path = self.book_dir(book).join(SUMMARY_DIR).join("提要.md");
         let text = fs::read_to_string(path).ok()?;
         let (_, body) = split_front(&text);
-        let body = body.trim();
+        let body = body.split("\n## 分章").next().unwrap_or("").trim();
         if body.is_empty() {
             None
         } else {
             Some(body.to_string())
         }
+    }
+
+    // ---------- 图（C7/C8） ----------
+
+    /// 这本书的正文篇数（章数）。图快照按它判断要不要重建（卷账）。
+    pub fn body_count(&self, book: &str) -> usize {
+        match fs::read_dir(self.book_dir(book).join(BODY_DIR)) {
+            Ok(entries) => entries
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                .count(),
+            Err(_) => 0,
+        }
+    }
+
+    /// 图快照文件路径：`<书>/.zhuo-graph.json`（仅索引，删了可重建）。
+    pub fn graph_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book).join(crate::graph::GRAPH_FILE)
+    }
+
+    /// 卷报告文件路径：`<书>/摘要/卷报告.md`（给人看）。
+    pub fn volume_report_path(&self, book: &str) -> PathBuf {
+        self.book_dir(book)
+            .join(SUMMARY_DIR)
+            .join(crate::graph::VOLUME_REPORT_FILE)
+    }
+
+    /// 读图快照；文件不存在或损坏返回 None（调用方决定要不要重建）。
+    pub fn read_graph(&self, book: &str) -> Option<crate::graph::GraphSnapshot> {
+        let text = fs::read_to_string(self.graph_path(book)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// 重建一本书的图与卷报告。没有可用的边时清掉旧快照，不留过期索引。
+    pub fn rebuild_graph(&self, book: &str) -> Result<crate::graph::GraphBuildReport> {
+        match crate::graph::build_snapshot(self, book) {
+            Some(snap) => {
+                let volumes = crate::graph::volumes_from_levels(&snap.nodes, &snap.levels);
+                let report =
+                    crate::graph::render_report(book, &snap, &volumes, &format::now_iso()[..10]);
+                let json = serde_json::to_string_pretty(&snap)
+                    .with_context(|| format!("serialize graph: {book}"))?;
+                write_atomic(&self.graph_path(book), json.as_bytes())?;
+                let path = self.volume_report_path(book);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                write_atomic(&path, report.as_bytes())?;
+                Ok(crate::graph::GraphBuildReport {
+                    nodes: snap.nodes.len(),
+                    edges: snap.edges.len(),
+                    levels: snap.levels.len().saturating_sub(1),
+                    volumes: volumes.iter().filter(|v| v.level == 1).count(),
+                })
+            }
+            None => {
+                let _ = fs::remove_file(self.graph_path(book));
+                Ok(crate::graph::GraphBuildReport::default())
+            }
+        }
+    }
+
+    /// 章数没变就不重建（卷账：章数变了才重建）。返回是否真的重建过。
+    pub fn rebuild_graph_if_stale(&self, book: &str) -> Result<bool> {
+        let stale = match self.read_graph(book) {
+            Some(snap) => snap.body_count != self.body_count(book),
+            None => true,
+        };
+        if !stale {
+            return Ok(false);
+        }
+        self.rebuild_graph(book).map(|_| true)
+    }
+
+    // ---------- 标记（C1/C3） ----------
+
+    /// 每天一行标记：`标记/<日期>.md` 只增不删，同一行不重复写。
+    ///
+    /// C3 先猜再比打开时，每轮整理把「意外 X/Y · 实体 Z」记一行——
+    /// 书库自己就是它自己的日记，Obsidian 里能直接翻到「哪天的对话最出人意料」。
+    pub fn append_daily_mark(&self, book: &str, date: &str, line: &str) -> Result<PathBuf> {
+        let dir = self.book_dir(book).join("标记");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{date}.md"));
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let body = format!("- {line}");
+        if existing.lines().any(|l| l.trim() == body) {
+            return Ok(path);
+        }
+        let mut text = existing;
+        if !text.trim().is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&body);
+        text.push('\n');
+        write_atomic(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
+    // ---------- 规则（D1） ----------
+
+    /// 追加「如果…就…」规则到 `设定/规则.md`（只增不删，同一条不重复写）。
+    ///
+    /// 文件即真相：Obsidian 里可以直接删掉某一行，下一轮聊天就不再带它。
+    pub fn append_rules(&self, book: &str, rules: &[(String, String)]) -> Result<PathBuf> {
+        let dir = self.book_dir(book).join("设定");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("规则.md");
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        if !text.trim().is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let mut changed = false;
+        for (cond, then_) in rules {
+            let cond = cond.trim();
+            let then_ = then_.trim();
+            if cond.is_empty() || then_.is_empty() {
+                continue;
+            }
+            let line = format!("- 如果 {cond} → {then_}");
+            if text.lines().any(|l| l.trim() == line) {
+                continue;
+            }
+            text.push_str(&line);
+            text.push('\n');
+            changed = true;
+        }
+        if changed {
+            write_atomic(&path, text.as_bytes())?;
+        }
+        Ok(path)
     }
 
     // ---------- 目录结构迁移：纯标题目录 → 标题_会话id ----------
@@ -2212,6 +2426,21 @@ impl Vault {
                         .and_then(|s| s.to_str())
                         .unwrap_or_default()
                         .to_string();
+                    // H5：指纹 = mtime 毫秒 + 字节数。读不出来就填 0，视为「没指纹、要重扫」
+                    let (mtime_ms, size) = fs::metadata(&path)
+                        .map(|m| {
+                            (
+                                m.modified()
+                                    .ok()
+                                    .and_then(|t| {
+                                        t.duration_since(std::time::UNIX_EPOCH).ok()
+                                    })
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0),
+                                m.len(),
+                            )
+                        })
+                        .unwrap_or((0, 0));
                     out.push(BodyFile {
                         path,
                         chat_id: front_field(front, "chat").unwrap_or("").to_string(),
@@ -2220,6 +2449,8 @@ impl Vault {
                         card_id: front_field(front, "card_id").unwrap_or("").to_string(),
                         book,
                         rows,
+                        mtime_ms,
+                        size,
                     });
                 }
             }
@@ -3233,7 +3464,7 @@ fn parse_threads(text: &str, book: &str) -> Vec<ThreadRow> {
 
 // ---------- 关系账本（B4：`事件/关系.md`） ----------
 
-const RELATION_FILE: &str = "关系.md";
+pub(crate) const RELATION_FILE: &str = "关系.md";
 
 /// 把 `关系.md` 全文解析成关系列表（同一对折叠成文件中最后出现的那一行）。
 ///
@@ -3311,8 +3542,8 @@ pub fn perspective_of(line: &str) -> Option<&'static str> {
     None
 }
 
-mod chunks;
-mod format;
+pub(crate) mod chunks;
+pub(crate) mod format;
 #[cfg(test)]
 mod tests;
 

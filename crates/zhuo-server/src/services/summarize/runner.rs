@@ -7,13 +7,13 @@ use zhuo_memory::{MemoryRow, UNCERTAIN_TAG};
 use crate::state::ServerState;
 
 use super::card::{
-    parse_card_with_everything, render_card, Card, Claim, Fact, RelationDraft, ThreadDraft,
-    WorldDraft,
+    parse_card_with_everything, render_card, Card, Claim, Fact, RelationDraft, RuleDraft,
+    ThreadDraft, WorldDraft,
 };
 use super::model::{call_recap_model, call_summary_model};
 use super::prompts::{
     claim_split_enabled, extract_prompt_with_all_features, perspective_enabled, quote_lines,
-    recap_prompt, relations_enabled, threads_enabled, world_delta_enabled,
+    recap_prompt, relations_enabled, rules_enabled, threads_enabled, world_delta_enabled,
     EXTRACT_SYSTEM_LEGACY,
 };
 use super::recap::{clean_recap, looks_like_transcript};
@@ -170,26 +170,69 @@ pub async fn run_extraction(
         }
     };
 
-    // 3) 单步抽取：一次拿 s/r/o/t/q，置信度由 q 是否真有原文决定
-    //
-    // 之前试过分两步（先抽三元组、再判类型）：实测类型判断零收益 —— 同一段对话
-    // `主角 温柔地对待 苏菲` 两次都判成事件，条数反而从 5 掉到 3，还多花 4-6 秒。
-    // 类型判不准的根因不在步数，是模型看不到这句话在整个故事里的位置。
-    // 但 q 这个「原文证据」机制是实收益，所以保留，收进单步。
+    // 3) 开关与切段（C2）：话题边界切段后逐段提取；切段失败退回一整段。
     let claim_split = claim_split_enabled();
     let threads_on = threads_enabled();
     let relations_on = relations_enabled();
     let perspective_on = perspective_enabled();
     let world_on = world_delta_enabled();
-    let msgs = extract_prompt_with_all_features(
-        &transcript,
-        &entities,
-        claim_split,
-        threads_on,
-        relations_on,
-        perspective_on,
-        world_on,
-    );
+    let rules_on = rules_enabled();
+    let segmenter_on = crate::config::env_truthy(crate::config::ENV_SEGMENTER);
+    let predictor_on = crate::config::env_truthy(crate::config::ENV_PREDICTOR);
+    let segments: Vec<Vec<(i64, zhuo_llm::Msg)>> = if segmenter_on && snapshot.len() >= 8 {
+        let segs = super::segment::segment_rows(st, &snapshot).await;
+        if segs.len() > 1 {
+            tracing::info!(
+                "[summarize] {card}: 按话题切成 {} 段（{} 条）",
+                segs.len(),
+                snapshot.len()
+            );
+        }
+        segs
+    } else {
+        vec![snapshot.clone()]
+    };
+
+    // C3 先猜再比：预测只看「已知」（提要 + 实体 + 关系账本），不看这段新对话；
+    // 提取完把没猜中的标成意外，写进 标记/<日期>.md。
+    let predicted = if predictor_on {
+        let recap_hint = st
+            .hub
+            .with_chat(chat_id, |c| {
+                let chapters = c.recent_chapters(2)?;
+                let meta_summary = c.meta()?.map(|m| m.summary).unwrap_or_default();
+                let mut parts: Vec<String> =
+                    chapters.into_iter().map(|(_, _, s)| s).collect();
+                if !meta_summary.trim().is_empty() {
+                    parts.push(meta_summary);
+                }
+                Ok(parts.join("；"))
+            })
+            .unwrap_or_default();
+        let relations_text = st
+            .hub
+            .vault()
+            .read_relations(&book)
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{} ↔ {}：{}",
+                    r.a,
+                    r.b,
+                    r.descriptors
+                        .iter()
+                        .map(|w| w.word.clone())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        super::segment::predict_facts(st, &recap_hint, &entities, &relations_text).await
+    } else {
+        Vec::new()
+    };
+
     // 手动「立即整理」是用户明确指令：只避开正在生成的回复，不再多等 6 秒安静
     let wait = if force {
         crate::services::summarize::model::BusyWait::Idle
@@ -213,78 +256,147 @@ pub async fn run_extraction(
     } else {
         320
     };
-    let raw = call_summary_model(st, &msgs, max_tokens, wait, true).await?;
 
-    // 4) 校验；解析不出来时退回纯文本提示词（SOP 5.1 回退）
-    let (summary, fallback, mut facts, claims, threads, relations, worlds, recap) = match
-        parse_card_with_everything(
+    // 4) 逐段提取 → 合并去重；解析不出来退回纯文本提示词（SOP 5.1 回退）。
+    // 每段只喂自己的对话，提取的注意力不会被别的话题稀释；跨段重复的条目按
+    // 主谓宾去重，段与段交界处模型重复看见同一句也不至于写两遍。
+    let mut summary_parts: Vec<String> = Vec::new();
+    let mut fallback = false;
+    let mut facts: Vec<Fact> = Vec::new();
+    let mut claims: Vec<Claim> = Vec::new();
+    let mut threads: Vec<ThreadDraft> = Vec::new();
+    let mut relations: Vec<RelationDraft> = Vec::new();
+    let mut worlds: Vec<WorldDraft> = Vec::new();
+    let mut rules: Vec<RuleDraft> = Vec::new();
+    let mut recaps: Vec<String> = Vec::new();
+    let mut saw_any = false;
+    for (seg_idx, seg) in segments.iter().enumerate() {
+        let transcript_seg = seg
+            .iter()
+            .map(|(_, m)| format!("[{}] {}", m.role, m.content))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if transcript_seg.trim().is_empty() {
+            continue;
+        }
+        let msgs = extract_prompt_with_all_features(
+            &transcript_seg,
+            &entities,
+            claim_split,
+            threads_on,
+            relations_on,
+            perspective_on,
+            world_on,
+            rules_on,
+        );
+        // 只有第一段遵守「安静 6 秒」：同一批的后续段之间本来就没有新聊天
+        let first_wait = if seg_idx == 0 {
+            wait
+        } else {
+            crate::services::summarize::model::BusyWait::Idle
+        };
+        let raw = call_summary_model(st, &msgs, max_tokens, first_wait, true).await?;
+        match parse_card_with_everything(
             &raw,
-            &transcript,
+            &transcript_seg,
             &known_cats,
             claim_split,
             threads_on,
             relations_on,
             perspective_on,
             world_on,
-        )
-    {
-        Some(parsed) => {
-            report_card_quality(card, &parsed);
-            let rendered = render_card(&parsed);
-            if rendered.trim().is_empty()
-                && parsed.threads.is_empty()
-                && parsed.relations.is_empty()
-                && parsed.worlds.is_empty()
-            {
-                // 空卡片是合法结果：没有值得记的事，只推进游标、不写记忆
-                st.hub.mark_processed(chat_id, upto_id)?;
-                return Ok(None);
+            rules_on,
+        ) {
+            Some(parsed) => {
+                report_card_quality(card, &parsed);
+                let rendered = render_card(&parsed);
+                if rendered.trim().is_empty()
+                    && parsed.threads.is_empty()
+                    && parsed.relations.is_empty()
+                    && parsed.worlds.is_empty()
+                    && parsed.rules.is_empty()
+                {
+                    // 空段是合法结果：这段没有值得记的事
+                    continue;
+                }
+                saw_any = true;
+                // B2 引证定位：每条事实的原文证据 q 落在哪条消息、哪一卷（`卷1#12`）。
+                // 定位不到就留空——宁可不写位置，也不瞎指一条。
+                let mut seg_facts = parsed.facts;
+                attach_quote_refs(st, &book, seg, &mut seg_facts);
+                merge_unique(&mut facts, seg_facts, |f| {
+                    format!("{}|{}|{}|{}", f.s, f.r, f.o, f.t)
+                });
+                merge_unique(&mut claims, parsed.claims, |x| format!("{}|{}", x.s, x.o));
+                merge_unique(&mut threads, parsed.threads, |x| {
+                    zhuo_memory::thread_key(&x.kind, &x.s, &x.r, &x.o)
+                });
+                merge_unique(&mut worlds, parsed.worlds, |x| format!("{}|{}", x.s, x.k));
+                merge_unique(&mut relations, parsed.relations, |x| {
+                    zhuo_memory::relation_pair_key(&x.a, &x.b)
+                });
+                merge_unique(&mut rules, parsed.rules, |x| format!("{}|{}", x.if_, x.then_));
+                if !parsed.recap.trim().is_empty() {
+                    recaps.push(parsed.recap);
+                }
+                if !rendered.trim().is_empty() {
+                    summary_parts.push(rendered);
+                }
             }
-            (
-                rendered,
-                false,
-                parsed.facts,
-                parsed.claims,
-                parsed.threads,
-                parsed.relations,
-                parsed.worlds,
-                parsed.recap,
-            )
-        }
-        None => {
-            let head: String = raw.chars().take(80).collect();
-            tracing::warn!("[summarize] {card}: 卡片不可解析，回退纯文本: {head:?}");
-            let legacy = format!(
-                "对话记录：\n{}\n\n请把以上对话提炼成 1~2 句第三人称事实陈述，直接输出：",
-                quote_lines(&transcript)
-            );
-            let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
-            let raw2 = call_summary_model(st, &msgs, 512, wait, false).await?;
-            match extract_summary(&raw2) {
-                Some(s) => (
-                    s,
-                    true,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    String::new(),
-                ),
-                None => {
-                    let head: String = raw2.chars().take(80).collect();
-                    tracing::warn!("[summarize] {card}: 回退仍不可解析，本轮跳过: {head:?}");
-                    return Ok(None);
+            None => {
+                let head: String = raw.chars().take(80).collect();
+                tracing::warn!(
+                    "[summarize] {card}: 第{}段卡片不可解析，回退纯文本: {head:?}",
+                    seg_idx + 1
+                );
+                let legacy = format!(
+                    "对话记录：\n{}\n\n请把以上对话提炼成 1~2 句第三人称事实陈述，直接输出：",
+                    quote_lines(&transcript_seg)
+                );
+                let msgs = vec![Msg::system(EXTRACT_SYSTEM_LEGACY), Msg::user(legacy)];
+                let raw2 = call_summary_model(st, &msgs, 512, first_wait, false).await?;
+                match extract_summary(&raw2) {
+                    Some(s) => {
+                        fallback = true;
+                        saw_any = true;
+                        summary_parts.push(s);
+                    }
+                    None => {
+                        let head: String = raw2.chars().take(80).collect();
+                        tracing::warn!(
+                            "[summarize] {card}: 第{}段回退仍不可解析，跳过该段: {head:?}",
+                            seg_idx + 1
+                        );
+                    }
                 }
             }
         }
-    };
-    if fallback {
-        tracing::warn!("[summarize] {card}: 本次走纯文本回退");
     }
-    // B2 引证定位：每条事实的原文证据 q 落在哪条消息、哪一卷（`卷1#12`）。
-    // 定位不到就留空——宁可不写位置，也不瞎指一条。
-    attach_quote_refs(st, &book, &snapshot, &mut facts);
+    if !saw_any {
+        // 所有段都空：没有值得记的事，只推进游标、不写记忆
+        st.hub.mark_processed(chat_id, upto_id)?;
+        return Ok(None);
+    }
+    let summary = summary_parts.join("\n");
+    let recap = recaps.join("；");
+    if fallback {
+        tracing::warn!("[summarize] {card}: 本次有段落走纯文本回退");
+    }
+    // C3 意外标记：没猜中的条数写进 标记/<日期>.md（每天一行，只增不删）
+    if predictor_on && !facts.is_empty() {
+        let surprise = super::segment::surprise_count(&facts, &predicted);
+        let mut names: Vec<String> = facts.iter().map(|f| f.s.clone()).collect();
+        names.sort();
+        names.dedup();
+        let line = format!("意外 {surprise}/{} · 实体 {}", facts.len(), names.len());
+        if let Err(e) = st
+            .hub
+            .vault()
+            .append_daily_mark(&book, &zhuo_memory::freshness::today(), &line)
+        {
+            tracing::warn!("[summarize] 意外标记落盘失败(已跳过): {e:#}");
+        }
+    }
 
     // 5) 写回全局记忆库 + 推进本会话游标 + 刷新会话摘要
     //
@@ -357,6 +469,28 @@ pub async fn run_extraction(
     if world_on && !worlds.is_empty() {
         apply_world(st, &book, &worlds, upto_id);
     }
+    // D1 规则：开关打开时把本轮「如果…就…」追加进 `设定/规则.md`（只增不删）。
+    if rules_on && !rules.is_empty() {
+        let pairs: Vec<(String, String)> = rules
+            .iter()
+            .map(|r| (r.if_.clone(), r.then_.clone()))
+            .collect();
+        if let Err(e) = st.hub.vault().append_rules(&book, &pairs) {
+            tracing::warn!("[summarize] 规则落盘失败(已跳过): {e:#}");
+        }
+    }
+    // C7/C8 卷账：开关打开时，正文或关系变了就重建图与卷报告（毫秒级）。
+    // 失败只记日志：图是检索增强，不因它推翻这一轮已经落盘的记忆。
+    if crate::config::env_truthy(crate::config::ENV_GRAPH) {
+        match st.hub.vault().rebuild_graph_if_stale(&book) {
+            Ok(true) => tracing::info!("[graph] {card}: 图/卷报告已重建"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("[graph] 重建失败(已跳过): {e:#}"),
+        }
+    }
+    // C9 清道夫：整理完顺手扫一遍（开关关着时立即返回，代价是几次计数查询）。
+    // 刚整理完的这轮让游标往前走了一段，正是「可裁又不误伤」的时机。
+    crate::services::janitor::sweep(st);
     Ok(Some(summary))
 }
 
@@ -452,6 +586,20 @@ fn apply_threads(st: &ServerState, book: &str, threads: &[ThreadDraft], round: i
     let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = mem.replace_threads(book, &rows) {
         tracing::warn!("[threads] {book}: 线索索引刷新失败(已跳过): {e:#}");
+    }
+}
+
+/// 合并多段提取的结果：按自定义键去重，先来的留下（段序 = 时间序）。
+fn merge_unique<T, K: Eq + std::hash::Hash>(
+    out: &mut Vec<T>,
+    items: Vec<T>,
+    key: impl Fn(&T) -> K,
+) {
+    let mut seen: std::collections::HashSet<K> = out.iter().map(&key).collect();
+    for item in items {
+        if seen.insert(key(&item)) {
+            out.push(item);
+        }
     }
 }
 

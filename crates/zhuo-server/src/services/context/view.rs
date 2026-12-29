@@ -43,6 +43,10 @@ pub struct ChatView {
     pub relations: Option<String>,
     /// 【偏好】常驻块（D5）：只在 `ZHUO_PREFERENCES=1` 且 `设定/偏好.md` 里有条目时才有。
     pub preferences: Option<String>,
+    /// 【图谱】块（C7/C8/D1·图）：只在 `ZHUO_GRAPH=1` 且消息提到实体时才有。
+    pub graph: Option<String>,
+    /// 【规则】块（D1 第五路）：只在 `ZHUO_RULES=1` 且消息命中规则条件词时才有。
+    pub rules: Option<String>,
     /// EverOS 旁挂检索回来的块。
     ///
     /// 在 `view::load` 里永远是 `None`——它要发 HTTP，而这里是同步的文件读。
@@ -188,6 +192,18 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
     } else {
         lore::preferences_block(&st.hub.vault(), &book_title)
     };
+    // D1·图：句子提到实体时带【图谱】；开关默认关恒 None。
+    let graph = if book_title.trim().is_empty() {
+        None
+    } else {
+        lore::graph_block(&st.hub.vault(), &book_title, &req.message)
+    };
+    // D1 规则：消息命中规则条件词才带【规则】；开关默认关恒 None。
+    let rules = if book_title.trim().is_empty() {
+        None
+    } else {
+        lore::rules_block(&st.hub.vault(), &book_title, &req.message)
+    };
 
     let overrides = with_memory(st, |mem| {
         mem.get_setting(&format!("card_overrides:{}", card.id))
@@ -322,6 +338,8 @@ pub fn load(st: &ServerState, req: &ChatRequest) -> Result<ChatView, String> {
         threads,
         relations,
         preferences,
+        graph,
+        rules,
         everos: None,
         user_name,
     })

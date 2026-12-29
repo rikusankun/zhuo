@@ -190,6 +190,7 @@ function AppContent() {
           newChat={newChat} regenerate={regenerate}
           onEdit={editMessage} onDelete={(id) => { void deleteMessage(id); }}
           onSwipe={cycleSwipe} swipeCount={swipeCount}
+          notes={entityNotes}
         />
         <ChatComposer 
           input={input} setInput={setInput} busy={busy} loading={loading} 

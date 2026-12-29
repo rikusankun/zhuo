@@ -252,6 +252,7 @@ fn anthropic_events(v: &Value, prompt_tokens: &mut Option<u64>) -> Vec<SseEvent>
                 prompt_tokens: *prompt_tokens,
                 completion_tokens: completion,
                 total_tokens: total,
+                ..Default::default()
             }));
             if let Some(reason) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
                 if !reason.is_empty() {
@@ -303,6 +304,7 @@ fn gemini_events(v: &Value) -> Vec<SseEvent> {
             prompt_tokens: prompt,
             completion_tokens: completion,
             total_tokens: total,
+            ..Default::default()
         }));
     }
     out

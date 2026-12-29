@@ -171,6 +171,18 @@ pub fn build_with(
     } else {
         None
     };
+    // C7/C8/D1【图谱】：跟背景块同一节奏；份额固定 3%，只按整行切。
+    let graph = if inject {
+        view.graph.as_deref().and_then(|g| cap_graph_share(g, budget))
+    } else {
+        None
+    };
+    // D1【规则】：跟背景块同一节奏；份额固定 2%，只按整行切。
+    let rules = if inject {
+        view.rules.as_deref().and_then(|r| cap_rules_share(r, budget))
+    } else {
+        None
+    };
     let retrieval = merge_context(
         recap,
         entity,
@@ -179,6 +191,18 @@ pub fn build_with(
         everos,
         hits_block,
     );
+    // 【图谱】排在背景块最前（在【偏好】之后），只换行拼接。
+    let retrieval = match (graph, retrieval) {
+        (Some(g), Some(retr)) => Some(format!("{g}\n{retr}")),
+        (Some(g), None) => Some(g.to_string()),
+        (None, retr) => retr,
+    };
+    // 【规则】是触发器块：排在【图谱】之后、其他背景之前。
+    let retrieval = match (rules, retrieval) {
+        (Some(r), Some(retr)) => Some(format!("{r}\n{retr}")),
+        (Some(r), None) => Some(r.to_string()),
+        (None, retr) => retr,
+    };
     // D5【偏好】常驻块：不跟背景节奏走，每轮都带（开关关/书里没写就是 None）。
     // 排在最前面，后面拼不拼背景都不影响它的前缀；内容只在 `偏好.md` 变时才变，
     // 所以它不吃前缀缓存。
@@ -267,8 +291,10 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
     if ctx.is_empty() {
         return Vec::new();
     }
-    const MARKERS: [(&str, &str); 8] = [
+    const MARKERS: [(&str, &str); 10] = [
         ("【偏好】", "偏好"),
+        ("【图谱】", "图谱"),
+        ("【规则】", "规则"),
         ("【前情提要】", "前情提要"),
         ("【实体档案】", "实体档案"),
         ("【未完的事】", "未完的事"),
@@ -316,6 +342,36 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
                         hit_key: "preferences".into(),
                         title: "偏好".into(),
                         chars: segment.chars().count(),
+                    });
+                }
+            }
+            "图谱" => {
+                for line in segment.lines().skip(1) {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let body = line.strip_prefix("- ").unwrap_or(line);
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: format!("graph:{}", zhuo_memory::normalized_key(body)),
+                        title: body.to_string(),
+                        chars: line.chars().count(),
+                    });
+                }
+            }
+            "规则" => {
+                for line in segment.lines().skip(1) {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let body = line.strip_prefix("- ").unwrap_or(line);
+                    ledger.push(InjectionEntry {
+                        channel: label.to_string(),
+                        hit_key: format!("rule:{}", zhuo_memory::normalized_key(body)),
+                        title: body.to_string(),
+                        chars: line.chars().count(),
                     });
                 }
             }
@@ -519,8 +575,10 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         let ctx = &last.content[..last.content.len() - tail.len()];
         push(&mut found, "本轮输入", input);
         if !ctx.is_empty() {
-            const MARKERS: [(&str, &str); 8] = [
+            const MARKERS: [(&str, &str); 10] = [
                 ("【偏好】", "偏好"),
+                ("【图谱】", "图谱"),
+                ("【规则】", "规则"),
                 ("【前情提要】", "前情提要"),
                 ("【实体档案】", "实体档案"),
                 ("【未完的事】", "未完的事"),
@@ -559,10 +617,12 @@ fn measure_blocks(messages: &[Msg], input: &str) -> Vec<BlockUsage> {
         push(&mut found, "本轮输入（含背景）", last.content.as_str());
     }
 
-    const ORDER: [&str; 13] = [
+    const ORDER: [&str; 15] = [
         "系统提示",
         "角色状态",
         "偏好",
+        "图谱",
+        "规则",
         "前情提要",
         "实体档案",
         "未完的事",
@@ -709,6 +769,20 @@ fn cap_threads_share(text: &str, budget: usize) -> Option<String> {
 
 fn cap_relations_share(text: &str, budget: usize) -> Option<String> {
     cap_block_share(text, budget, RELATIONS_SHARE_PCT)
+}
+
+/// 【图谱】的份额（契约 R11 同档：3%）。
+const GRAPH_SHARE_PCT: usize = 3;
+
+fn cap_graph_share(text: &str, budget: usize) -> Option<String> {
+    cap_block_share(text, budget, GRAPH_SHARE_PCT)
+}
+
+/// 【规则】的份额（触发器块，2% 足够 2 条规则）。
+const RULES_SHARE_PCT: usize = 2;
+
+fn cap_rules_share(text: &str, budget: usize) -> Option<String> {
+    cap_block_share(text, budget, RULES_SHARE_PCT)
 }
 
 /// 前情提要 / 实体档案 /【未完的事】/【关系】/ EverOS 旧事 / 检索块合成一段背景文本。
@@ -875,6 +949,8 @@ mod tests {
             threads: None,
             relations: None,
             preferences: None,
+            graph: None,
+            rules: None,
             everos: None,
             user_name: "旅人".into(),
         }

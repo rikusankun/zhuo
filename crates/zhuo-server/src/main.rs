@@ -23,8 +23,10 @@ mod config;
 mod history_formatter;
 mod logging;
 mod lore_injector;
+mod metrics;
 mod prompt;
 mod providers;
+mod replay;
 mod routes;
 pub mod services;
 mod state;
@@ -57,7 +59,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{middleware, Router};
 use std::future::IntoFuture;
 
@@ -191,6 +193,8 @@ async fn main() -> anyhow::Result<()> {
     let spa_root = dist.clone();
     let app = Router::new()
         .route("/api/health", get(routes::health))
+        .route("/metrics", get(routes::metrics))
+        .route("/api/ps", get(routes::connection::ollama_ps))
         .route("/api/cards", get(routes::cards).post(routes::create_card))
         .route("/api/cards/import", post(routes::import_card))
         .route("/api/cards/import-many", post(routes::import_cards))
@@ -202,6 +206,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/ollama/tags", get(routes::ollama_tags))
         .route("/api/connection/models", post(routes::connection_models))
+        .route("/api/connection/book", put(routes::connection::set_book_connection))
         .route("/api/compatibility", get(routes::compatibility))
         .route(
             "/api/compatibility/worldbook",
@@ -266,6 +271,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/vault/promote", post(routes::promote_note))
         .route("/api/vault/evolve", post(routes::evolve_notes))
         .route("/api/vault/import", post(routes::import_vault))
+        .route("/api/vault/janitor", get(routes::vault::janitor_vault))
         // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
         .fallback(move |req: Request<Body>| {
             let root = spa_root.clone();
@@ -312,6 +318,15 @@ async fn main() -> anyhow::Result<()> {
                     "启动同步：无主的书已保留（目录里留了标记说明原因）"
                 );
             }
+        });
+    }
+    // F3 开机补账：重启后把积压到门槛的会话排进整理队列，不用等下一轮聊天。
+    {
+        let bg = st.clone();
+        tokio::spawn(async move {
+            // 让启动同步先回灌完，账对齐了再补
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            crate::services::context::persist::spawn_startup_backlog(bg);
         });
     }
 

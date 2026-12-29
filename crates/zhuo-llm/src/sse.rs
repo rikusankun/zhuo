@@ -103,6 +103,9 @@ pub(crate) fn parse_event(data: &str, events: &mut Vec<SseEvent>, done: &mut boo
             prompt_tokens: u.get("prompt_tokens").and_then(num),
             completion_tokens: u.get("completion_tokens").and_then(num),
             total_tokens: u.get("total_tokens").and_then(num),
+            cached_tokens: u
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .and_then(num),
         }));
     }
     if let Some(content) = v

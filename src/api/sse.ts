@@ -22,10 +22,12 @@ export type ChatEvent = {
   context?: ContextUsage;
 };
 
-/** Decode complete SSE events, including split UTF-8 and a final frame without a newline. */
+/** Decode complete SSE events, including split UTF-8 and a final frame without a newline.
+ *  E6 断线可续：每个 `id:` 行会写进 `idBox`，客户端断线重连时把它当 `Last-Event-ID` 带回去。 */
 export async function consumeChatStream(
   stream: ReadableStream<Uint8Array>,
   onEvent: (event: ChatEvent) => void,
+  idBox: { value: string | null } = { value: null },
 ): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -47,6 +49,7 @@ export async function consumeChatStream(
   const line = (value: string) => {
     if (value === '') dispatch();
     else if (value.startsWith('data:')) data.push(value.slice(5).replace(/^ /, ''));
+    else if (value.startsWith('id:')) idBox.value = value.slice(3).replace(/^ /, '');
   };
   try {
     while (!finished) {

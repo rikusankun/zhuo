@@ -9,6 +9,7 @@
 
 pub mod context;
 pub mod everos;
+pub mod janitor;
 pub mod lore;
 pub mod memory_service;
 pub mod summarize;

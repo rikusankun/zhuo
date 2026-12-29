@@ -839,3 +839,26 @@ body,.app-shell,.left-sidebar,.main-stage{font-family:var(--font-sans)}
 .crash-screen h1{margin:0;font-size:20px;color:#e3e5ef}
 .crash-screen p{margin:0;font-size:13px;color:#8b8e9b}
 .broken-msg{color:#b0b3c0}
+
+/* H4 虚拟滚动：列表是定高舞台，行是绝对定位，只画可视区附近 */
+.vlist{position:relative}
+.vrow{position:absolute;top:0;left:0;right:0;overflow:hidden}
+
+/* H2 溯源：回复里的人名标签 */
+.message-content .mention{margin:0 1px;padding:0;border:0;background:transparent;color:#c9baff;border-bottom:1px dashed #6e56cf80;cursor:pointer;font-size:inherit;line-height:inherit}
+.message-content .mention:hover{color:#e4dcff;border-bottom-color:#c9baff}
+
+/* H2 溯源：点开名字看到的实体笔记 */
+.note-backdrop{display:flex;align-items:center;justify-content:center}
+.note-viewer{width:min(640px,92vw);max-height:76vh;display:flex;flex-direction:column;border:1px solid #3a3c48;border-radius:14px;background:#17181f;box-shadow:0 24px 90px #000b;overflow:hidden}
+.note-viewer-head{flex:0 0 46px;padding:0 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #2c2e39}
+.note-viewer-head strong{font-size:13px;color:#d9dbe6}
+.note-viewer-head button{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:#8b8e9b;cursor:pointer}
+.note-viewer-head button:hover{background:#262733;color:#e3e5ef}
+.note-viewer-body{overflow:auto;padding:14px 18px}
+.note-line{display:flex;gap:10px;padding:7px 0;border-bottom:1px dashed #262833;font-size:13px;line-height:1.6}
+.note-line em{flex:0 0 64px;color:#6e7280;font-style:normal;font-size:11px;padding-top:2px}
+.note-line span{color:#d8d9e1;word-break:break-word}
+.note-line.pending span{color:#9c94b3}
+.note-line.pending em{color:#7d748f}
+.note-empty{margin:18px 0;color:#7f8290;font-size:13px;text-align:center}

@@ -3,6 +3,7 @@
 pub mod chat_store;
 pub mod config;
 pub mod freshness;
+pub mod graph;
 pub mod hub;
 pub mod jieba;
 pub mod layout;

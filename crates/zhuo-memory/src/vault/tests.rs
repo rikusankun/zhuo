@@ -373,6 +373,52 @@ fn recap_lands_in_summary_dir() {
     let _ = fs::remove_dir_all(&p);
 }
 
+/// §5.1 分章提要文件化：章节写进 `## 分章`、能原样读回，
+/// 且 `read_summary` 不含章节（老读法行为不变）。
+#[test]
+fn chapters_roundtrip_through_summary_file() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_chapters_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+
+    let chapters = vec![
+        (1, 20, "两人在冬堡相识。".to_string()),
+        (21, 40, "同行南下，途经雪原。".to_string()),
+    ];
+    let path = vault
+        .write_summary_with_chapters(
+            "苏菲18",
+            "chat-1",
+            40,
+            "2026-12-03 21:14:00",
+            "两人从冬堡走到镇上。",
+            &chapters,
+        )
+        .unwrap();
+    let book = "苏菲18_chat-1";
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("## 分章"), "{text}");
+    assert!(text.contains("- 消息 1~20：两人在冬堡相识。"), "{text}");
+
+    // 读回：章节按顺序、字段完整
+    let back = vault.read_chapters(book);
+    assert_eq!(back, chapters, "章节应原样读回");
+    // 滚动提要：不含章节小节，老读法拿到的还是那一段
+    let summary = vault.read_summary(book).unwrap();
+    assert_eq!(summary, "两人从冬堡走到镇上。");
+    assert!(!summary.contains("分章"));
+
+    // 文件里没有分章小节时读回空
+    vault
+        .write_summary("苏菲18", "chat-1", 40, "2026-12-03 21:14:00", "只有一段。")
+        .unwrap();
+    assert!(vault.read_chapters(book).is_empty());
+
+    let _ = fs::remove_dir_all(&p);
+}
+
 #[test]
 fn wikilinks_stay_in_store_and_strip_on_prompt() {
     let lore = "---\ntype: lore\nbook: \"苏菲18\"\ncategory: \"设定\"\nkeys: [\"灵根\"]\nsecondary_keys: []\nconstant: true\nselective: true\norder: 0\ndepth: null\nenabled: true\n---\n\n[[灵根]]分五行，[[修真境界|境界]]共九层，见 [[万界大陆]]。\n";
@@ -1831,5 +1877,60 @@ fn doctor_is_read_only_and_finds_five_kinds_of_problems() {
     assert_eq!(fs::read(&note_path).unwrap(), before_note);
     assert_eq!(fs::read(&world_path).unwrap(), before_world);
     assert_eq!(fs::read(&threads_path).unwrap(), before_threads);
+    let _ = fs::remove_dir_all(&p);
+}
+
+/// C7/C8：图从正文 frontmatter 的关系块和关系账本收边，落 json + 卷报告；
+/// 章数不变不重建（卷账），章数变了重建。
+#[test]
+fn graph_rebuilds_from_body_and_relations_and_only_when_stale() {
+    let mut p = std::env::temp_dir();
+    p.push(format!("zhuo_graph_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    let vault = Vault::new(&p);
+    vault.ensure().unwrap();
+    let book = "翁法书";
+    // 实体节点
+    vault
+        .append_entity_fact(book, "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
+        .unwrap();
+    vault
+        .append_entity_fact(book, "角色", "陆山君", "[身份] 陆山君 是 剑修 #角色")
+        .unwrap();
+    vault
+        .append_entity_fact(book, "地点", "冬堡", "[设定] 冬堡 是 北境要塞 #地点")
+        .unwrap();
+    // 关系账本：一对
+    vault
+        .append_relation(book, "苏菲", "陆山君", &[("信任".into(), "高".into())], "2026-12-29")
+        .unwrap();
+    // 正文一卷：frontmatter relations 块（边从正文抽，不靠双链）
+    let body_dir = vault.book_dir(book).join("正文");
+    fs::create_dir_all(&body_dir).unwrap();
+    let body = "---\ntype: chat\nbook: \"翁法书\"\ncard: \"苏菲\"\nrelations:\n  relates_to: [\"[[冬堡]]\"]\n---\n\n# 第一卷\n\n对话正文……\n";
+    fs::write(body_dir.join("卷1.md"), body).unwrap();
+
+    // 首次重建：有节点、有边、卷报告文件落盘
+    let report = vault.rebuild_graph(book).unwrap();
+    assert!(report.nodes >= 3, "{report:?}");
+    assert!(report.edges >= 2, "{report:?}");
+    assert!(vault.graph_path(book).exists(), "缺 .zhuo-graph.json");
+    assert!(vault.volume_report_path(book).exists(), "缺 卷报告.md");
+    let text = fs::read_to_string(vault.volume_report_path(book)).unwrap();
+    assert!(text.contains("要点（findings）"), "{text}");
+    assert!(text.contains("苏菲"), "{text}");
+
+    // 卷账：章数没变不重建，章数变了重建
+    assert!(!vault.rebuild_graph_if_stale(book).unwrap(), "章数没变不该重建");
+    fs::write(body_dir.join("卷2.md"), body).unwrap();
+    assert!(vault.rebuild_graph_if_stale(book).unwrap(), "章数变了要重建");
+
+    // 没有边的书：清掉旧快照，不留过期索引
+    let empty = vault.book_dir("空书");
+    fs::create_dir_all(&empty).unwrap();
+    fs::write(vault.graph_path("空书"), "{}").unwrap();
+    vault.rebuild_graph("空书").unwrap();
+    assert!(!vault.graph_path("空书").exists());
+
     let _ = fs::remove_dir_all(&p);
 }

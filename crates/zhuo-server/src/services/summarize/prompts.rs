@@ -125,7 +125,41 @@ pub(crate) fn world_addon(
     )
 }
 
-/// 带话中 / 线索 / 关系 / 视角 / 世界状态五个开关的提取 prompt 组装（B6）。
+/// 规则通道开关（D1，默认关）。
+pub(crate) fn rules_enabled() -> bool {
+    crate::config::env_truthy(crate::config::ENV_RULES)
+}
+
+/// 规则（D1）的额外提示词：只记「如果…就…」式的条件规则，
+/// 写进 `设定/规则.md`，聊天时消息命中条件词才带进上下文。
+pub(crate) fn rules_addon(
+    number: usize,
+    claim_split: bool,
+    threads: bool,
+    relations: bool,
+    world: bool,
+) -> String {
+    let mut keys = vec!["\"recap\":\"一句话\"", "\"facts\":[...]"];
+    if claim_split {
+        keys.push("\"claims\":[...]");
+    }
+    if threads {
+        keys.push("\"threads\":[...]");
+    }
+    if relations {
+        keys.push("\"relations\":[...]");
+    }
+    if world {
+        keys.push("\"world\":[...]");
+    }
+    keys.push("\"rules\":[...]");
+    format!(
+        "\n\n{number}. 另加一个 rules 数组，只记「如果…就…」式的世界规则（例如「如果苏菲提到妹妹，她就变得沉默」），每项格式 {{\"if\":\"触发条件\",\"then\":\"随之发生的事\",\"q\":\"原话\"}}；if 写清触发条件（不超过 20 字），then 写后果（不超过 30 字）。这些不算 facts，不要写进 facts。没有就输出 []。整个 JSON 结构为 {{{}}}。",
+        keys.join(",")
+    )
+}
+
+/// 带话中 / 线索 / 关系 / 视角 / 世界状态 / 规则六个开关的提取 prompt 组装（D1）。
 /// 全 `false` 时与旧 `extract_prompt` 逐字节一致。
 pub(crate) fn extract_prompt_with_all_features(
     transcript: &str,
@@ -135,8 +169,9 @@ pub(crate) fn extract_prompt_with_all_features(
     relations: bool,
     perspective: bool,
     world_delta: bool,
+    rules: bool,
 ) -> Vec<Msg> {
-    if !claim_split && !threads && !relations && !perspective && !world_delta {
+    if !claim_split && !threads && !relations && !perspective && !world_delta && !rules {
         return extract_prompt(transcript, entities);
     }
     let mut system = String::from(EXTRACT_SYSTEM);
@@ -169,6 +204,16 @@ pub(crate) fn extract_prompt_with_all_features(
             threads,
             relations,
         ));
+        number += 1;
+    }
+    if rules {
+        system.push_str(&rules_addon(
+            number,
+            claim_split,
+            threads,
+            relations,
+            world_delta,
+        ));
     }
     prompt_with(&system, transcript, entities, "输出记忆卡片（JSON）：")
 }
@@ -191,6 +236,7 @@ pub(crate) fn extract_prompt_with_options(
         threads,
         relations,
         perspective,
+        false,
         false,
     )
 }
@@ -272,6 +318,44 @@ pub(crate) fn quote_lines(transcript: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// 切段（C2）的系统提示词：只输出切点，不解释。
+pub(crate) const SEGMENT_SYSTEM: &str = "你是对话切段器。把一段角色扮演对话按话题切成 2~4 段，输出 JSON：{\"cuts\":[6,12]}——cuts 里是新话题第一句的序号（从 1 起，第一段不用写）。切在话题转换处：换了场景、换了话题、或一件事告一段落。只有一个话题就输出 {\"cuts\":[]}。只输出这一行 JSON，不要解释。";
+
+/// 切段提示词组装（C2）。
+pub(crate) fn segment_prompt(transcript: &str) -> Vec<Msg> {
+    let lines = quote_lines(transcript);
+    let user = format!(
+        "对话记录：\n{lines}\n\n请按话题切段，输出切点（JSON）："
+    );
+    vec![Msg::system(SEGMENT_SYSTEM), Msg::user(user)]
+}
+
+/// 先猜再比（C3）的预测系统提示词。
+pub(crate) const PREDICT_SYSTEM: &str = "你是记忆预测器。下面给出这本书目前的剧情提要、已有实体和关系账本，请预测「接下来的对话里很可能继续成立、值得记下来的长期事实」，输出 JSON：{\"facts\":[{\"s\":\"苏菲\",\"r\":\"是\",\"o\":\"学生\"}]}，最多 8 条，只写你真正有把握的。只输出这一行 JSON，不要解释。";
+
+/// 预测提示词组装（C3）：输入只有「已知」，不含新对话——模型猜的越多、提取时越能看出意外。
+pub(crate) fn predict_prompt(recap: &str, entities: &[String], relations: &str) -> Vec<Msg> {
+    let recap = if recap.trim().is_empty() {
+        "（还没有）".to_string()
+    } else {
+        recap.trim().to_string()
+    };
+    let known = if entities.is_empty() {
+        String::new()
+    } else {
+        format!("已有实体：{}\n\n", entities.iter().take(40).cloned().collect::<Vec<_>>().join("、"))
+    };
+    let rels = if relations.trim().is_empty() {
+        String::new()
+    } else {
+        format!("关系账本：\n{relations}\n\n")
+    };
+    let user = format!(
+        "{known}{rels}当前剧情提要：\n{recap}\n\n请预测接下来会继续成立的长期事实（JSON）："
+    );
+    vec![Msg::system(PREDICT_SYSTEM), Msg::user(user)]
 }
 
 #[cfg(test)]
@@ -432,6 +516,7 @@ mod tests {
             false,
             false,
             false,
+            false,
         );
         assert_eq!(off[0].content, plain[0].content);
         let on = extract_prompt_with_all_features(
@@ -442,9 +527,59 @@ mod tests {
             false,
             false,
             true,
+            false,
         );
         let sys = &on[0].content;
         assert!(sys.contains("\n\n12. 另加一个 world 数组"), "{sys}");
         assert!(sys.contains("{\"recap\":\"一句话\",\"facts\":[...],\"world\":[...]}"));
+    }
+
+    #[test]
+    fn rules_prompt_is_opt_in_and_numbers_after_world() {
+        let plain = extract_prompt("苏菲：我会回来的。", &[]);
+        let off = extract_prompt_with_all_features(
+            "苏菲：我会回来的。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(off[1].content, plain[1].content);
+
+        let only = extract_prompt_with_all_features(
+            "苏菲：我会回来的。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        let sys = &only[0].content;
+        assert!(sys.starts_with(EXTRACT_SYSTEM));
+        assert!(sys.contains("\n\n12. 另加一个 rules 数组"), "{sys}");
+        assert!(sys.contains("{\"recap\":\"一句话\",\"facts\":[...],\"rules\":[...]}"));
+
+        let all = extract_prompt_with_all_features(
+            "苏菲：我会回来的。",
+            &[],
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+        let sys = &all[0].content;
+        assert!(sys.contains("\n\n17. 另加一个 rules 数组"), "{sys}");
+        assert!(
+            sys.contains("\"claims\":[...],\"threads\":[...],\"relations\":[...],\"world\":[...],\"rules\":[...]"),
+            "{sys}"
+        );
     }
 }

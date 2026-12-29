@@ -124,6 +124,22 @@ const SERVER_ONLY: &[(&str, &str)] = &[
         "/api/vault/checkpoint",
         "WAL 落盘入口，给备份脚本（tools/shutong.ps1）在拷库前调用，界面不调",
     ),
+    (
+        "/api/vault/janitor",
+        "清道夫手动触发（C9），运维看这次裁了多少条，界面不调",
+    ),
+    (
+        "/api/connection/book",
+        "书级采样覆盖（E4），给脚本和调试用，界面不调",
+    ),
+    (
+        "/metrics",
+        "进程指标（G2），给监控脚本和 Grafana 刮取，界面不调",
+    ),
+    (
+        "/api/ps",
+        "模型驻留代理（G3），运维看谁占着显存，界面不调",
+    ),
 ];
 
 /// 前端用动态段拼出来的路径，展开成实际路由后比对。

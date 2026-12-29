@@ -286,6 +286,9 @@ export function useConversation(
     let active = chatId;
     let previous = messages;
     let received = false;
+    // E6 断线可续：请求体和最后收到的事件号在 catch 里还要用
+    let payload: ChatInput | null = null;
+    const lastEventId: { value: string | null } = { value: null };
     
     const isCurrent = () => 
       selection.current.cardId === currentCard && 
@@ -325,7 +328,7 @@ export function useConversation(
       );
       
       // 发起 SSE 流式请求
-      const stream = await api.chat.stream({ 
+      payload = { 
         card: currentCard, 
         chat_id: active,
         message: text, 
@@ -333,7 +336,8 @@ export function useConversation(
         regenerate, 
         model,
         ...contextRef.current 
-      }, controller.signal);
+      };
+      const stream = await api.chat.stream(payload, controller.signal);
       
       let streamError = '';
       await consumeChatStream(stream, event => {
@@ -359,7 +363,7 @@ export function useConversation(
         
         if (typeof event.usage?.total_tokens === 'number') setUsage(event.usage.total_tokens);
         if (event.error) streamError = event.error;
-      });
+      }, lastEventId);
       
       if (streamError) throw new Error(streamError);
       if (isCurrent()) {
@@ -375,7 +379,52 @@ export function useConversation(
     } catch (e) {
       if (isCurrent()) {
         if ((e as Error).name === 'AbortError') addToast('info', '已停止生成');
-        else addToast('error', String(e));
+        else {
+          // E6 断线可续：已经收到过内容、也记过事件号，就先按断点补尾巴，
+          // 而不是把半截回复当失败扔掉。
+          const resumeId = lastEventId.value;
+          if (received && resumeId && payload) {
+            try {
+              const resumeStream = await api.chat.stream(
+                payload,
+                controller.signal,
+                { 'Last-Event-ID': resumeId },
+              );
+              let resumeError = '';
+              await consumeChatStream(resumeStream, event => {
+                if (!isCurrent()) return;
+                if (typeof event.token === 'string') {
+                  streamRef.current += event.token;
+                  setStreamText(streamRef.current);
+                }
+                if (typeof event.usage?.total_tokens === 'number') setUsage(event.usage.total_tokens);
+                if (event.error) resumeError = event.error;
+              });
+              if (resumeError) throw new Error(resumeError);
+              if (isCurrent()) {
+                addToast('success', '已续上，回复保存完整');
+                void api.history.get(active).then(rows => {
+                  if (!isApiError(rows) && isCurrent()) setMessages(display(rows));
+                }).catch(() => {});
+              }
+              setStreamText('');
+              streamRef.current = '';
+              return; // 续传成功：整条回复完好，跳过下面的报错提示
+            } catch (e2) {
+              if (isCurrent()) addToast('error', `续传失败，回复可能不完整：${String(e2)}`);
+              // 补不上就保当前已经显示出来的部分
+              if (received && streamRef.current) {
+                const partial = streamRef.current;
+                setMessages(rows => rows.map((m, i) =>
+                  i === rows.length - 1 ? { ...m, content: partial } : m));
+              }
+              setStreamText('');
+              streamRef.current = '';
+              return;
+            }
+          }
+          addToast('error', String(e));
+        }
         
         // 已经流出了一部分：留在气泡里，别凭空消失
         if (received && streamRef.current) {

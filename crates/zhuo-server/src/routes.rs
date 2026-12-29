@@ -26,6 +26,7 @@ pub use vault::{
     promote_note, rebuild_vault, reclassify_vault, retag_vault, set_vault,
 };
 
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -396,21 +397,39 @@ pub fn sse_error(msg: String) -> Sse<SseStream> {
     let (tx, rx) = unbounded_channel::<String>();
     let _ = tx.send(json!({ "error": msg }).to_string());
     let _ = tx.send("[DONE]".into());
-    Sse::new(unfold_rx(rx, None))
+    Sse::new(unfold_rx(rx, None, None))
 }
 
+/// E6 断线可续：每个事件带 `id: 轮次:序号`，同时把事件体记进内存缓冲，
+/// 客户端断线重连时带 `Last-Event-ID` 来补尾巴（见 `crate::replay`）。
 pub fn unfold_rx(
     rx: UnboundedReceiver<String>,
     on_close: Option<Box<dyn FnOnce() + Send>>,
+    replay: Option<crate::replay::ReplayHandle>,
 ) -> SseStream {
     let on_close = Arc::new(std::sync::Mutex::new(on_close));
-    Box::pin(futures_util::stream::unfold(rx, move |mut rx| {
+    Box::pin(futures_util::stream::unfold((rx, 0u64), move |(mut rx, idx)| {
         let on_close = on_close.clone();
+        let replay = replay.clone();
         async move {
             match rx.recv().await {
-                Some(payload) => Some((Ok(Event::default().data(payload)), rx)),
+                Some(payload) => {
+                    let event = match replay.as_ref() {
+                        Some(h) => {
+                            crate::replay::record(h, &payload);
+                            Event::default()
+                                .id(format!("{}:{idx}", h.turn()))
+                                .data(payload)
+                        }
+                        None => Event::default().data(payload),
+                    };
+                    Some((Ok(event), (rx, idx + 1)))
+                }
                 None => {
                     // 流结束后取回调；锁中毒也要拿到它，否则 on_close 永远不触发。
+                    if let Some(h) = replay.as_ref() {
+                        crate::replay::mark_done(h);
+                    }
                     if let Some(cb) = on_close.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         cb();
                     }
@@ -457,4 +476,32 @@ pub async fn health() -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_ms": started.elapsed().as_millis() as u64,
     }))
+}
+
+/// G2 `/metrics`：机器自己看得见自己。Prometheus 文本格式，可直接被刮取。
+/// 缓存命中只记上游明确报的数（`prompt_tokens_details.cached_tokens`），不猜。
+pub async fn metrics(State(st): State<crate::state::ServerState>) -> Response {
+    let c = crate::metrics::counters();
+    let body = format!(
+        "# TYPE zhuo_chat_requests_total counter\nzhuo_chat_requests_total {}\n\
+         # TYPE zhuo_tokens_prompt_total counter\nzhuo_tokens_prompt_total {}\n\
+         # TYPE zhuo_tokens_completion_total counter\nzhuo_tokens_completion_total {}\n\
+         # TYPE zhuo_tokens_cached_total counter\nzhuo_tokens_cached_total {}\n\
+         # TYPE zhuo_inflight_chats gauge\nzhuo_inflight_chats {}\n\
+         # TYPE zhuo_extracting_now gauge\nzhuo_extracting_now {}\n",
+        c.chat_requests.load(std::sync::atomic::Ordering::Relaxed),
+        c.prompt_tokens.load(std::sync::atomic::Ordering::Relaxed),
+        c.completion_tokens.load(std::sync::atomic::Ordering::Relaxed),
+        c.cached_tokens.load(std::sync::atomic::Ordering::Relaxed),
+        st.inflight_chats(),
+        st.extracting_now(),
+    );
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }

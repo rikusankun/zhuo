@@ -161,6 +161,58 @@ fn needs_recap(st: &ServerState, chat_id: &str) -> bool {
     empty || last - upto >= 24
 }
 
+/// F3 开机补账：重启后先把「积压到门槛、却因为关机没被整理」的会话补上。
+///
+/// 平时是聊完一轮才踢搬运；机器直接关了（或崩溃）时，这批积压要等到
+/// 下一次聊天才被处理——开机第一句会正好卡在几十秒的提取上。
+/// 所以开机就扫一遍：积压到门槛的会话立刻排队补账，最多补 3 本，
+/// 不把刚启动的机器占成「开机即满负荷」。
+const MAX_STARTUP_BACKLOG: usize = 3;
+
+pub fn spawn_startup_backlog(st: ServerState) {
+    if !st.summary_enabled() {
+        return;
+    }
+    let mut backlog: Vec<(String, String)> = Vec::new();
+    let chats = match st.hub.list_chats(None) {
+        Ok(chats) => chats,
+        Err(e) => {
+            tracing::warn!("[summarize] 开机补账：读会话列表失败(已跳过): {e:#}");
+            return;
+        }
+    };
+    for chat in chats {
+        let unprocessed = st
+            .hub
+            .with_chat(&chat.id, |c| c.count_unprocessed())
+            .unwrap_or(0);
+        if unprocessed >= st.summary_rounds {
+            backlog.push((st.card_key(&chat.card), chat.id.clone()));
+            tracing::info!(
+                chat = chat.id.as_str(),
+                unprocessed,
+                "开机补账：发现积压，排队整理"
+            );
+        }
+        if backlog.len() >= MAX_STARTUP_BACKLOG {
+            break;
+        }
+    }
+    if backlog.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        // 一本一本来：summarize_card 自己会等场上安静 6 秒再动，
+        // 这里顺序执行是怕刚开机就同时开好几路模型调用。
+        for (card, chat) in backlog {
+            match memory_service::summarize_card(&st, &card, &chat, false).await {
+                Ok(_) => {}
+                Err(e) => tracing::warn!("[summarize] {card}/{chat}: 开机补账失败(已跳过): {e:#}"),
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
