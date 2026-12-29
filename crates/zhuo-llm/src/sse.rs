@@ -106,6 +106,11 @@ pub(crate) fn parse_event(data: &str, events: &mut Vec<SseEvent>, done: &mut boo
             cached_tokens: u
                 .pointer("/prompt_tokens_details/cached_tokens")
                 .and_then(num),
+            // 有的网关报在 details 里，有的直接平铺在 usage 顶层，两处都认。
+            reasoning_tokens: u
+                .pointer("/completion_tokens_details/reasoning_tokens")
+                .and_then(num)
+                .or_else(|| u.get("reasoning_tokens").and_then(num)),
         }));
     }
     if let Some(content) = v

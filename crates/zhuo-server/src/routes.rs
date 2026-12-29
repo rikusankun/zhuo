@@ -447,7 +447,7 @@ pub fn unfold_rx(
 /// 原样吐到界面上。看得懂的人知道是 Ollama 没开，看不懂的人只会以为软件坏了。
 pub fn upstream_error_message(error: &anyhow::Error) -> String {
     if error.to_string() == zhuo_llm::FIRST_TOKEN_TIMEOUT_ERROR {
-        return "生成超时，请检查上下文或降低显存层数".to_string();
+        return "生成超时：本地请检查上下文或降低显存层数；云端请稍后重试或换模型".to_string();
     }
     let raw = format!("{error:#}");
     if raw.contains("tcp connect error") || raw.contains("client error (Connect)") {

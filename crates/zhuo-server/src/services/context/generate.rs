@@ -263,11 +263,12 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                     think: (connection.provider == "ollama").then_some(false),
                 };
                 // 首字超时按通道区分：本地大模型冷加载要读十几 GB 权重（实测 19GB 模型
-                // 首次进显存远超 30 秒），云端只是网络往返，卡住就是真挂了。
+                // 首次进显存远超 30 秒）；云端只是网络往返，但推理网关可能
+                // 整段思考都不下发增量（首字=思考完才来），30 秒太紧，给 60。
                 let first_token_timeout = if connection.provider == "ollama" {
                     std::time::Duration::from_secs(240)
                 } else {
-                    std::time::Duration::from_secs(30)
+                    std::time::Duration::from_secs(60)
                 };
                 let generation = zhuo_llm::stream_chat_ex_with_first_token_timeout(
                     &cfg,
@@ -373,8 +374,22 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
                 }
                 persist::spawn_after_turn(st2.clone(), card_key, chat_id);
             }
-            Ok(_) => {
-                let _ = tx.send(serde_json::json!({ "error": "空回复" }).to_string());
+            Ok(outcome) => {
+                // 空正文也要给出可判断的线索：结束原因 + 生成量，
+                // 让用户分得清「模型没说话」和「链路断了」。
+                let finish = outcome.finish_reason.as_deref().unwrap_or("未报");
+                let generated = outcome
+                    .usage
+                    .as_ref()
+                    .and_then(|u| u.completion_tokens)
+                    .map(|n| format!("，生成 {n} token"))
+                    .unwrap_or_default();
+                let _ = tx.send(
+                    serde_json::json!({ "error": format!(
+                        "空回复（结束原因 {finish}{generated}）：请重新生成；反复出现请调大最大生成长度或换模型"
+                    ) })
+                    .to_string(),
+                );
             }
             Err(e) => {
                 let _ = tx.send(

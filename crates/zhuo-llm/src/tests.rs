@@ -196,6 +196,64 @@ fn usage_frame_and_string_numbers() {
     assert_eq!(events.last(), Some(&SseEvent::Done));
 }
 
+#[test]
+fn usage_frame_reads_reasoning_tokens_from_details_or_top_level() {
+    // 真实网关形状：思考数报在 completion_tokens_details 里
+    let body = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4150,\"completion_tokens\":377,\"total_tokens\":4527,\"completion_tokens_details\":{\"reasoning_tokens\":154}}}\r\n\r\ndata: [DONE]\r\n\r\n";
+    let events = SseParser::new().push(body).unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(SseEvent::Usage(Usage { reasoning_tokens: Some(154), .. }))
+    ));
+    // 有的网关平铺在 usage 顶层
+    let body = b"data: {\"choices\":[],\"usage\":{\"reasoning_tokens\":31}}\r\n\r\ndata: [DONE]\r\n\r\n";
+    let events = SseParser::new().push(body).unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(SseEvent::Usage(Usage { reasoning_tokens: Some(31), .. }))
+    ));
+}
+
+#[test]
+fn empty_content_detected_from_reported_reasoning_tokens_without_reasoning_text() {
+    // 网关不下发思考正文、只报数：length 截断 + reasoning_tokens>0 也要认出思考吃光预算
+    let outcome = StreamOutcome {
+        content: String::new(),
+        finish_reason: Some("length".into()),
+        usage: Some(Usage {
+            completion_tokens: Some(400),
+            reasoning_tokens: Some(400),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let err = outcome.empty_content_error().expect("应认出思考吃光预算");
+    assert!(err.contains("max_tokens"), "{err}");
+    assert!(err.contains("400 token"), "{err}");
+
+    // 没截断但光想不说：也要给出可行动的提示，而不是裸「空回复」
+    let outcome = StreamOutcome {
+        content: String::new(),
+        finish_reason: Some("stop".into()),
+        usage: Some(Usage {
+            completion_tokens: Some(30),
+            reasoning_tokens: Some(30),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let err = outcome.empty_content_error().expect("应认出只思考没说话");
+    assert!(err.contains("重新生成"), "{err}");
+
+    // 没思考证据的空正文不归这类管（交给上层报「空回复」）
+    let outcome = StreamOutcome {
+        content: String::new(),
+        finish_reason: Some("stop".into()),
+        ..Default::default()
+    };
+    assert!(outcome.empty_content_error().is_none());
+}
+
 /// 读完整个请求（含 body）再回包，否则过早关闭连接会触发 RST
 async fn read_request(sock: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut buf = Vec::new();

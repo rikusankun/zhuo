@@ -45,6 +45,9 @@ pub struct Usage {
     /// 上游明确报告的缓存命中（OpenAI 风格的 `prompt_tokens_details.cached_tokens`）。
     /// 不报就是 None，不猜。
     pub cached_tokens: Option<u64>,
+    /// 上游报告的思考 token 数（`completion_tokens_details.reasoning_tokens`）。
+    /// 有些网关只报数、不下发思考正文——空正文时要靠它认出「思考吃光预算」。
+    pub reasoning_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,11 +123,20 @@ pub struct StreamOutcome {
 }
 
 impl StreamOutcome {
+    /// 上游报的思考 token 数；没报就是 0，不猜。
+    fn reported_reasoning_tokens(&self) -> u64 {
+        self.usage
+            .as_ref()
+            .and_then(|u| u.reasoning_tokens)
+            .unwrap_or(0)
+    }
+
     /// 正文为空、且上游是被长度截断的 —— 基本等于「思考把预算吃光了」。
+    /// 思考证据认两种：流里真有思考正文；或网关只报数（reasoning_tokens > 0）。
     pub fn truncated_by_reasoning(&self) -> bool {
         self.content.trim().is_empty()
             && self.finish_reason.as_deref() == Some("length")
-            && !self.reasoning.trim().is_empty()
+            && (!self.reasoning.trim().is_empty() || self.reported_reasoning_tokens() > 0)
     }
 
     /// 给用户看的错误说明；不该报错时返回 None。
@@ -133,9 +145,21 @@ impl StreamOutcome {
             return None;
         }
         if self.truncated_by_reasoning() {
+            let thought = if self.reasoning.trim().is_empty() {
+                format!("{} token", self.reported_reasoning_tokens())
+            } else {
+                format!("{} 字", self.reasoning.chars().count())
+            };
             return Some(format!(
-                "模型的思考过程占满了 max_tokens（思考 {} 字，正文 0 字），请把最大生成长度调大（建议 1200 以上）或换非推理模型",
-                self.reasoning.chars().count()
+                "模型的思考过程占满了 max_tokens（思考 {thought}，正文 0 字），请把最大生成长度调大（建议 1200 以上）或换非推理模型"
+            ));
+        }
+        // 没截断但光想不说：推理模型偶尔整轮只输出思考。给出可行动的提示，
+        // 而不是让用户对着「空回复」三个字猜。
+        if self.reported_reasoning_tokens() > 0 {
+            return Some(format!(
+                "模型只思考没说话（思考 {} token，正文 0 字），请重新生成；反复出现就调大最大生成长度",
+                self.reported_reasoning_tokens()
             ));
         }
         None
