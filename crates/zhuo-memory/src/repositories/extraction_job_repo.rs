@@ -3,7 +3,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractionJob {
@@ -52,14 +51,7 @@ impl From<&str> for JobStatus {
 }
 
 fn now_iso() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    // SQLite 的 datetime('now','localtime') 格式：YYYY-MM-DD HH:MM:SS
-    // 这里用 UTC 时间，方便跨时区
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(secs as i64, 0).unwrap_or_default();
-    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+    crate::vault::format::now_iso().replace('T', " ")
 }
 
 pub struct ExtractionJobRepo;

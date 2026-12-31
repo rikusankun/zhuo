@@ -8,6 +8,25 @@ use crate::lore_engine::activated_entries_internal;
 use crate::repositories::memory_repo::MemoryRepo;
 use crate::types::{LoreEntry, PromptHit, RelationRow, ThreadRow};
 
+fn read_scan_depth(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<usize>> {
+    let depth: Option<i64> = row.get(column)?;
+    depth
+        .map(|depth| {
+            usize::try_from(depth)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, depth))
+        })
+        .transpose()
+}
+
+fn sql_scan_depth(depth: Option<usize>) -> rusqlite::Result<Option<i64>> {
+    depth
+        .map(|depth| {
+            i64::try_from(depth)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+        })
+        .transpose()
+}
+
 pub struct LoreRepo;
 
 impl LoreRepo {
@@ -40,7 +59,7 @@ impl LoreRepo {
                 case_sensitive: r.get(8)?,
                 match_whole_words: r.get(9)?,
                 order: r.get(10)?,
-                scan_depth: r.get(11)?,
+                scan_depth: read_scan_depth(r, 11)?,
             })
         })?;
         let current = rows.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -60,6 +79,7 @@ impl LoreRepo {
             .iter()
             .filter(|entry| !entry.content.trim().is_empty())
         {
+            let scan_depth = sql_scan_depth(entry.scan_depth)?;
             tx.execute(
                 "INSERT INTO lore_entries (card_name, source_key, title, triggers, secondary_triggers, content, constant, enabled, selective, case_sensitive, match_whole_words, order_val, scan_depth)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -76,7 +96,7 @@ impl LoreRepo {
                     entry.case_sensitive,
                     entry.match_whole_words,
                     entry.order,
-                    entry.scan_depth,
+                    scan_depth,
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -111,7 +131,7 @@ impl LoreRepo {
                 case_sensitive: r.get(8)?,
                 match_whole_words: r.get(9)?,
                 order: r.get(10)?,
-                scan_depth: r.get(11)?,
+                scan_depth: read_scan_depth(r, 11)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
