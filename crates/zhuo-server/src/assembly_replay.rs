@@ -532,10 +532,7 @@ fn assembly_ledger_round_trip_covers_every_injected_entry() {
             .store
             .record_injection_log(&chat, 1, &case.ledger)
             .expect("台账落库");
-        let rows = corpus
-            .store
-            .list_injection_log(&chat, 1)
-            .expect("台账读回");
+        let rows = corpus.store.list_injection_log(&chat, 1).expect("台账读回");
         assert_eq!(
             rows.len(),
             case.ledger.len(),

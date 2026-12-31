@@ -541,7 +541,15 @@ pub fn parse_card_with_features(
     threads: bool,
     relations: bool,
 ) -> Option<Card> {
-    parse_card_with_all(raw, transcript, known, claim_split, threads, relations, false)
+    parse_card_with_all(
+        raw,
+        transcript,
+        known,
+        claim_split,
+        threads,
+        relations,
+        false,
+    )
 }
 
 /// 带话中 / 线索 / 关系 / 视角四个开关的解析（B5）。
@@ -820,10 +828,7 @@ pub fn parse_card_with_everything(
                     continue;
                 }
                 let Some(op) = normalize_thread_op(raw_op) else {
-                    rejected.push(Rejected {
-                        reason: "op",
-                        line,
-                    });
+                    rejected.push(Rejected { reason: "op", line });
                     continue;
                 };
                 let s = canonical_actor(s);
@@ -878,10 +883,13 @@ pub fn parse_card_with_everything(
                     op: op.to_string(),
                     c: if has_proof { "高" } else { "中" }.to_string(),
                 };
-                match threads_out
-                    .iter_mut()
-                    .find(|t| t.kind == draft.kind && t.s == draft.s && t.r == draft.r && t.o == draft.o && t.op == draft.op)
-                {
+                match threads_out.iter_mut().find(|t| {
+                    t.kind == draft.kind
+                        && t.s == draft.s
+                        && t.r == draft.r
+                        && t.o == draft.o
+                        && t.op == draft.op
+                }) {
                     Some(old) => {
                         if old.c == "中" && draft.c == "高" {
                             *old = draft;
@@ -1040,7 +1048,11 @@ pub fn parse_card_with_everything(
         if let Some(arr) = v.get("rules").and_then(|x| x.as_array()) {
             for item in arr.iter().take(6) {
                 let if_raw = item.get("if").and_then(|x| x.as_str()).unwrap_or("").trim();
-                let then_raw = item.get("then").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let then_raw = item
+                    .get("then")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim();
                 let q = item.get("q").and_then(|x| x.as_str()).unwrap_or("").trim();
                 let line = format!("如果 {if_raw} → {then_raw}");
                 if if_raw.is_empty() || then_raw.is_empty() {
@@ -1470,7 +1482,8 @@ mod tests {
     /// 写进 Obsidian 就是一条永远配不上的边。
     #[test]
     fn card_drops_half_sentence_triplets() {
-        let trans = "陆行舟：我从北边的盐场来，走了三天。苏菲：我记你名字，还答应你。苏菲爱吃糖葫芦。";
+        let trans =
+            "陆行舟：我从北边的盐场来，走了三天。苏菲：我记你名字，还答应你。苏菲爱吃糖葫芦。";
         let raw = r#"{"facts":[
             {"s":"陆行舟","r":"从……来","o":"盐场","t":"事件","q":"我从北边的盐场来"},
             {"s":"苏菲","r":"记","o":"陆行舟的名字，还答应","t":"事件","q":"我记你名字"},
@@ -1554,14 +1567,21 @@ mod b3_thread_tests {
         let on = parse_card_with_options(raw, TRANS, &[], false, true).expect("开着时可解析");
         assert_eq!(on.threads.len(), 2, "{:?}", on.threads);
         let p = &on.threads[0];
-        assert_eq!((p.kind.as_str(), p.s.as_str(), p.r.as_str(), p.o.as_str()), ("承诺", "苏菲", "答应", "会回来"));
+        assert_eq!(
+            (p.kind.as_str(), p.s.as_str(), p.r.as_str(), p.o.as_str()),
+            ("承诺", "苏菲", "答应", "会回来")
+        );
         assert_eq!(p.op, "open");
         assert_eq!(p.c, "高", "q 在原文且当事人出现在原文");
         let q = &on.threads[1];
         assert_eq!(q.kind, "疑问");
         assert_eq!(q.op, "close");
         assert_eq!(q.c, "中", "q 对不上原文，只能是中置信");
-        assert!(on.rejected.iter().any(|r| r.reason == "type"), "未知类型应进 rejected：{:?}", on.rejected);
+        assert!(
+            on.rejected.iter().any(|r| r.reason == "type"),
+            "未知类型应进 rejected：{:?}",
+            on.rejected
+        );
     }
 
     #[test]
@@ -1596,7 +1616,8 @@ mod b4_relation_tests {
         let off = parse_card(raw, TRANS).expect("关着时按旧逻辑解析");
         assert!(off.relations.is_empty(), "开关关着时不解析 relations");
 
-        let on = parse_card_with_features(raw, TRANS, &[], false, false, true).expect("开着时可解析");
+        let on =
+            parse_card_with_features(raw, TRANS, &[], false, false, true).expect("开着时可解析");
         assert_eq!(on.relations.len(), 2, "同一对只留一条：{:?}", on.relations);
         assert_eq!(on.relations[0].a, "苏菲");
         assert_eq!(on.relations[0].b, "陆山君");
@@ -1619,8 +1640,16 @@ mod b4_relation_tests {
         let on = parse_card_with_features(raw, TRANS, &[], false, false, true).expect("可解析");
         let r = &on.relations[0];
         assert_eq!(r.words.len(), 6, "最多 6 个词：{:?}", r.words);
-        assert!(!r.words.iter().any(|(w, _)| w == "恐惧"), "超了丢最低档：{:?}", r.words);
-        assert!(on.rejected.iter().any(|x| x.reason == "type"), "非白名单词应记一条 rejected：{:?}", on.rejected);
+        assert!(
+            !r.words.iter().any(|(w, _)| w == "恐惧"),
+            "超了丢最低档：{:?}",
+            r.words
+        );
+        assert!(
+            on.rejected.iter().any(|x| x.reason == "type"),
+            "非白名单词应记一条 rejected：{:?}",
+            on.rejected
+        );
     }
 
     mod b5_perspective_tests {
@@ -1634,11 +1663,17 @@ mod b4_relation_tests {
                 {"s":"苏菲","r":"是","o":"王国间谍","t":"身份","q":"苏菲：我是王国间谍。","p":"瞒"},
                 {"s":"苏菲","r":"有","o":"铜钥匙","t":"事件","q":"苏菲：钥匙在这。","p":"听说"}
             ],"recap":"苏菲亮出了身份。"}"#;
-            let off = parse_card_with_all(raw, TRANS, &[], false, false, false, false).expect("可解析");
+            let off =
+                parse_card_with_all(raw, TRANS, &[], false, false, false, false).expect("可解析");
             assert!(off.facts.iter().all(|f| f.p.is_empty()), "开关关着时不读 p");
 
-            let on = parse_card_with_all(raw, TRANS, &[], false, false, false, true).expect("可解析");
-            let secret = on.facts.iter().find(|f| f.o == "王国间谍").expect("间谍事实");
+            let on =
+                parse_card_with_all(raw, TRANS, &[], false, false, false, true).expect("可解析");
+            let secret = on
+                .facts
+                .iter()
+                .find(|f| f.o == "王国间谍")
+                .expect("间谍事实");
             assert_eq!(secret.p, "瞒");
             let told = on.facts.iter().find(|f| f.o == "铜钥匙").expect("钥匙事实");
             assert_eq!(told.p, "信", "听说 应归一到 信");
@@ -1649,11 +1684,33 @@ mod b4_relation_tests {
         fn world_field_parses_only_when_switch_on() {
             let raw = r#"{"facts":[],"world":[{"s":"苏菲","k":"位置","v":"雪原","q":"苏菲：我到了雪原。"}],"recap":"苏菲到了雪原。"}"#;
             let trans = "苏菲：我到了雪原。";
-            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, false)
-                .expect("可解析");
+            let off = parse_card_with_everything(
+                raw,
+                trans,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+            )
+            .expect("可解析");
             assert!(off.worlds.is_empty(), "开关关着时不读 world");
-            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, true, false, false)
-                .expect("可解析");
+            let on = parse_card_with_everything(
+                raw,
+                trans,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+            )
+            .expect("可解析");
             assert_eq!(on.worlds.len(), 1);
             assert_eq!(on.worlds[0].s, "苏菲");
             assert_eq!(on.worlds[0].k, "位置");
@@ -1668,13 +1725,40 @@ mod b4_relation_tests {
                 {"if":"天下雨","then":"地面湿","q":""}
             ],"recap":"苏菲讲了妹妹的事。"}"#;
             let trans = "苏菲：我一提到妹妹，就难受。";
-            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, false)
-                .expect("可解析");
+            let off = parse_card_with_everything(
+                raw,
+                trans,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+            )
+            .expect("可解析");
             assert!(off.rules.is_empty(), "开关关着时不读 rules");
 
-            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, true, false)
-                .expect("可解析");
-            assert_eq!(on.rules.len(), 1, "条件词没出现的规则是编的，应被拦：{:?}", on.rules);
+            let on = parse_card_with_everything(
+                raw,
+                trans,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+            )
+            .expect("可解析");
+            assert_eq!(
+                on.rules.len(),
+                1,
+                "条件词没出现的规则是编的，应被拦：{:?}",
+                on.rules
+            );
             assert_eq!(on.rules[0].if_, "苏菲提到妹妹");
             assert_eq!(on.rules[0].then_, "她变得沉默");
             assert_eq!(on.rules[0].c, "高");
@@ -1687,14 +1771,37 @@ mod b4_relation_tests {
 
         #[test]
         fn style_field_parses_only_when_switch_on_and_dedups() {
-            let raw = r#"{"facts":[],"style":["不要翻译腔","不要翻译腔","多写环境氛围","苏菲感到开心"]}"#;
+            let raw =
+                r#"{"facts":[],"style":["不要翻译腔","不要翻译腔","多写环境氛围","苏菲感到开心"]}"#;
             let trans = "玩家：别用翻译腔，多写点环境。苏菲感到开心。";
-            let off = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, false)
-                .expect("可解析");
+            let off = parse_card_with_everything(
+                raw,
+                trans,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+            )
+            .expect("可解析");
             assert!(off.style.is_empty(), "开关关着时不读 style");
 
-            let on = parse_card_with_everything(raw, trans, &[], false, false, false, false, false, false, true)
-                .expect("可解析");
+            let on = parse_card_with_everything(
+                raw,
+                trans,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+            )
+            .expect("可解析");
             // 去重后只剩两条写作偏好；「苏菲感到开心」是角色事实不是文风，但提取器不在此拦
             // （它不含身体过程词、也非 prompt 回声），由模型自律 + 偏好块只读玩家要求兜底。
             assert!(on.style.contains(&"不要翻译腔".to_string()));

@@ -358,9 +358,10 @@ impl MemoryRepo {
                  WHERE card_name = ?1 AND source_chat_id = ?2 AND source_message_id >= ?3
                    AND summary NOT LIKE '%@废:%'",
             )?;
-            let mapped = stmt.query_map(rusqlite::params![card_name, chat_id, message_id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })?;
+            let mapped = stmt
+                .query_map(rusqlite::params![card_name, chat_id, message_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
         let mut updated = Vec::new();

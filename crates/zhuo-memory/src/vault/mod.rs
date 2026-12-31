@@ -476,8 +476,7 @@ impl Vault {
                 if memory.is_empty() && pending.is_empty() {
                     continue;
                 }
-                let (kept_memory, kept_pending, actions) =
-                    evolve_note(&memory, &pending);
+                let (kept_memory, kept_pending, actions) = evolve_note(&memory, &pending);
                 if actions.is_empty() {
                     continue;
                 }
@@ -486,10 +485,8 @@ impl Vault {
                 // 演化区：新动作放最上面（最近发生的最先看到），最多留 200 行
                 let mut history = split_note_evolution(&next);
                 let today = crate::freshness::today();
-                let mut fresh: Vec<String> = actions
-                    .iter()
-                    .map(|a| format!("[{today}] {a}"))
-                    .collect();
+                let mut fresh: Vec<String> =
+                    actions.iter().map(|a| format!("[{today}] {a}")).collect();
                 fresh.extend(history);
                 fresh.truncate(200);
                 history = fresh;
@@ -610,10 +607,7 @@ impl Vault {
             write_atomic(&path, next.as_bytes())?;
             return Ok(ThreadWrite::Closed);
         }
-        if current
-            .iter()
-            .any(|t| t.key == key && t.status == "open")
-        {
+        if current.iter().any(|t| t.key == key && t.status == "open") {
             return Ok(ThreadWrite::Duplicate);
         }
         let body = render_thread_line(kind, subject, relation, object);
@@ -657,7 +651,10 @@ impl Vault {
     ) -> Result<RelationWrite> {
         let a = a.trim();
         let b = b.trim();
-        anyhow::ensure!(!a.is_empty() && !b.is_empty() && a != b, "关系两方为空或同一人");
+        anyhow::ensure!(
+            !a.is_empty() && !b.is_empty() && a != b,
+            "关系两方为空或同一人"
+        );
         let words = crate::types::sanitize_relation_words(words.iter().cloned());
         anyhow::ensure!(!words.is_empty(), "关系描述词不在白名单里");
         let key = crate::types::relation_pair_key(a, b);
@@ -695,8 +692,8 @@ impl Vault {
     }
 
     /// 书库体检（B7）：只读扫描五类问题——墓碑冲突、frontmatter 缺字段、
-/// 状态事实缺 `@于`、同槽位多条生效、已了线索正文已写明结果 / 世界状态撤销后又复活。
-/// **纯只读：不建文件、不改文件。**
+    /// 状态事实缺 `@于`、同槽位多条生效、已了线索正文已写明结果 / 世界状态撤销后又复活。
+    /// **纯只读：不建文件、不改文件。**
     pub fn doctor(&self, book_filter: Option<&str>) -> DoctorReport {
         let mut report = DoctorReport {
             ok: true,
@@ -798,8 +795,7 @@ impl Vault {
                             in_memory = t == "## 记忆";
                             continue;
                         }
-                        if !in_memory || !t.starts_with("- ") || crate::freshness::is_voided(line)
-                        {
+                        if !in_memory || !t.starts_with("- ") || crate::freshness::is_voided(line) {
                             continue;
                         }
                         let body = t.trim_start_matches("- ").trim();
@@ -870,7 +866,10 @@ impl Vault {
                             report.findings.push(DoctorFinding {
                                 check: "thread_resolved".into(),
                                 path: rel(&self.threads_path(&book)),
-                                message: format!("线索还开着，但正文似乎已写明结果：{} {}", t.subject, t.object),
+                                message: format!(
+                                    "线索还开着，但正文似乎已写明结果：{} {}",
+                                    t.subject, t.object
+                                ),
                             });
                         }
                     }
@@ -887,7 +886,11 @@ impl Vault {
                     };
                     let slot = (parsed.subject.clone(), parsed.slot.clone());
                     if let (Some(v), true) = (&parsed.value, crate::freshness::is_voided(line)) {
-                        voided_values.push((parsed.subject.clone(), parsed.slot.clone(), v.clone()));
+                        voided_values.push((
+                            parsed.subject.clone(),
+                            parsed.slot.clone(),
+                            v.clone(),
+                        ));
                     }
                     if parsed.value.is_none() && !crate::freshness::is_voided(line) {
                         undone_slots.push(slot.clone());
@@ -895,14 +898,17 @@ impl Vault {
                     if let Some(v) = &parsed.value {
                         if !crate::freshness::is_voided(line)
                             && undone_slots.contains(&slot)
-                            && voided_values
-                                .iter()
-                                .any(|(s, k, old)| s == &parsed.subject && k == &parsed.slot && old == v)
+                            && voided_values.iter().any(|(s, k, old)| {
+                                s == &parsed.subject && k == &parsed.slot && old == v
+                            })
                         {
                             report.findings.push(DoctorFinding {
                                 check: "world_revived".into(),
                                 path: rel(&self.world_state_path(&book)),
-                                message: format!("{}·{} 撤销后又复活为旧值：{v}", parsed.subject, parsed.slot),
+                                message: format!(
+                                    "{}·{} 撤销后又复活为旧值：{v}",
+                                    parsed.subject, parsed.slot
+                                ),
                             });
                         }
                     }
@@ -1038,9 +1044,7 @@ impl Vault {
             return Ok(0);
         }
         for (subject, slot) in slots {
-            let undo = format!(
-                "- @第{at_round}轮 {subject}.{slot} ← 撤销（第{from_round}轮重写）"
-            );
+            let undo = format!("- @第{at_round}轮 {subject}.{slot} ← 撤销（第{from_round}轮重写）");
             if !next_lines.iter().any(|l| l.trim() == undo) {
                 next_lines.push(undo);
             }
@@ -1459,7 +1463,12 @@ impl Vault {
     /// 两份，同一个人分居两处，翻书的人得自己拼。类别只是文件夹，人只有一位。
     ///
     /// 返回 `(类目目录名, 笔记名, 文件名主干, 文件路径)`。
-    fn entity_target(&self, book: &str, category: &str, name: &str) -> (String, String, String, PathBuf) {
+    fn entity_target(
+        &self,
+        book: &str,
+        category: &str,
+        name: &str,
+    ) -> (String, String, String, PathBuf) {
         let category_dir = safe_name(category, 20);
         let dir = self.book_dir(book).join(&category_dir);
         let _ = fs::create_dir_all(&dir);
@@ -2465,9 +2474,7 @@ impl Vault {
                             (
                                 m.modified()
                                     .ok()
-                                    .and_then(|t| {
-                                        t.duration_since(std::time::UNIX_EPOCH).ok()
-                                    })
+                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                                     .map(|d| d.as_millis() as u64)
                                     .unwrap_or(0),
                                 m.len(),
@@ -2764,15 +2771,14 @@ fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<Strin
             continue;
         }
         // 同一槽位的状态事实（同主语同谓语）：旧值让位给新值
-        if let Some(i) = mem.iter().position(|k| is_canonical_fact_line(k) && same_slot(k, line)) {
+        if let Some(i) = mem
+            .iter()
+            .position(|k| is_canonical_fact_line(k) && same_slot(k, line))
+        {
             if fact_is_newer(line, &mem[i]) {
                 let old = mem[i].clone();
                 mem[i] = line.clone();
-                actions.push(format!(
-                    "纠错：「{}」更新为「{}」",
-                    fact_body(&old),
-                    body
-                ));
+                actions.push(format!("纠错：「{}」更新为「{}」", fact_body(&old), body));
             } else {
                 actions.push(format!(
                     "纠错：「{body}」已被「{}」取代，只留最新",
@@ -2782,9 +2788,10 @@ fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<Strin
             continue;
         }
         // 近义事实：同一件事的两种说法，合成信息量更大的那一条
-        if let Some(i) = mem.iter().position(|k| {
-            is_canonical_fact_line(k) && near_same_fact(&fact_body(k), &body)
-        }) {
+        if let Some(i) = mem
+            .iter()
+            .position(|k| is_canonical_fact_line(k) && near_same_fact(&fact_body(k), &body))
+        {
             if fact_is_richer(line, &mem[i]) {
                 let old = mem[i].clone();
                 mem[i] = line.clone();
@@ -2813,9 +2820,10 @@ fn evolve_note(memory: &[String], pending: &[String]) -> (Vec<String>, Vec<Strin
             continue;
         }
         // 近义对上记忆区：信息更全就替换，否则并进已有的那条
-        if let Some(i) = mem.iter().position(|k| {
-            is_canonical_fact_line(k) && near_same_fact(&fact_body(k), &body)
-        }) {
+        if let Some(i) = mem
+            .iter()
+            .position(|k| is_canonical_fact_line(k) && near_same_fact(&fact_body(k), &body))
+        {
             if fact_is_richer(line, &mem[i]) {
                 let old = mem[i].clone();
                 mem[i] = line.clone();
@@ -3090,7 +3098,8 @@ fn promote_from_pending(text: &str, bullet: &str, line: &str) -> Option<String> 
     let mut hit = false;
     for l in pending.lines() {
         // 近义命中只认正规事实行：双链行不是「同一句话的另一种说法」
-        if fact_body(l) == want || (is_canonical_fact_line(l) && near_same_fact(&fact_body(l), &want))
+        if fact_body(l) == want
+            || (is_canonical_fact_line(l) && near_same_fact(&fact_body(l), &want))
         {
             hit = true;
             continue;
@@ -3337,8 +3346,7 @@ fn parse_world_line(line: &str) -> Option<WorldLine> {
         let (subject, slot) = slot_part.rsplit_once('.')?;
         let undo_from = body[pos..].find("第").and_then(|i| {
             let tail = &body[pos + i + "第".len()..];
-            tail.find("轮")
-                .and_then(|j| tail[..j].parse::<i64>().ok())
+            tail.find("轮").and_then(|j| tail[..j].parse::<i64>().ok())
         });
         return Some(WorldLine {
             round,
@@ -3395,10 +3403,7 @@ fn fold_world_state(text: &str) -> Vec<WorldStateRow> {
     }
     let mut out: Vec<WorldStateRow> = histories
         .into_iter()
-        .filter_map(|(_, rows)| {
-            rows.into_iter()
-                .max_by_key(|r| r.round)
-        })
+        .filter_map(|(_, rows)| rows.into_iter().max_by_key(|r| r.round))
         .collect();
     out.sort_by(|a, b| {
         a.round
@@ -3510,7 +3515,8 @@ fn parse_relations(text: &str, book: &str) -> Vec<RelationRow> {
         let Some(rest) = t.strip_prefix("- ") else {
             continue;
         };
-        let Some((pair_part, words_part)) = rest.split_once('：').or_else(|| rest.split_once(':')) else {
+        let Some((pair_part, words_part)) = rest.split_once('：').or_else(|| rest.split_once(':'))
+        else {
             continue;
         };
         let Some((a, b)) = pair_part.split_once('↔') else {
@@ -3581,6 +3587,6 @@ pub(crate) mod format;
 mod tests;
 
 pub use chunks::{chunk_chat_markdown, VaultChunk, CHUNK_MAX_CHARS};
+pub(crate) use format::split_proof;
 use format::*;
 pub use format::{attach_proof, parse_markdown, strip_wikilinks};
-pub(crate) use format::split_proof;

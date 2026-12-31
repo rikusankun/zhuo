@@ -22,8 +22,8 @@ pub use connection::{connection_models, get_connection, ollama_tags, set_connect
 pub use history::{clear_history, history, reset};
 pub use state::{get_state, set_state};
 pub use vault::{
-    checkpoint_vault, evolve_notes, export_vault, get_vault, import_vault, list_notes, probe_entities,
-    promote_note, rebuild_vault, reclassify_vault, retag_vault, set_vault,
+    checkpoint_vault, evolve_notes, export_vault, get_vault, import_vault, list_notes,
+    probe_entities, promote_note, rebuild_vault, reclassify_vault, retag_vault, set_vault,
 };
 
 use axum::extract::State;
@@ -408,36 +408,40 @@ pub fn unfold_rx(
     replay: Option<crate::replay::ReplayHandle>,
 ) -> SseStream {
     let on_close = Arc::new(std::sync::Mutex::new(on_close));
-    Box::pin(futures_util::stream::unfold((rx, 0u64), move |(mut rx, idx)| {
-        let on_close = on_close.clone();
-        let replay = replay.clone();
-        async move {
-            match rx.recv().await {
-                Some(payload) => {
-                    let event = match replay.as_ref() {
-                        Some(h) => {
-                            crate::replay::record(h, &payload);
-                            Event::default()
-                                .id(format!("{}:{idx}", h.turn()))
-                                .data(payload)
+    Box::pin(futures_util::stream::unfold(
+        (rx, 0u64),
+        move |(mut rx, idx)| {
+            let on_close = on_close.clone();
+            let replay = replay.clone();
+            async move {
+                match rx.recv().await {
+                    Some(payload) => {
+                        let event = match replay.as_ref() {
+                            Some(h) => {
+                                crate::replay::record(h, &payload);
+                                Event::default()
+                                    .id(format!("{}:{idx}", h.turn()))
+                                    .data(payload)
+                            }
+                            None => Event::default().data(payload),
+                        };
+                        Some((Ok(event), (rx, idx + 1)))
+                    }
+                    None => {
+                        // 流结束后取回调；锁中毒也要拿到它，否则 on_close 永远不触发。
+                        if let Some(h) = replay.as_ref() {
+                            crate::replay::mark_done(h);
                         }
-                        None => Event::default().data(payload),
-                    };
-                    Some((Ok(event), (rx, idx + 1)))
-                }
-                None => {
-                    // 流结束后取回调；锁中毒也要拿到它，否则 on_close 永远不触发。
-                    if let Some(h) = replay.as_ref() {
-                        crate::replay::mark_done(h);
+                        if let Some(cb) = on_close.lock().unwrap_or_else(|e| e.into_inner()).take()
+                        {
+                            cb();
+                        }
+                        None
                     }
-                    if let Some(cb) = on_close.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        cb();
-                    }
-                    None
                 }
             }
-        }
-    }))
+        },
+    ))
 }
 
 /// 模型调用失败时给用户看的一句话。原文（带内网地址、os error 码）只进日志。
@@ -491,7 +495,8 @@ pub async fn metrics(State(st): State<crate::state::ServerState>) -> Response {
          # TYPE zhuo_extracting_now gauge\nzhuo_extracting_now {}\n",
         c.chat_requests.load(std::sync::atomic::Ordering::Relaxed),
         c.prompt_tokens.load(std::sync::atomic::Ordering::Relaxed),
-        c.completion_tokens.load(std::sync::atomic::Ordering::Relaxed),
+        c.completion_tokens
+            .load(std::sync::atomic::Ordering::Relaxed),
         c.cached_tokens.load(std::sync::atomic::Ordering::Relaxed),
         st.inflight_chats(),
         st.extracting_now(),

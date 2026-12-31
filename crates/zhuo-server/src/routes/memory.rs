@@ -191,9 +191,7 @@ pub async fn memory_source(
     if fact_key.is_empty() {
         return bad_request("缺少 key（检索命中项的事实键）");
     }
-    let result = with_memory_reader(&st, |store| {
-        store.find_memory_evidence(&key, fact_key)
-    });
+    let result = with_memory_reader(&st, |store| store.find_memory_evidence(&key, fact_key));
     match result {
         Ok(Some(hit)) => ok_json(json!({
             "ok": true,

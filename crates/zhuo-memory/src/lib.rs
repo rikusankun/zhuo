@@ -44,8 +44,7 @@ pub use retrieval::{fuse_lanes, search_prompt_context, LANE_TOP_K, MAX_HITS, RRF
 pub use store::MemoryStore;
 pub use types::{
     normalized_key, relation_level, relation_pair_key, relation_word, sanitize_relation_words,
-    thread_key, ChatRecord,
-    InjectionEntry, InjectionLogRow, LoreEntry, MemoryHit, MemoryRow, PromptHit, RelationRow,
-    RelationWord, RelationWrite, ThreadRow, ThreadWrite, UNCERTAIN_TAG,
+    thread_key, ChatRecord, InjectionEntry, InjectionLogRow, LoreEntry, MemoryHit, MemoryRow,
+    PromptHit, RelationRow, RelationWord, RelationWrite, ThreadRow, ThreadWrite, UNCERTAIN_TAG,
 };
 pub use vault::{strip_wikilinks, Vault, VaultChunk};

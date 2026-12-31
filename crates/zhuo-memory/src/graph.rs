@@ -7,7 +7,7 @@
 //!
 //! 只依赖标准库与 serde，不碰模型，也不碰 SQLite：图是文件里长出来的。
 
-use crate::vault::format::{front_field, split_front, write_atomic};
+use crate::vault::format::{front_field, split_front};
 use crate::vault::Vault;
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +73,9 @@ pub fn build_snapshot(vault: &Vault, book: &str) -> Option<GraphSnapshot> {
         .entity_index(book)
         .into_iter()
         // 事件/关系.md 是账本不是实体，不能当节点
-        .filter(|(name, cat)| !(cat == "事件" && name == crate::vault::RELATION_FILE.trim_end_matches(".md")))
+        .filter(|(name, cat)| {
+            !(cat == "事件" && name == crate::vault::RELATION_FILE.trim_end_matches(".md"))
+        })
         .map(|(name, _)| name)
         .collect();
     let mut edges: Vec<GraphEdge> = Vec::new();
@@ -105,21 +107,21 @@ pub fn build_snapshot(vault: &Vault, book: &str) -> Option<GraphSnapshot> {
                 if source.is_empty() || t == source {
                     continue;
                 }
-                push_edge(&mut nodes, &mut edges, source.clone(), t, "relates_to", &src);
+                push_edge(
+                    &mut nodes,
+                    &mut edges,
+                    source.clone(),
+                    t,
+                    "relates_to",
+                    &src,
+                );
             }
         }
     }
 
     // 来源二：关系账本（B4）。只认最后一行生效的那一对。
     for rel in vault.read_relations(book) {
-        push_edge(
-            &mut nodes,
-            &mut edges,
-            rel.a,
-            rel.b,
-            "关系",
-            "关系账本",
-        );
+        push_edge(&mut nodes, &mut edges, rel.a, rel.b, "关系", "关系账本");
     }
 
     if edges.is_empty() {
@@ -148,14 +150,21 @@ pub fn build_snapshot(vault: &Vault, book: &str) -> Option<GraphSnapshot> {
     })
 }
 
-fn push_edge(nodes: &mut Vec<String>, edges: &mut Vec<GraphEdge>, a: String, b: String, kind: &str, src: &str) {
+fn push_edge(
+    nodes: &mut Vec<String>,
+    edges: &mut Vec<GraphEdge>,
+    a: String,
+    b: String,
+    kind: &str,
+    src: &str,
+) {
     if a.trim().is_empty() || b.trim().is_empty() || a == b {
         return;
     }
-    if !nodes.iter().any(|n| *n == a) {
+    if !nodes.contains(&a) {
         nodes.push(a.clone());
     }
-    if !nodes.iter().any(|n| *n == b) {
+    if !nodes.contains(&b) {
         nodes.push(b.clone());
     }
     let (a, b) = if a < b { (a, b) } else { (b, a) };
@@ -345,8 +354,8 @@ fn local_moving(
             }
             let tot_of = |c: usize| -> f64 {
                 let mut s = 0.0;
-                for x in 0..n {
-                    if part[x] == c {
+                for (x, &p) in part.iter().enumerate().take(n) {
+                    if p == c {
                         s += degree(x);
                     }
                 }
@@ -378,8 +387,7 @@ fn local_moving(
                 }
                 let g = gain(c);
                 // 只接受严格正增益：零增益来回跳会让同一组在两个社区间振荡
-                if g > best_gain + 1e-12
-                    || (g > 1e-12 && (g - best_gain).abs() < 1e-9 && c < best)
+                if g > best_gain + 1e-12 || (g > 1e-12 && (g - best_gain).abs() < 1e-9 && c < best)
                 {
                     best = c;
                     best_gain = g;
@@ -418,9 +426,8 @@ fn refinement(
             .map(|(i, _)| i)
             .collect()
     };
-    let tot_of = |r: &[usize], g: usize| -> f64 {
-        members_of(r, g).iter().map(|&x| degree(x)).sum()
-    };
+    let tot_of =
+        |r: &[usize], g: usize| -> f64 { members_of(r, g).iter().map(|&x| degree(x)).sum() };
     for i in 0..n {
         let ci = part[i];
         let k_i = degree(i);
@@ -474,7 +481,7 @@ fn refinement(
 /// 卷名：卷一…卷十，往后直接用数字。
 fn volume_label(rank: usize) -> String {
     const CN: [&str; 10] = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
-    if rank >= 1 && rank <= 10 {
+    if (1..=10).contains(&rank) {
         format!("卷{}", CN[rank - 1])
     } else {
         format!("卷{rank}")
@@ -488,12 +495,14 @@ pub fn volumes_from_levels(nodes: &[String], levels: &[Vec<usize>]) -> Vec<Volum
         return out;
     }
     // 上一层（更粗）的社区排名表：community id → rank（1 起）；只有一组时视为「整本书」，不给 parent。
-    let upper_ranks = |level: usize, upper: &[Vec<usize>]| -> Option<std::collections::HashMap<usize, usize>> {
+    let upper_ranks = |level: usize,
+                       upper: &[Vec<usize>]|
+     -> Option<std::collections::HashMap<usize, usize>> {
         if level + 1 >= upper.len() {
             return None;
         }
         let assign = &upper[level + 1];
-        let mut ids: Vec<usize> = assign.iter().copied().collect();
+        let mut ids: Vec<usize> = assign.to_vec();
         ids.sort_unstable();
         ids.dedup();
         if ids.len() <= 1 {
@@ -540,12 +549,7 @@ pub fn volumes_from_levels(nodes: &[String], levels: &[Vec<usize>]) -> Vec<Volum
 }
 
 /// 卷报告（Markdown，给人看）。findings 三行：最热 / 桥边 / 最新。
-pub fn render_report(
-    book: &str,
-    snap: &GraphSnapshot,
-    volumes: &[Volume],
-    date: &str,
-) -> String {
+pub fn render_report(book: &str, snap: &GraphSnapshot, volumes: &[Volume], date: &str) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "# 卷报告（{}）\n\n> 自动生成于 {} · 节点 {} · 边 {} · 分 {} 层。改了正文或关系，下次整理后自动重建。\n",
@@ -569,7 +573,10 @@ pub fn render_report(
         }
     }
     hot.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
-    let hottest = hot.first().map(|(n, d)| format!("{n}（{d} 条边）")).unwrap_or_default();
+    let hottest = hot
+        .first()
+        .map(|(n, d)| format!("{n}（{d} 条边）"))
+        .unwrap_or_default();
 
     // 桥边：连接不同卷的边里权重最大的一条
     let vol_of = |name: &str| {
@@ -609,10 +616,7 @@ pub fn render_report(
         if v.level != 1 {
             continue;
         }
-        let parent = v
-            .parent
-            .map(volume_label)
-            .unwrap_or_else(|| "—".into());
+        let parent = v.parent.map(volume_label).unwrap_or_else(|| "—".into());
         out.push_str(&format!(
             "\n## {}（level {} · {} 个节点 · 父：{}）\n\n",
             v.name,
@@ -624,12 +628,15 @@ pub fn render_report(
         let in_edges = snap
             .edges
             .iter()
-            .filter(|e| v.nodes.iter().any(|n| *n == e.a) && v.nodes.iter().any(|n| *n == e.b))
+            .filter(|e| v.nodes.contains(&e.a) && v.nodes.contains(&e.b))
             .count();
         let core: Vec<&String> = v.nodes.iter().take(3).collect();
         out.push_str(&format!(
             "- 摘要：核心成员 {}；内部关系 {in_edges} 条\n",
-            core.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("、")
+            core.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
         ));
     }
     out
@@ -717,8 +724,20 @@ mod tests {
             book: "测试书".into(),
             nodes: vec!["苏菲".into(), "陆山君".into(), "冬堡".into()],
             edges: vec![
-                GraphEdge { a: "苏菲".into(), b: "陆山君".into(), kind: "关系".into(), w: 3, src: "关系账本".into() },
-                GraphEdge { a: "苏菲".into(), b: "冬堡".into(), kind: "relates_to".into(), w: 1, src: "卷2".into() },
+                GraphEdge {
+                    a: "苏菲".into(),
+                    b: "陆山君".into(),
+                    kind: "关系".into(),
+                    w: 3,
+                    src: "关系账本".into(),
+                },
+                GraphEdge {
+                    a: "苏菲".into(),
+                    b: "冬堡".into(),
+                    kind: "relates_to".into(),
+                    w: 1,
+                    src: "卷2".into(),
+                },
             ],
             levels: vec![vec![0, 1, 2], vec![0, 0, 1]],
             body_count: 2,

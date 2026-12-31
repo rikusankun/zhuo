@@ -587,7 +587,10 @@ mod tests {
 
         // 设过覆盖的书：采样生效，承重墙字段原封不动
         let merged = connection_settings_for_book(&st, "书A_chat-1");
-        assert!((merged.temperature - 1.1).abs() < 1e-6, "书级温度应覆盖全局");
+        assert!(
+            (merged.temperature - 1.1).abs() < 1e-6,
+            "书级温度应覆盖全局"
+        );
         assert_eq!(merged.max_tokens, 900, "书级 max_tokens 应覆盖全局");
         assert_eq!(merged.model, "glm-4.7-flash", "模型是承重墙，书级不许动");
         assert_eq!(merged.num_gpu, Some(12), "GPU 层数是承重墙，书级不许动");

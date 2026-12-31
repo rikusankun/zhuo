@@ -184,7 +184,11 @@ impl LoreRepo {
     }
 
     /// B4：用从 `事件/关系.md` 读出的关系全量替换某本书的 `relation_state` 索引。
-    pub fn replace_relations(conn: &Connection, book: &str, relations: &[RelationRow]) -> Result<()> {
+    pub fn replace_relations(
+        conn: &Connection,
+        book: &str,
+        relations: &[RelationRow],
+    ) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM relation_state WHERE book = ?1", [book])?;
         for r in relations {

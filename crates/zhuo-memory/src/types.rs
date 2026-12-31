@@ -399,7 +399,8 @@ where
 {
     let mut best: Vec<RelationWord> = Vec::new();
     for (raw_word, raw_level) in pairs {
-        let (Some(word), Some(level)) = (relation_word(&raw_word), relation_level(&raw_level)) else {
+        let (Some(word), Some(level)) = (relation_word(&raw_word), relation_level(&raw_level))
+        else {
             continue;
         };
         match best.iter_mut().find(|w| w.word == word) {
@@ -424,7 +425,10 @@ where
 }
 
 fn whitelist_pos(word: &str) -> usize {
-    RELATION_WORDS.iter().position(|w| *w == word).unwrap_or(usize::MAX)
+    RELATION_WORDS
+        .iter()
+        .position(|w| *w == word)
+        .unwrap_or(usize::MAX)
 }
 
 /// 一对人的稳定键（与书写顺序无关）：`relation_pair_key("苏菲","陆山君")`。

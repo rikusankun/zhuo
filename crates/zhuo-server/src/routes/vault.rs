@@ -229,10 +229,11 @@ pub struct StartupSync {
 pub fn startup_sync(st: &ServerState) -> StartupSync {
     let mut out = StartupSync::default();
     // F3 开机补账：认领上次进程中断留下的 running 任务（卡超过一小时的回 pending）。
-    match {
+    let res = {
         let mem = st.memory.lock().unwrap_or_else(|e| e.into_inner());
         mem.reset_stale_extraction_jobs()
-    } {
+    };
+    match res {
         Ok(0) => {}
         Ok(n) => tracing::info!(jobs = n, "开机补账：已认领上次中断的整理任务"),
         Err(e) => tracing::warn!("[vault] 认领过期任务失败(已跳过): {e:#}"),

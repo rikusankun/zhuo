@@ -1437,13 +1437,19 @@ fn one_entity_keeps_one_page_across_categories() {
 
     let first_page = p.join("冬堡的雪").join("角色").join("苏菲.md");
     let text = fs::read_to_string(&first_page).unwrap();
-    assert!(text.contains("喜欢 糖葫芦"), "第一页要留着原来的事实：{text}");
+    assert!(
+        text.contains("喜欢 糖葫芦"),
+        "第一页要留着原来的事实：{text}"
+    );
     assert!(text.contains("住在 冬堡"), "第二条事实要并进来：{text}");
     assert!(
         !p.join("冬堡的雪").join("设定").join("苏菲.md").exists(),
         "不允许为同一个人再开一份设定页"
     );
-    assert_eq!(vault.note_category("冬堡的雪", "苏菲").as_deref(), Some("角色"));
+    assert_eq!(
+        vault.note_category("冬堡的雪", "苏菲").as_deref(),
+        Some("角色")
+    );
 
     // 待确认的行也不能另开页：中置信事实要落回同一张笔记的待确认区
     let pending_second = vault
@@ -1483,7 +1489,10 @@ fn evolve_merges_near_duplicate_facts() {
         .filter(|l| l.starts_with("- ["))
         .collect();
     assert_eq!(facts.len(), 1, "近义两句要合成一条：{next}");
-    assert!(facts[0].contains("喜欢 冬堡的糖葫芦"), "留下信息更全的那条：{next}");
+    assert!(
+        facts[0].contains("喜欢 冬堡的糖葫芦"),
+        "留下信息更全的那条：{next}"
+    );
     assert!(next.contains("## 演化"), "动作要落进演化区：{next}");
     assert!(next.contains("合并："), "{next}");
 
@@ -1534,7 +1543,10 @@ fn evolve_promotes_pending_that_matches_confirmed() {
 
     vault.evolve_book(book).unwrap();
     let next = fs::read_to_string(&path).unwrap();
-    assert!(!next.contains("## 待确认"), "待确认区被搬空后不该留空标题：{next}");
+    assert!(
+        !next.contains("## 待确认"),
+        "待确认区被搬空后不该留空标题：{next}"
+    );
     assert!(next.contains("晋升："), "{next}");
     let notes = vault.list_entity_notes(book);
     assert_eq!(notes.len(), 1);
@@ -1565,7 +1577,12 @@ fn claims_stay_in_claim_section_and_never_touch_memory() {
         .unwrap());
     let notes = vault.list_entity_notes(book);
     let sufei = notes.iter().find(|n| n.name == "苏菲").unwrap();
-    assert_eq!(sufei.memory.len(), 1, "话中不能混进记忆区：{:?}", sufei.memory);
+    assert_eq!(
+        sufei.memory.len(),
+        1,
+        "话中不能混进记忆区：{:?}",
+        sufei.memory
+    );
     assert!(!sufei.memory.iter().any(|l| l.contains("会回来")));
     assert_eq!(sufei.claims.len(), 1);
     assert!(sufei.claims[0].contains("[话] 苏菲 说 会回来"));
@@ -1595,7 +1612,10 @@ fn thread_open_then_close_folds_in_markdown() {
     let path = vault.threads_path(book);
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("## 未了"), "{text}");
-    assert!(text.contains("- [承诺] 苏菲 答应 会回来 @开:第12轮"), "{text}");
+    assert!(
+        text.contains("- [承诺] 苏菲 答应 会回来 @开:第12轮"),
+        "{text}"
+    );
 
     // 同一线索还开着时重复 open：不重复写
     assert_eq!(
@@ -1613,9 +1633,15 @@ fn thread_open_then_close_folds_in_markdown() {
         crate::types::ThreadWrite::Closed
     );
     let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("- [承诺] 苏菲 答应 会回来 @开:第12轮"), "未了原行不能删：{text}");
+    assert!(
+        text.contains("- [承诺] 苏菲 答应 会回来 @开:第12轮"),
+        "未了原行不能删：{text}"
+    );
     assert!(text.contains("## 已了"), "{text}");
-    assert!(text.contains("- [承诺] 苏菲 答应 会回来 @结:第30轮"), "{text}");
+    assert!(
+        text.contains("- [承诺] 苏菲 答应 会回来 @结:第30轮"),
+        "{text}"
+    );
 
     // 读取看最新状态：已了
     let rows = vault.read_threads(book);
@@ -1647,7 +1673,10 @@ fn orphan_close_and_spec_sample_parse() {
             .unwrap(),
         crate::types::ThreadWrite::NoOpen
     );
-    assert!(!vault.threads_path("书").exists(), "孤立关闭指令不该创建文件");
+    assert!(
+        !vault.threads_path("书").exists(),
+        "孤立关闭指令不该创建文件"
+    );
 
     // V2 文档 §3.2 的样例原样可读
     let sample = "\
@@ -1661,11 +1690,25 @@ fn orphan_close_and_spec_sample_parse() {
     let rows = parse_threads(sample, "书");
     assert_eq!(rows.len(), 2, "{rows:?}");
     let promise = rows.iter().find(|t| t.kind == "承诺").unwrap();
-    assert_eq!((promise.status.as_str(), promise.open_round, promise.close_round), ("open", 12, 0));
+    assert_eq!(
+        (
+            promise.status.as_str(),
+            promise.open_round,
+            promise.close_round
+        ),
+        ("open", 12, 0)
+    );
     assert_eq!(promise.relation, "答应");
     assert_eq!(promise.object, "会回来");
     let question = rows.iter().find(|t| t.kind == "疑问").unwrap();
-    assert_eq!((question.status.as_str(), question.open_round, question.close_round), ("closed", 9, 30));
+    assert_eq!(
+        (
+            question.status.as_str(),
+            question.open_round,
+            question.close_round
+        ),
+        ("closed", 9, 30)
+    );
     assert_eq!(question.object, "师父的死因");
     let _ = fs::remove_dir_all(&p);
 }
@@ -1693,15 +1736,23 @@ fn relation_append_folds_caps_six_and_ignores_non_whitelist() {
         ("恐惧".into(), "低".into()),
     ];
     assert_eq!(
-        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-17").unwrap(),
+        vault
+            .append_relation(book, "苏菲", "陆山君", &words, "2026-12-17")
+            .unwrap(),
         crate::types::RelationWrite::Updated
     );
     let text = fs::read_to_string(vault.relations_path(book)).unwrap();
     assert!(text.contains("苏菲 ↔ 陆山君："), "{text}");
     assert!(text.contains("@于2026-12-17"), "{text}");
     assert_eq!(text.matches("(").count(), 6, "一对最多 6 个词：{text}");
-    assert!(!text.contains("怜悯") && !text.contains("恐惧"), "最低档先丢：{text}");
-    assert!(text.find("信任(高)").unwrap() < text.find("依赖(中)").unwrap(), "高层次在前：{text}");
+    assert!(
+        !text.contains("怜悯") && !text.contains("恐惧"),
+        "最低档先丢：{text}"
+    );
+    assert!(
+        text.find("信任(高)").unwrap() < text.find("依赖(中)").unwrap(),
+        "高层次在前：{text}"
+    );
 
     let rows = vault.read_relations(book);
     assert_eq!(rows.len(), 1);
@@ -1710,13 +1761,21 @@ fn relation_append_folds_caps_six_and_ignores_non_whitelist() {
 
     // 一模一样再写：不重复追加
     assert_eq!(
-        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-18").unwrap(),
+        vault
+            .append_relation(book, "苏菲", "陆山君", &words, "2026-12-18")
+            .unwrap(),
         crate::types::RelationWrite::Duplicate
     );
     // 关系变化：追加新行，读取取最新一行（旧行保留在文件里）
     assert_eq!(
         vault
-            .append_relation(book, "苏菲", "陆山君", &[("戒备".into(), "高".into())], "2026-12-19")
+            .append_relation(
+                book,
+                "苏菲",
+                "陆山君",
+                &[("戒备".into(), "高".into())],
+                "2026-12-19"
+            )
             .unwrap(),
         crate::types::RelationWrite::Updated
     );
@@ -1731,9 +1790,18 @@ fn relation_append_folds_caps_six_and_ignores_non_whitelist() {
     // 非白名单词一律丢弃
     let before = text;
     assert!(vault
-        .append_relation(book, "苏菲", "陆山君", &[("仇恨世界".into(), "高".into())], "2026-12-20")
+        .append_relation(
+            book,
+            "苏菲",
+            "陆山君",
+            &[("仇恨世界".into(), "高".into())],
+            "2026-12-20"
+        )
         .is_err());
-    assert_eq!(fs::read_to_string(vault.relations_path(book)).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(vault.relations_path(book)).unwrap(),
+        before
+    );
     let _ = fs::remove_dir_all(&p);
 }
 
@@ -1771,20 +1839,42 @@ fn world_state_appends_folds_undoes_and_read_is_zero_write() {
 
     // 只读模式：没有文件时不创建、不改任何东西
     assert!(vault.read_world_state(book).is_empty());
-    assert!(!vault.world_state_path(book).exists(), "read_world_state 不能建文件");
+    assert!(
+        !vault.world_state_path(book).exists(),
+        "read_world_state 不能建文件"
+    );
 
-    assert!(vault.append_world_delta(book, 11, "苏菲", "位置", "冬堡").unwrap());
-    assert!(!vault.append_world_delta(book, 12, "苏菲", "位置", "冬堡").unwrap(), "同值不重复写");
-    assert!(vault.append_world_delta(book, 13, "苏菲", "位置", "雪原").unwrap());
-    assert!(vault.append_world_delta(book, 14, "苏菲", "位置", "王都").unwrap());
+    assert!(vault
+        .append_world_delta(book, 11, "苏菲", "位置", "冬堡")
+        .unwrap());
+    assert!(
+        !vault
+            .append_world_delta(book, 12, "苏菲", "位置", "冬堡")
+            .unwrap(),
+        "同值不重复写"
+    );
+    assert!(vault
+        .append_world_delta(book, 13, "苏菲", "位置", "雪原")
+        .unwrap());
+    assert!(vault
+        .append_world_delta(book, 14, "苏菲", "位置", "王都")
+        .unwrap());
     assert_eq!(vault.read_world_state(book)[0].value, "王都");
 
     // 第14轮被重写：第14轮的行打 @废，并追加撤销行
-    let marked = vault.void_world_from_round(book, 14, 15, "第14轮重写").unwrap();
+    let marked = vault
+        .void_world_from_round(book, 14, 15, "第14轮重写")
+        .unwrap();
     assert_eq!(marked, 1);
     let text = fs::read_to_string(vault.world_state_path(book)).unwrap();
-    assert!(text.contains("- @第14轮 苏菲.位置 = 王都 @废:第14轮重写"), "{text}");
-    assert!(text.contains("- @第15轮 苏菲.位置 ← 撤销（第14轮重写）"), "{text}");
+    assert!(
+        text.contains("- @第14轮 苏菲.位置 = 王都 @废:第14轮重写"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- @第15轮 苏菲.位置 ← 撤销（第14轮重写）"),
+        "{text}"
+    );
     let state = vault.read_world_state(book);
     assert_eq!(state.len(), 1);
     assert_eq!(state[0].value, "雪原", "应退回第14轮之前的值");
@@ -1794,7 +1884,10 @@ fn world_state_appends_folds_undoes_and_read_is_zero_write() {
     let before = fs::read_to_string(vault.world_state_path(book)).unwrap();
     let _ = vault.read_world_state(book);
     let _ = vault.read_world_state("不存在的书");
-    assert_eq!(fs::read_to_string(vault.world_state_path(book)).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(vault.world_state_path(book)).unwrap(),
+        before
+    );
     let _ = fs::remove_dir_all(&p);
 }
 
@@ -1814,15 +1907,15 @@ fn void_entity_notes_marks_proof_lines_and_read_paths_skip_them() {
             "[身份] 苏菲 是 学徒 #角色 @证:卷1#7「我是学徒」",
         )
         .unwrap();
-    let marked = vault.void_entity_notes_for(book, "第7轮重写", 7, &[]).unwrap();
+    let marked = vault
+        .void_entity_notes_for(book, "第7轮重写", 7, &[])
+        .unwrap();
     assert_eq!(marked, 1);
     let path = vault.book_dir(book).join("角色").join("苏菲.md");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("@废:第7轮重写"), "{text}");
     assert!(
-        crate::freshness::is_voided(
-            text.lines().find(|l| l.contains("苏菲 是 学徒")).unwrap()
-        ),
+        crate::freshness::is_voided(text.lines().find(|l| l.contains("苏菲 是 学徒")).unwrap()),
         "作废标记应落在原行行尾且不删原行"
     );
     let _ = fs::remove_dir_all(&p);
@@ -1858,7 +1951,11 @@ fn doctor_is_read_only_and_finds_five_kinds_of_problems() {
         "# 线索\n\n## 未了\n\n- [疑问] 陆山君 想知道 答案 @开:第2轮\n\n## 已了\n",
     )
     .unwrap();
-    fs::write(root.join("正文").join("卷1.md"), "# 卷1\n\n陆山君找到了答案。\n").unwrap();
+    fs::write(
+        root.join("正文").join("卷1.md"),
+        "# 卷1\n\n陆山君找到了答案。\n",
+    )
+    .unwrap();
 
     let before_note = fs::read(&note_path).unwrap();
     let before_world = fs::read(&world_path).unwrap();
@@ -1868,11 +1965,26 @@ fn doctor_is_read_only_and_finds_five_kinds_of_problems() {
     assert!(!report.ok);
     assert!(report.files >= 1);
     let kinds: Vec<String> = report.findings.iter().map(|f| f.check.clone()).collect();
-    assert!(kinds.iter().any(|k| k == "frontmatter"), "缺 date 应报：{report:?}");
-    assert!(kinds.iter().any(|k| k == "state_no_date"), "状态缺 @于 应报：{report:?}");
-    assert!(kinds.iter().any(|k| k == "duplicate_slot"), "同槽位多条应报：{report:?}");
-    assert!(kinds.iter().any(|k| k == "thread_resolved"), "线索已了正文有结果应报：{report:?}");
-    assert!(kinds.iter().any(|k| k == "world_revived"), "撤销又复活应报：{report:?}");
+    assert!(
+        kinds.iter().any(|k| k == "frontmatter"),
+        "缺 date 应报：{report:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| k == "state_no_date"),
+        "状态缺 @于 应报：{report:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| k == "duplicate_slot"),
+        "同槽位多条应报：{report:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| k == "thread_resolved"),
+        "线索已了正文有结果应报：{report:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| k == "world_revived"),
+        "撤销又复活应报：{report:?}"
+    );
 
     assert_eq!(fs::read(&note_path).unwrap(), before_note);
     assert_eq!(fs::read(&world_path).unwrap(), before_world);
@@ -1902,7 +2014,13 @@ fn graph_rebuilds_from_body_and_relations_and_only_when_stale() {
         .unwrap();
     // 关系账本：一对
     vault
-        .append_relation(book, "苏菲", "陆山君", &[("信任".into(), "高".into())], "2026-12-29")
+        .append_relation(
+            book,
+            "苏菲",
+            "陆山君",
+            &[("信任".into(), "高".into())],
+            "2026-12-29",
+        )
         .unwrap();
     // 正文一卷：frontmatter relations 块（边从正文抽，不靠双链）
     let body_dir = vault.book_dir(book).join("正文");
@@ -1921,9 +2039,15 @@ fn graph_rebuilds_from_body_and_relations_and_only_when_stale() {
     assert!(text.contains("苏菲"), "{text}");
 
     // 卷账：章数没变不重建，章数变了重建
-    assert!(!vault.rebuild_graph_if_stale(book).unwrap(), "章数没变不该重建");
+    assert!(
+        !vault.rebuild_graph_if_stale(book).unwrap(),
+        "章数没变不该重建"
+    );
     fs::write(body_dir.join("卷2.md"), body).unwrap();
-    assert!(vault.rebuild_graph_if_stale(book).unwrap(), "章数变了要重建");
+    assert!(
+        vault.rebuild_graph_if_stale(book).unwrap(),
+        "章数变了要重建"
+    );
 
     // 没有边的书：清掉旧快照，不留过期索引
     let empty = vault.book_dir("空书");

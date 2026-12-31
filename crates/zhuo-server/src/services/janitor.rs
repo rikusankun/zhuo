@@ -87,7 +87,6 @@ pub fn sweep(st: &ServerState) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     fn temp_chat(tag: &str) -> (zhuo_memory::ChatStore, std::path::PathBuf) {
         let mut p = std::env::temp_dir();
@@ -150,7 +149,10 @@ mod tests {
         // 时间串是垃圾：按活跃处理（宁可不清，不可误删）
         store
             .conn()
-            .execute("UPDATE chat_meta SET updated_at = '随便写的' WHERE id = 1", [])
+            .execute(
+                "UPDATE chat_meta SET updated_at = '随便写的' WHERE id = 1",
+                [],
+            )
             .unwrap();
         assert!(store.recently_active(600).unwrap(), "解析不了的按活跃处理");
         let _ = std::fs::remove_dir_all(&p);

@@ -142,15 +142,13 @@ pub fn spawn(job: Turn, tx: UnboundedSender<String>, client_aborted: Arc<AtomicB
     // 面板上「填了多少 / 总共多少」才和模型实际看到的一致。
     // 上下文总窗口：本地 Ollama 不填时按 num_ctx 默认 4096，其它通道按本机预算 3072。
     // 提示词可用上限 = 窗口 − 生成预留，再封进 MAX_PROMPT_TOKENS（与 budget_chars 同一套）。
-    let window_tokens = connection
-        .context_tokens
-        .unwrap_or_else(|| {
-            if connection.provider == "ollama" {
-                4096
-            } else {
-                crate::prompt::SERVER_CONTEXT_TOKENS as u32
-            }
-        }) as usize;
+    let window_tokens = connection.context_tokens.unwrap_or_else(|| {
+        if connection.provider == "ollama" {
+            4096
+        } else {
+            crate::prompt::SERVER_CONTEXT_TOKENS as u32
+        }
+    }) as usize;
     let budget_tokens = window_tokens
         .saturating_sub(crate::prompt::GENERATION_RESERVE_TOKENS)
         .min(crate::prompt::MAX_PROMPT_TOKENS);
@@ -412,28 +410,6 @@ fn stop_unsupported_error(msg: &str) -> bool {
             || msg.contains("不支持"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::stop_unsupported_error;
-
-    #[test]
-    fn detects_stop_rejection_but_not_other_errors() {
-        assert!(stop_unsupported_error(
-            "SSE error frame: stop: Responses does not support stop sequences"
-        ));
-        assert!(stop_unsupported_error(
-            "upstream returned HTTP 400: Unsupported parameter: 'stop'"
-        ));
-        assert!(stop_unsupported_error("该模型不支持 stop 参数"));
-        // 点名别的参数、或压根没提 stop 的错，不许触发去 stop 重试
-        assert!(!stop_unsupported_error(
-            "Unsupported parameter: 'temperature'"
-        ));
-        assert!(!stop_unsupported_error("upstream returned HTTP 401: bad key"));
-        assert!(!stop_unsupported_error("first token timeout"));
-    }
-}
-
 fn prompt_payload(
     hits: &[PromptHit],
     prompt_chars: usize,
@@ -468,4 +444,28 @@ fn prompt_payload(
             })).collect::<Vec<_>>(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stop_unsupported_error;
+
+    #[test]
+    fn detects_stop_rejection_but_not_other_errors() {
+        assert!(stop_unsupported_error(
+            "SSE error frame: stop: Responses does not support stop sequences"
+        ));
+        assert!(stop_unsupported_error(
+            "upstream returned HTTP 400: Unsupported parameter: 'stop'"
+        ));
+        assert!(stop_unsupported_error("该模型不支持 stop 参数"));
+        // 点名别的参数、或压根没提 stop 的错，不许触发去 stop 重试
+        assert!(!stop_unsupported_error(
+            "Unsupported parameter: 'temperature'"
+        ));
+        assert!(!stop_unsupported_error(
+            "upstream returned HTTP 401: bad key"
+        ));
+        assert!(!stop_unsupported_error("first token timeout"));
+    }
 }

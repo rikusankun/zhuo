@@ -248,7 +248,8 @@ impl ServerState {
 
     /// G2 仪表：正在进行的聊天请求数
     pub fn inflight_chats(&self) -> usize {
-        self.inflight_chat.load(std::sync::atomic::Ordering::Relaxed)
+        self.inflight_chat
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// G2 仪表：正在整理的卡数（后台搬运的排队数）

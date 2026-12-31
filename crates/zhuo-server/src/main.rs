@@ -191,101 +191,108 @@ async fn main() -> anyhow::Result<()> {
 
     // 没找到 dist 时 fallback 仍会回 "/" 的健康检查 JSON，行为与旧版一致。
     let spa_root = dist.clone();
-    let app = Router::new()
-        .route("/api/health", get(routes::health))
-        .route("/metrics", get(routes::metrics))
-        .route("/api/ps", get(routes::connection::ollama_ps))
-        .route("/api/cards", get(routes::cards).post(routes::create_card))
-        .route("/api/cards/import", post(routes::import_card))
-        .route("/api/cards/import-many", post(routes::import_cards))
-        .route("/api/cards/:id", axum::routing::delete(routes::delete_card))
-        .route("/api/cards/:id/export", get(routes::export_card))
-        .route(
-            "/api/cards/:id/overrides",
-            get(routes::get_overrides).put(routes::put_overrides),
-        )
-        .route("/api/ollama/tags", get(routes::ollama_tags))
-        .route("/api/connection/models", post(routes::connection_models))
-        .route("/api/connection/book", put(routes::connection::set_book_connection))
-        .route("/api/compatibility", get(routes::compatibility))
-        .route(
-            "/api/compatibility/worldbook",
-            post(routes::import_worldbook),
-        )
-        .route("/api/compatibility/preset", post(routes::import_preset))
-        .route("/api/compatibility/regex", post(routes::import_regex))
-        .route("/api/compatibility/chat", post(routes::import_chat))
-        .route("/api/chat", post(routes::chat::chat))
-        .route("/api/warmup", post(routes::warmup))
-        .route(
-            "/api/chats",
-            get(routes::list_chats).post(routes::create_chat),
-        )
-        .route(
-            "/api/chats/:id",
-            axum::routing::patch(routes::rename_chat).delete(routes::delete_chat),
-        )
-        .route(
-            "/api/connection",
-            get(routes::get_connection).put(routes::set_connection),
-        )
-        .route(
-            "/api/history",
-            get(routes::history).delete(routes::clear_history),
-        )
-        .route(
-            "/api/recap",
-            get(routes::history::get_recap).put(routes::history::put_recap),
-        )
-        .route("/api/recap/rebuild", post(routes::history::rebuild_recap))
-        .route(
-            "/api/messages/:id",
-            axum::routing::patch(routes::history::update_message)
-                .delete(routes::history::delete_message),
-        )
-        .route("/api/reset", post(routes::reset))
-        .route(
-            "/api/memories",
-            post(routes::memory::add_memory).get(routes::memory::search_memories),
-        )
-        .route(
-            "/api/memories/:id",
-            axum::routing::delete(routes::memory::delete_memory),
-        )
-        .route("/api/memories/export", get(routes::memory::export_memories))
-        .route("/api/memories/source", get(routes::memory::memory_source))
-        .route("/api/memories/restore", post(routes::memory::restore_memory))
-        .route("/api/injections", get(routes::history::injection_log))
-        .route("/api/summarize", post(routes::memory::summarize))
-        .route("/api/state", get(routes::get_state).put(routes::set_state))
-        .route("/api/vault", get(routes::get_vault).put(routes::set_vault))
-        .route("/api/vault/export", post(routes::export_vault))
-        .route("/api/vault/rebuild", post(routes::rebuild_vault))
-        .route("/api/vault/checkpoint", post(routes::checkpoint_vault))
-        .route("/api/vault/reclassify", post(routes::reclassify_vault))
-        .route("/api/vault/retag", post(routes::retag_vault))
-        .route("/api/vault/entity-probe", post(routes::probe_entities))
-        .route("/api/vault/notes", get(routes::list_notes))
-        .route("/api/vault/doctor", get(routes::vault::doctor_vault))
-        .route("/api/vault/history", post(routes::vault::build_history))
-        .route("/api/vault/promote", post(routes::promote_note))
-        .route("/api/vault/evolve", post(routes::evolve_notes))
-        .route("/api/vault/import", post(routes::import_vault))
-        .route("/api/vault/janitor", get(routes::vault::janitor_vault))
-        // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
-        .fallback(move |req: Request<Body>| {
-            let root = spa_root.clone();
-            async move {
-                static_files::serve(root.as_deref(), req.uri().path(), req.headers()).await
-            }
-        })
-        .layer(middleware::from_fn_with_state(
-            CorsAllow::for_port(port),
-            cors,
-        ))
-        // 放最外层：能拿到 CORS 之后的最终状态码，也能给 403 的跨域拒绝打上 id
-        .layer(middleware::from_fn(logging::trace_request))
-        .with_state(st.clone());
+    let app =
+        Router::new()
+            .route("/api/health", get(routes::health))
+            .route("/metrics", get(routes::metrics))
+            .route("/api/ps", get(routes::connection::ollama_ps))
+            .route("/api/cards", get(routes::cards).post(routes::create_card))
+            .route("/api/cards/import", post(routes::import_card))
+            .route("/api/cards/import-many", post(routes::import_cards))
+            .route("/api/cards/:id", axum::routing::delete(routes::delete_card))
+            .route("/api/cards/:id/export", get(routes::export_card))
+            .route(
+                "/api/cards/:id/overrides",
+                get(routes::get_overrides).put(routes::put_overrides),
+            )
+            .route("/api/ollama/tags", get(routes::ollama_tags))
+            .route("/api/connection/models", post(routes::connection_models))
+            .route(
+                "/api/connection/book",
+                put(routes::connection::set_book_connection),
+            )
+            .route("/api/compatibility", get(routes::compatibility))
+            .route(
+                "/api/compatibility/worldbook",
+                post(routes::import_worldbook),
+            )
+            .route("/api/compatibility/preset", post(routes::import_preset))
+            .route("/api/compatibility/regex", post(routes::import_regex))
+            .route("/api/compatibility/chat", post(routes::import_chat))
+            .route("/api/chat", post(routes::chat::chat))
+            .route("/api/warmup", post(routes::warmup))
+            .route(
+                "/api/chats",
+                get(routes::list_chats).post(routes::create_chat),
+            )
+            .route(
+                "/api/chats/:id",
+                axum::routing::patch(routes::rename_chat).delete(routes::delete_chat),
+            )
+            .route(
+                "/api/connection",
+                get(routes::get_connection).put(routes::set_connection),
+            )
+            .route(
+                "/api/history",
+                get(routes::history).delete(routes::clear_history),
+            )
+            .route(
+                "/api/recap",
+                get(routes::history::get_recap).put(routes::history::put_recap),
+            )
+            .route("/api/recap/rebuild", post(routes::history::rebuild_recap))
+            .route(
+                "/api/messages/:id",
+                axum::routing::patch(routes::history::update_message)
+                    .delete(routes::history::delete_message),
+            )
+            .route("/api/reset", post(routes::reset))
+            .route(
+                "/api/memories",
+                post(routes::memory::add_memory).get(routes::memory::search_memories),
+            )
+            .route(
+                "/api/memories/:id",
+                axum::routing::delete(routes::memory::delete_memory),
+            )
+            .route("/api/memories/export", get(routes::memory::export_memories))
+            .route("/api/memories/source", get(routes::memory::memory_source))
+            .route(
+                "/api/memories/restore",
+                post(routes::memory::restore_memory),
+            )
+            .route("/api/injections", get(routes::history::injection_log))
+            .route("/api/summarize", post(routes::memory::summarize))
+            .route("/api/state", get(routes::get_state).put(routes::set_state))
+            .route("/api/vault", get(routes::get_vault).put(routes::set_vault))
+            .route("/api/vault/export", post(routes::export_vault))
+            .route("/api/vault/rebuild", post(routes::rebuild_vault))
+            .route("/api/vault/checkpoint", post(routes::checkpoint_vault))
+            .route("/api/vault/reclassify", post(routes::reclassify_vault))
+            .route("/api/vault/retag", post(routes::retag_vault))
+            .route("/api/vault/entity-probe", post(routes::probe_entities))
+            .route("/api/vault/notes", get(routes::list_notes))
+            .route("/api/vault/doctor", get(routes::vault::doctor_vault))
+            .route("/api/vault/history", post(routes::vault::build_history))
+            .route("/api/vault/promote", post(routes::promote_note))
+            .route("/api/vault/evolve", post(routes::evolve_notes))
+            .route("/api/vault/import", post(routes::import_vault))
+            .route("/api/vault/janitor", get(routes::vault::janitor_vault))
+            // 兜底：API 之外的一切请求交给静态托管（找不到 dist 就只回健康检查）
+            .fallback(move |req: Request<Body>| {
+                let root = spa_root.clone();
+                async move {
+                    static_files::serve(root.as_deref(), req.uri().path(), req.headers()).await
+                }
+            })
+            .layer(middleware::from_fn_with_state(
+                CorsAllow::for_port(port),
+                cors,
+            ))
+            // 放最外层：能拿到 CORS 之后的最终状态码，也能给 403 的跨域拒绝打上 id
+            .layer(middleware::from_fn(logging::trace_request))
+            .with_state(st.clone());
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     match &dist {

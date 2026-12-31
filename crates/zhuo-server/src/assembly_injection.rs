@@ -178,8 +178,9 @@ fn switch_off_reproduces_the_golden_snapshot() {
     if std::env::var("ZHUO_BLESS_GOLDEN").is_ok_and(|v| v == "1") {
         let mut cases = Vec::new();
         for (name, view, message) in &built_cases {
-            let built = assembly::build_with(view, message, Some(4096), RetrievalInjection::Cadence)
-                .expect("组装应成功");
+            let built =
+                assembly::build_with(view, message, Some(4096), RetrievalInjection::Cadence)
+                    .expect("组装应成功");
             cases.push(GoldenCase {
                 name: (*name).to_string(),
                 messages: built

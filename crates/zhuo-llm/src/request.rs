@@ -53,7 +53,6 @@ impl ChatOptions {
     }
 }
 
-
 #[derive(Serialize)]
 pub(crate) struct StreamOptionsReq {
     pub(crate) include_usage: bool,

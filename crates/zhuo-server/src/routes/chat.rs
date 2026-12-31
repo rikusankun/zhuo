@@ -22,10 +22,7 @@ pub async fn chat(
 ) -> Sse<SseStream> {
     // E6 断线可续：客户端带 Last-Event-ID 来补尾巴。这里只回放、不重新生成，
     // 所以这层判断必须放在最前面——请求体里的 message 只是客户端原样重发。
-    if let Some(value) = headers
-        .get("Last-Event-ID")
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(value) = headers.get("Last-Event-ID").and_then(|v| v.to_str().ok()) {
         if let Some((turn, idx)) = crate::replay::parse_last_event_id(value) {
             if !req.chat_id.is_empty() {
                 if let Some(items) = crate::replay::replay_after(

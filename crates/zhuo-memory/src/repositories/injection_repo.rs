@@ -102,10 +102,7 @@ impl InjectionRepo {
 
     /// 清掉某个会话的台账（删会话时一起清）。
     pub fn clear(conn: &Connection, chat_id: &str) -> Result<usize> {
-        Ok(conn.execute(
-            "DELETE FROM injection_log WHERE chat_id = ?1",
-            [chat_id],
-        )?)
+        Ok(conn.execute("DELETE FROM injection_log WHERE chat_id = ?1", [chat_id])?)
     }
 }
 
@@ -134,7 +131,10 @@ mod tests {
             entry("前情提要", "recap", 30),
             entry("检索命中", "fact-key", 12),
         ];
-        assert_eq!(InjectionRepo::record(conn, "chat-1", 7, &entries).unwrap(), 2);
+        assert_eq!(
+            InjectionRepo::record(conn, "chat-1", 7, &entries).unwrap(),
+            2
+        );
 
         let rows = InjectionRepo::list(conn, "chat-1", 20).unwrap();
         assert_eq!(rows.len(), 2);

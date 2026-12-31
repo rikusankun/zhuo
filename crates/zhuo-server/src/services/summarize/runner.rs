@@ -202,8 +202,7 @@ pub async fn run_extraction(
             .with_chat(chat_id, |c| {
                 let chapters = c.recent_chapters(2)?;
                 let meta_summary = c.meta()?.map(|m| m.summary).unwrap_or_default();
-                let mut parts: Vec<String> =
-                    chapters.into_iter().map(|(_, _, s)| s).collect();
+                let mut parts: Vec<String> = chapters.into_iter().map(|(_, _, s)| s).collect();
                 if !meta_summary.trim().is_empty() {
                     parts.push(meta_summary);
                 }
@@ -340,7 +339,9 @@ pub async fn run_extraction(
                 merge_unique(&mut relations, parsed.relations, |x| {
                     zhuo_memory::relation_pair_key(&x.a, &x.b)
                 });
-                merge_unique(&mut rules, parsed.rules, |x| format!("{}|{}", x.if_, x.then_));
+                merge_unique(&mut rules, parsed.rules, |x| {
+                    format!("{}|{}", x.if_, x.then_)
+                });
                 merge_unique(&mut styles, parsed.style, |x| x.clone());
                 if !parsed.recap.trim().is_empty() {
                     recaps.push(parsed.recap);
@@ -395,10 +396,10 @@ pub async fn run_extraction(
         names.sort();
         names.dedup();
         let line = format!("意外 {surprise}/{} · 实体 {}", facts.len(), names.len());
-        if let Err(e) = st
-            .hub
-            .vault()
-            .append_daily_mark(&book, &zhuo_memory::freshness::today(), &line)
+        if let Err(e) =
+            st.hub
+                .vault()
+                .append_daily_mark(&book, &zhuo_memory::freshness::today(), &line)
         {
             tracing::warn!("[summarize] 意外标记落盘失败(已跳过): {e:#}");
         }
@@ -523,7 +524,12 @@ fn apply_relations(st: &ServerState, book: &str, relations: &[RelationDraft], to
         }
         match vault.append_relation(book, &r.a, &r.b, &r.words, today) {
             Ok(zhuo_memory::RelationWrite::Updated) => {
-                tracing::info!("[relations] {book}: 关系已更新 {} ↔ {}（{} 个词）", r.a, r.b, r.words.len())
+                tracing::info!(
+                    "[relations] {book}: 关系已更新 {} ↔ {}（{} 个词）",
+                    r.a,
+                    r.b,
+                    r.words.len()
+                )
             }
             Ok(zhuo_memory::RelationWrite::Duplicate) => {}
             Err(e) => tracing::warn!("[relations] {book}: 关系落盘失败(已跳过): {e:#}"),
@@ -546,7 +552,12 @@ fn apply_world(st: &ServerState, book: &str, worlds: &[WorldDraft], round: i64) 
     let vault = st.hub.vault();
     for w in worlds {
         if w.c != "高" {
-            tracing::info!("[world] {book}: 中置信世界状态不落盘：{}.{} = {}", w.s, w.k, w.v);
+            tracing::info!(
+                "[world] {book}: 中置信世界状态不落盘：{}.{} = {}",
+                w.s,
+                w.k,
+                w.v
+            );
             continue;
         }
         match vault.append_world_delta(book, round, &w.s, &w.k, &w.v) {
@@ -589,7 +600,9 @@ fn apply_threads(st: &ServerState, book: &str, threads: &[ThreadDraft], round: i
             }
             Ok(zhuo_memory::ThreadWrite::Duplicate) => {}
             Ok(zhuo_memory::ThreadWrite::NoOpen) => {
-                tracing::info!("[threads] {book}: 孤立的关闭指令已丢弃（没有对应的未了线索）：{label}")
+                tracing::info!(
+                    "[threads] {book}: 孤立的关闭指令已丢弃（没有对应的未了线索）：{label}"
+                )
             }
             Err(e) => tracing::warn!("[threads] {book}: 线索落盘失败(已跳过): {e:#}"),
         }
@@ -668,12 +681,7 @@ pub(crate) fn memory_rows(facts: &[Fact], recap: &str, stamp: &str) -> Vec<Memor
 /// 把每条事实的原文证据 q 对应到快照里的哪条消息、哪一卷，回填 `q_ref`。
 ///
 /// 认 q 的前 8 个字（与校验置信度用的同一把尺）；同句出现多次取离现在最近的那条。
-fn attach_quote_refs(
-    st: &ServerState,
-    book: &str,
-    snapshot: &[(i64, Msg)],
-    facts: &mut [Fact],
-) {
+fn attach_quote_refs(st: &ServerState, book: &str, snapshot: &[(i64, Msg)], facts: &mut [Fact]) {
     if book.trim().is_empty() || snapshot.is_empty() {
         return;
     }
@@ -687,7 +695,10 @@ fn attach_quote_refs(
         if head.is_empty() {
             continue;
         }
-        let Some((msg_id, _)) = snapshot.iter().rev().find(|(_, m)| m.content.contains(&head))
+        let Some((msg_id, _)) = snapshot
+            .iter()
+            .rev()
+            .find(|(_, m)| m.content.contains(&head))
         else {
             continue;
         };
@@ -705,7 +716,12 @@ pub(crate) fn claim_rows(claims: &[Claim], _stamp: &str) -> Vec<MemoryRow> {
         if s.is_empty() {
             continue;
         }
-        let body = format!("[话] {} {} {}", s, c.r.trim(), c.o.trim().trim_end_matches('。'));
+        let body = format!(
+            "[话] {} {} {}",
+            s,
+            c.r.trim(),
+            c.o.trim().trim_end_matches('。')
+        );
         let confirmed = c.c != "中";
         let body = if confirmed {
             body
@@ -713,10 +729,7 @@ pub(crate) fn claim_rows(claims: &[Claim], _stamp: &str) -> Vec<MemoryRow> {
             format!("{body} {UNCERTAIN_TAG}")
         };
         let keywords = format!("{} {}", s, c.o.trim());
-        rows.push(
-            MemoryRow::claim(body, confirmed, keywords)
-                .with_evidence(c.q.trim(), ""),
-        );
+        rows.push(MemoryRow::claim(body, confirmed, keywords).with_evidence(c.q.trim(), ""));
     }
     rows
 }
@@ -965,12 +978,7 @@ fn write_entity_notes(st: &ServerState, chat_id: &str, facts: &[Fact], claims: &
                 category
             );
             let written = if claim.c == "中" {
-                vault.append_entity_pending(
-                    &book,
-                    &category,
-                    s,
-                    &format!("{line} {UNCERTAIN_TAG}"),
-                )
+                vault.append_entity_pending(&book, &category, s, &format!("{line} {UNCERTAIN_TAG}"))
             } else {
                 vault.append_entity_claim(&book, &category, s, &line)
             };

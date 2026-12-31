@@ -543,7 +543,11 @@ pub(crate) fn split_proof(line: &str) -> (String, String, String) {
         // 没有「」：只有位置（或空标记，当没写）
         (value, "")
     };
-    (head.trim().to_string(), reference.to_string(), quote.to_string())
+    (
+        head.trim().to_string(),
+        reference.to_string(),
+        quote.to_string(),
+    )
 }
 
 /// 快照目录名，放在库的上级目录，Obsidian 不会把它当笔记扫进来。

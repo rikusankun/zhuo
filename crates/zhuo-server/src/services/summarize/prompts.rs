@@ -47,7 +47,11 @@ pub(crate) const EXTRACT_THREADS_ADDON_WITH_CLAIMS: &str = "\n\n13. 另加一个
 
 /// 带话中话分离开关的提取 prompt 组装（单测用）。`false` 时与旧 `extract_prompt` 完全相同。
 #[cfg(test)]
-pub(crate) fn extract_prompt_with(transcript: &str, entities: &[String], claim_split: bool) -> Vec<Msg> {
+pub(crate) fn extract_prompt_with(
+    transcript: &str,
+    entities: &[String],
+    claim_split: bool,
+) -> Vec<Msg> {
     extract_prompt_with_all(transcript, entities, claim_split, false)
 }
 
@@ -197,8 +201,12 @@ pub(crate) fn rules_addon(
     )
 }
 
-/// 带话中 / 线索 / 关系 / 视角 / 世界状态 / 规则六个开关的提取 prompt 组装（D1）。
+/// 带话中 / 线索 / 关系 / 视角 / 世界状态 / 规则 / 文风七个开关的提取 prompt 组装（D1 + 增1）。
 /// 全 `false` 时与旧 `extract_prompt` 逐字节一致。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "组装器要显式收齐各批次开关，拆结构体反而绕"
+)]
 pub(crate) fn extract_prompt_with_all_features(
     transcript: &str,
     entities: &[String],
@@ -228,21 +236,13 @@ pub(crate) fn extract_prompt_with_all_features(
         let number = 12 + usize::from(claim_split) + usize::from(threads);
         system.push_str(&relations_addon(number, claim_split, threads));
     }
-    let mut number = 12
-        + usize::from(claim_split)
-        + usize::from(threads)
-        + usize::from(relations);
+    let mut number = 12 + usize::from(claim_split) + usize::from(threads) + usize::from(relations);
     if perspective {
         system.push_str(&perspective_addon(number));
         number += 1;
     }
     if world_delta {
-        system.push_str(&world_addon(
-            number,
-            claim_split,
-            threads,
-            relations,
-        ));
+        system.push_str(&world_addon(number, claim_split, threads, relations));
         number += 1;
     }
     if rules {
@@ -301,14 +301,7 @@ pub(crate) fn extract_prompt_with_features(
     threads: bool,
     relations: bool,
 ) -> Vec<Msg> {
-    extract_prompt_with_options(
-        transcript,
-        entities,
-        claim_split,
-        threads,
-        relations,
-        false,
-    )
+    extract_prompt_with_options(transcript, entities, claim_split, threads, relations, false)
 }
 
 /// 组装提取 prompt。要点：
@@ -377,9 +370,7 @@ pub(crate) const SEGMENT_SYSTEM: &str = "你是对话切段器。把一段角色
 /// 切段提示词组装（C2）。
 pub(crate) fn segment_prompt(transcript: &str) -> Vec<Msg> {
     let lines = quote_lines(transcript);
-    let user = format!(
-        "对话记录：\n{lines}\n\n请按话题切段，输出切点（JSON）："
-    );
+    let user = format!("对话记录：\n{lines}\n\n请按话题切段，输出切点（JSON）：");
     vec![Msg::system(SEGMENT_SYSTEM), Msg::user(user)]
 }
 
@@ -396,7 +387,15 @@ pub(crate) fn predict_prompt(recap: &str, entities: &[String], relations: &str) 
     let known = if entities.is_empty() {
         String::new()
     } else {
-        format!("已有实体：{}\n\n", entities.iter().take(40).cloned().collect::<Vec<_>>().join("、"))
+        format!(
+            "已有实体：{}\n\n",
+            entities
+                .iter()
+                .take(40)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("、")
+        )
     };
     let rels = if relations.trim().is_empty() {
         String::new()
@@ -463,7 +462,10 @@ mod tests {
     fn claim_split_prompt_is_opt_in_and_byte_identical_when_off() {
         let off = extract_prompt_with("苏菲：我会回来的。", &[], false);
         let plain = extract_prompt("苏菲：我会回来的。", &[]);
-        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(
+            off[0].content, plain[0].content,
+            "关着时系统提示词逐字节不变"
+        );
         assert_eq!(off[1].content, plain[1].content);
 
         let on = extract_prompt_with("苏菲：我会回来的。", &[], true);
@@ -476,7 +478,10 @@ mod tests {
     fn threads_prompt_is_opt_in_and_composes_with_claims() {
         let off = extract_prompt_with_all("苏菲：我会回来的。", &[], false, false);
         let plain = extract_prompt("苏菲：我会回来的。", &[]);
-        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(
+            off[0].content, plain[0].content,
+            "关着时系统提示词逐字节不变"
+        );
         assert_eq!(off[1].content, plain[1].content);
 
         let on = extract_prompt_with_all("苏菲：我会回来的。", &[], false, true);
@@ -489,14 +494,19 @@ mod tests {
         let both = extract_prompt_with_all("苏菲：我会回来的。", &[], true, true);
         assert!(both[0].content.contains("claims"));
         assert!(both[0].content.contains("threads"));
-        assert!(both[0].content.contains("\"claims\":[...],\"threads\":[...]"));
+        assert!(both[0]
+            .content
+            .contains("\"claims\":[...],\"threads\":[...]"));
     }
 
     #[test]
     fn relations_prompt_is_opt_in_and_numbers_itself() {
         let plain = extract_prompt("苏菲：我会回来的。", &[]);
         let off = extract_prompt_with_features("苏菲：我会回来的。", &[], false, false, false);
-        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(
+            off[0].content, plain[0].content,
+            "关着时系统提示词逐字节不变"
+        );
         assert_eq!(off[1].content, plain[1].content);
 
         let only = extract_prompt_with_features("苏菲：我会回来的。", &[], false, false, true);
@@ -505,7 +515,9 @@ mod tests {
         assert!(sys.contains("relations"));
         assert!(sys.contains("\n\n12. 另加一个 relations 数组"), "{sys}");
         assert!(sys.contains("\"relations\":[...]"));
-        assert!(sys.contains("信任、依赖、亲近、敬畏、戒备、敌意、愧疚、亏欠、疏远、爱慕、恐惧、怜悯"));
+        assert!(
+            sys.contains("信任、依赖、亲近、敬畏、戒备、敌意、愧疚、亏欠、疏远、爱慕、恐惧、怜悯")
+        );
 
         let all = extract_prompt_with_features("苏菲：我会回来的。", &[], true, true, true);
         let sys = &all[0].content;
@@ -520,40 +532,29 @@ mod tests {
     #[test]
     fn perspective_prompt_is_opt_in_and_numbers_after_other_addons() {
         let plain = extract_prompt("苏菲：我会回来的。", &[]);
-        let off = extract_prompt_with_options(
-            "苏菲：我会回来的。",
-            &[],
-            false,
-            false,
-            false,
-            false,
+        let off =
+            extract_prompt_with_options("苏菲：我会回来的。", &[], false, false, false, false);
+        assert_eq!(
+            off[0].content, plain[0].content,
+            "关着时系统提示词逐字节不变"
         );
-        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
         assert_eq!(off[1].content, plain[1].content);
 
-        let only = extract_prompt_with_options(
-            "苏菲：我会回来的。",
-            &[],
-            false,
-            false,
-            false,
-            true,
-        );
+        let only =
+            extract_prompt_with_options("苏菲：我会回来的。", &[], false, false, false, true);
         let sys = &only[0].content;
         assert!(sys.starts_with(EXTRACT_SYSTEM));
-        assert!(sys.contains("\n\n12. 每条 facts 可选带一个 p 字段"), "{sys}");
+        assert!(
+            sys.contains("\n\n12. 每条 facts 可选带一个 p 字段"),
+            "{sys}"
+        );
         assert!(sys.contains("知=角色亲眼看见") && sys.contains("瞒=角色自己知道"));
 
-        let all = extract_prompt_with_options(
-            "苏菲：我会回来的。",
-            &[],
-            true,
-            true,
-            true,
-            true,
-        );
+        let all = extract_prompt_with_options("苏菲：我会回来的。", &[], true, true, true, true);
         assert!(
-            all[0].content.contains("\n\n15. 每条 facts 可选带一个 p 字段"),
+            all[0]
+                .content
+                .contains("\n\n15. 每条 facts 可选带一个 p 字段"),
             "{}",
             all[0].content
         );
@@ -601,7 +602,10 @@ mod tests {
             false,
             false,
         );
-        assert_eq!(off[0].content, plain[0].content, "关着时系统提示词逐字节不变");
+        assert_eq!(
+            off[0].content, plain[0].content,
+            "关着时系统提示词逐字节不变"
+        );
         assert_eq!(off[1].content, plain[1].content);
 
         let only = extract_prompt_with_all_features(
@@ -641,9 +645,29 @@ mod tests {
 
     #[test]
     fn style_addon_only_when_on_and_lists_style_key() {
-        let off = extract_prompt_with_all_features("苏菲：你好。", &[], false, false, false, false, false, false, false);
+        let off = extract_prompt_with_all_features(
+            "苏菲：你好。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
         assert!(!off[0].content.contains("style"), "关着时不出现 style");
-        let on = extract_prompt_with_all_features("苏菲：你好。", &[], false, false, false, false, false, false, true);
+        let on = extract_prompt_with_all_features(
+            "苏菲：你好。",
+            &[],
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
         let sys = &on[0].content;
         assert!(sys.contains("另加一个 style 数组"), "{sys}");
         assert!(sys.contains("\"style\":[...]"), "{sys}");

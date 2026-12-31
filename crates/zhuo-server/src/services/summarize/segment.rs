@@ -10,9 +10,9 @@
 use serde::Deserialize;
 use zhuo_llm::Msg;
 
+use crate::services::summarize::card::Fact;
 use crate::services::summarize::model::{call_summary_model, BusyWait};
 use crate::services::summarize::prompts::{predict_prompt, segment_prompt};
-use crate::services::summarize::card::Fact;
 use crate::state::ServerState;
 
 /// 切段模型的输出：`cuts` 是新话题第一句的序号（1 起，第一段不写）。
@@ -25,11 +25,7 @@ pub struct Cuts {
 /// 把一批消息按切点切成几段。切点非法/不够切出两段时返回原样一整段。
 pub fn split_rows(rows: &[(i64, Msg)], cuts: &[usize]) -> Vec<Vec<(i64, Msg)>> {
     let n = rows.len();
-    let mut valid: Vec<usize> = cuts
-        .iter()
-        .copied()
-        .filter(|c| *c > 1 && *c <= n)
-        .collect();
+    let mut valid: Vec<usize> = cuts.iter().copied().filter(|c| *c > 1 && *c <= n).collect();
     valid.sort_unstable();
     valid.dedup();
     if valid.is_empty() {
@@ -108,9 +104,7 @@ pub fn surprise_count(facts: &[Fact], predicted: &[PredictedFact]) -> usize {
                 return false;
             }
             // 主语/客体/关系词任意两项相同都算猜中（宽口径：预测的措辞不必和提取一致）
-            let keys = |x: &str, y: &str| {
-                zhuo_memory::normalized_key(&format!("{x}{y}"))
-            };
+            let keys = |x: &str, y: &str| zhuo_memory::normalized_key(&format!("{x}{y}"));
             keys(&p.s, &p.o) == keys(&f.s, &f.o)
                 || (p.r == f.r && (p.s == f.s || p.o == f.o || p.s == f.o || p.o == f.s))
         });
@@ -147,7 +141,7 @@ mod tests {
 
     fn rows(n: usize) -> Vec<(i64, Msg)> {
         (0..n)
-            .map(|i| (i as i64 + 1, Msg::new("user", &format!("第{i}句"))))
+            .map(|i| (i as i64 + 1, Msg::new("user", format!("第{i}句"))))
             .collect()
     }
 
@@ -155,7 +149,12 @@ mod tests {
     fn split_rows_honours_valid_cuts_only() {
         let r = rows(10);
         let seg = split_rows(&r, &[4, 7, 99, 1, 4]);
-        assert_eq!(seg.len(), 3, "{:?}", seg.iter().map(|s| s.len()).collect::<Vec<_>>());
+        assert_eq!(
+            seg.len(),
+            3,
+            "{:?}",
+            seg.iter().map(|s| s.len()).collect::<Vec<_>>()
+        );
         assert_eq!(seg[0].len(), 3);
         assert_eq!(seg[1].len(), 3);
         assert_eq!(seg[2].len(), 4);
@@ -182,12 +181,24 @@ mod tests {
         let facts = vec![f("苏菲", "是", "学生"), f("苏菲", "信任", "陆山君")];
         // 猜中两条 → 意外 0
         let predicted = vec![
-            PredictedFact { s: "苏菲".into(), r: "是".into(), o: "学生".into() },
-            PredictedFact { s: "苏菲".into(), r: "信任".into(), o: "陆山君".into() },
+            PredictedFact {
+                s: "苏菲".into(),
+                r: "是".into(),
+                o: "学生".into(),
+            },
+            PredictedFact {
+                s: "苏菲".into(),
+                r: "信任".into(),
+                o: "陆山君".into(),
+            },
         ];
         assert_eq!(surprise_count(&facts, &predicted), 0);
         // 全没猜中 → 全意外
-        let miss = vec![PredictedFact { s: "苏菲".into(), r: "有".into(), o: "一只猫".into() }];
+        let miss = vec![PredictedFact {
+            s: "苏菲".into(),
+            r: "有".into(),
+            o: "一只猫".into(),
+        }];
         assert_eq!(surprise_count(&facts, &miss), 2);
         // 没预测 → 全部算意外
         assert_eq!(surprise_count(&facts, &[]), 2);

@@ -65,18 +65,15 @@ pub fn begin(chat_id: &str) -> ReplayHandle {
         *n += 1;
         *n
     };
-    b.turns
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            chat_id.to_string(),
-            TurnReplay {
-                turn,
-                events: Vec::new(),
-                done: false,
-                truncated: false,
-            },
-        );
+    b.turns.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        chat_id.to_string(),
+        TurnReplay {
+            turn,
+            events: Vec::new(),
+            done: false,
+            truncated: false,
+        },
+    );
     ReplayHandle {
         chat_id: chat_id.to_string(),
         turn,
@@ -130,7 +127,8 @@ pub async fn replay_after(
     loop {
         {
             let turns = buffer().turns.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(t) = turns.get(chat_id) {
+            {
+                let t = turns.get(chat_id)?;
                 if t.turn != turn {
                     return None; // 中间开过新一轮，旧轮作废
                 }
@@ -147,8 +145,6 @@ pub async fn replay_after(
                         .collect();
                     return if items.is_empty() { None } else { Some(items) };
                 }
-            } else {
-                return None;
             }
         }
         if Instant::now() >= deadline {
@@ -164,11 +160,7 @@ pub fn replay_stream(
     turn: u64,
 ) -> std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> {
     Box::pin(futures_util::stream::iter(items.into_iter().map(
-        move |(idx, payload)| {
-            Ok(Event::default()
-                .id(format!("{turn}:{idx}"))
-                .data(payload))
-        },
+        move |(idx, payload)| Ok(Event::default().id(format!("{turn}:{idx}")).data(payload)),
     )))
 }
 
@@ -209,9 +201,11 @@ mod tests {
         record(&h2, "新轮1");
         mark_done(&h2);
         // 客户端拿着旧轮号来续：轮次对不上，不给内容
-        assert!(replay_after("chat-r2", h1.turn(), 0, Duration::from_millis(50))
-            .await
-            .is_none());
+        assert!(
+            replay_after("chat-r2", h1.turn(), 0, Duration::from_millis(50))
+                .await
+                .is_none()
+        );
         // 新轮号能续：客户端拿到过第 0 条、断在 0 后面，补 1 之后的内容
         let items = replay_after("chat-r2", h2.turn(), 0, Duration::from_millis(50))
             .await

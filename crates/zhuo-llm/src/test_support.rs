@@ -93,12 +93,38 @@ thread_local! {
 /// 装上假时钟，返回这个信号：测试自己 `fire()` 表示「首字预算耗尽」。
 ///
 /// 线程局部，只影响当前线程；用 `#[tokio::test(flavor = "current_thread")]`。
-pub(crate) fn install_deadline_signal() -> Signal {
+/// 返回的是守卫：测试结束（哪怕中途 panic）Drop 时自动把线程局部信号卸掉。
+/// cargo test 的线程会复用，不卸载的话残留的「已触发」信号会被下一个普通测试
+/// 读到，误判成首字超时——这正是并行偶发红的根因。
+pub(crate) fn install_deadline_signal() -> DeadlineGuard {
     let signal = Signal::new();
     DEADLINE_SIGNAL.with(|slot| {
         *slot.borrow_mut() = Some(signal.clone());
     });
-    signal
+    DeadlineGuard { signal }
+}
+
+/// 假时钟守卫：持有信号，Drop 时卸载当前线程的假时钟。
+///
+/// 不实现 `Clone`：测试里 `deadline.clone()` 会经 `Deref` 落到 [`Signal::clone`]，
+/// 拿到的是普通信号（移进回调也不会提前卸载）；只有守卫本体 Drop 才清线程局部。
+pub(crate) struct DeadlineGuard {
+    signal: Signal,
+}
+
+impl std::ops::Deref for DeadlineGuard {
+    type Target = Signal;
+    fn deref(&self) -> &Signal {
+        &self.signal
+    }
+}
+
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        DEADLINE_SIGNAL.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
 }
 
 /// 当前线程装着的假时钟（没装返回 None）。

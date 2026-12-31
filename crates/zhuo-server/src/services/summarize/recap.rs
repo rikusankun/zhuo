@@ -115,14 +115,28 @@ pub async fn generate_history(
     );
     let mut lines: Vec<String> = closed
         .iter()
-        .map(|t| format!("- [{}] {} {} {}（第{}轮起，第{}轮了）", t.kind, t.subject, t.relation, t.object, t.open_round, t.close_round))
+        .map(|t| {
+            format!(
+                "- [{}] {} {} {}（第{}轮起，第{}轮了）",
+                t.kind, t.subject, t.relation, t.object, t.open_round, t.close_round
+            )
+        })
         .collect();
     for note in vault.list_entity_notes(book).into_iter().take(12) {
-        for line in note.memory.iter().filter(|l| {
-            !zhuo_memory::freshness::is_voided(l)
-                && zhuo_memory::vault::perspective_of(l) != Some("瞒")
-        }).take(3) {
-            lines.push(format!("- {}：{}", note.name, line.trim_start_matches("- ")));
+        for line in note
+            .memory
+            .iter()
+            .filter(|l| {
+                !zhuo_memory::freshness::is_voided(l)
+                    && zhuo_memory::vault::perspective_of(l) != Some("瞒")
+            })
+            .take(3)
+        {
+            lines.push(format!(
+                "- {}：{}",
+                note.name,
+                line.trim_start_matches("- ")
+            ));
         }
     }
     let material = lines.join("\n");

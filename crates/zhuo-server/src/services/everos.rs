@@ -33,6 +33,26 @@ pub const ENV_WRITE: &str = "ZHUO_EVEROS_WRITE";
 /// 检索的硬超时。串在「点发送 → 首字」这条路上，宁可这一轮不注入，
 /// 也不能让玩家干等一个没开的服务。
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(1200);
+
+// 测试专用：并行跑时 mock 服务可能抢不到 CPU，1.2 秒墙钟预算会偶发超时
+// （断言变成「这台机器当时有多闲」）。测试把预算放宽，线程局部、不污染别的测试；
+// 生产构建恒为 [`SEARCH_TIMEOUT`]，行为一个字没改。
+#[cfg(test)]
+thread_local! {
+    static TEST_SEARCH_TIMEOUT: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 本次检索用的超时：测试可临时放宽，生产就是硬预算。
+fn search_budget() -> Duration {
+    #[cfg(test)]
+    {
+        if let Some(d) = TEST_SEARCH_TIMEOUT.with(|c| c.get()) {
+            return d;
+        }
+    }
+    SEARCH_TIMEOUT
+}
 /// 推一轮对话的超时。`defer_extraction` 只是写 SQLite 缓冲，正常是毫秒级。
 const ADD_TIMEOUT: Duration = Duration::from_secs(5);
 /// flush 会真的调一次抽取模型，慢是正常的（实测几秒到几十秒）。
@@ -181,11 +201,7 @@ fn add_body(
 ///
 /// 任何失败（没开服务、超时、500、JSON 不对）都返回 `None`：
 /// 记忆是加分项，不该让聊天失败。
-pub async fn recall_block(
-    cfg: &EverosConfig,
-    chat_id: &str,
-    message: &str,
-) -> Option<String> {
+pub async fn recall_block(cfg: &EverosConfig, chat_id: &str, message: &str) -> Option<String> {
     if !cfg.read {
         return None;
     }
@@ -200,7 +216,7 @@ pub async fn recall_block(
 async fn search(cfg: &EverosConfig, chat_id: &str, query: &str) -> Vec<Hit> {
     let url = format!("{}/api/v2/memory/search", cfg.base_url);
     let request = client().post(&url).json(&search_body(cfg, chat_id, query));
-    let response = match tokio::time::timeout(SEARCH_TIMEOUT, request.send()).await {
+    let response = match tokio::time::timeout(search_budget(), request.send()).await {
         Ok(Ok(resp)) => resp,
         Ok(Err(e)) => {
             tracing::debug!("[everos] 检索没连上(已跳过): {e}");
@@ -208,7 +224,7 @@ async fn search(cfg: &EverosConfig, chat_id: &str, query: &str) -> Vec<Hit> {
         }
         Err(_) => {
             tracing::debug!(
-                ms = SEARCH_TIMEOUT.as_millis() as u64,
+                ms = search_budget().as_millis() as u64,
                 "[everos] 检索超时(本轮不注入)"
             );
             return Vec::new();
@@ -502,16 +518,28 @@ mod tests {
     /// 写入体必须是「只落缓冲」，否则每轮都多一次抽取模型调用。
     #[test]
     fn add_body_defers_extraction() {
-        let body = add_body(&cfg(), "chat-1", "我", "card-9", "你好", "在的", 1_700_000_000_000);
+        let body = add_body(
+            &cfg(),
+            "chat-1",
+            "我",
+            "card-9",
+            "你好",
+            "在的",
+            1_700_000_000_000,
+        );
         assert_eq!(body["defer_extraction"], true, "写入不能当场抽");
         assert_eq!(body["session_id"], "chat-1");
-        let messages = body["messages"]
-            .as_array()
-            .expect("messages 必须是数组");
+        let messages = body["messages"].as_array().expect("messages 必须是数组");
         assert_eq!(messages.len(), 2, "一问一答两条");
         assert_eq!(messages[0]["role"], "user");
-        assert_eq!(messages[0]["sender_id"], "chat-1", "用户消息的 sender_id 才是索引键");
-        assert_eq!(messages[0]["timestamp"], 1_700_000_000_000u64, "时间戳是毫秒");
+        assert_eq!(
+            messages[0]["sender_id"], "chat-1",
+            "用户消息的 sender_id 才是索引键"
+        );
+        assert_eq!(
+            messages[0]["timestamp"], 1_700_000_000_000u64,
+            "时间戳是毫秒"
+        );
         assert_eq!(messages[1]["role"], "assistant");
     }
 
@@ -548,10 +576,26 @@ mod tests {
     fn render_block_orders_truncates_and_caps() {
         let long = "很长的一句话".repeat(60);
         let hits = vec![
-            Hit { subject: "低分".into(), summary: "后说的".into(), score: 0.1 },
-            Hit { subject: "高分".into(), summary: long.clone(), score: 0.9 },
-            Hit { subject: "".into(), summary: "中".into(), score: 0.5 },
-            Hit { subject: "第四条".into(), summary: "挤不进来".into(), score: 0.2 },
+            Hit {
+                subject: "低分".into(),
+                summary: "后说的".into(),
+                score: 0.1,
+            },
+            Hit {
+                subject: "高分".into(),
+                summary: long.clone(),
+                score: 0.9,
+            },
+            Hit {
+                subject: "".into(),
+                summary: "中".into(),
+                score: 0.5,
+            },
+            Hit {
+                subject: "第四条".into(),
+                summary: "挤不进来".into(),
+                score: 0.2,
+            },
         ];
         let block = render_block(&hits).expect("有命中就该出块");
         let lines: Vec<&str> = block.lines().skip(1).collect();
@@ -581,7 +625,14 @@ mod tests {
         c.write = false;
         // spawn_push 在 write=false 时直接返回，不建任务也不发请求。
         // 这里只能验证门禁本身：函数是同步的，没有网络副作用可断言。
-        spawn_push(c.clone(), "chat-1".into(), "我".into(), "card-9".into(), "你好".into(), "在的".into());
+        spawn_push(
+            c.clone(),
+            "chat-1".into(),
+            "我".into(),
+            "card-9".into(),
+            "你好".into(),
+            "在的".into(),
+        );
         assert!(!c.write);
     }
 
@@ -589,9 +640,13 @@ mod tests {
     ///
     /// 用 axum 起一个只回固定 JSON 的假服务，比连真 EverOS 更适合进 CI——
     /// 但验的是同一段代码路径：拼 URL、序列化 body、解包 `data.episodes`。
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn recall_block_over_http_uses_the_contract() {
         use axum::{routing::post, Json, Router};
+
+        // 并行跑时 mock 可能抢不到 CPU，放宽墙钟预算（生产仍 1.2 秒）；
+        // current_thread 让客户端与服务端在同一线程协作调度，回环不受负载影响。
+        TEST_SEARCH_TIMEOUT.with(|c| c.set(Some(Duration::from_secs(10))));
 
         let app = Router::new().route(
             "/api/v2/memory/search",
@@ -619,11 +674,19 @@ mod tests {
 
         let mut c = cfg();
         c.base_url = format!("http://{addr}");
-        let block = recall_block(&c, "chat-1", "她修过什么")
-            .await
-            .expect("假服务给了命中，就该出块");
+        // 并行负载下偶发抢不到调度，重试几次吸收抖动（服务端常驻，可重复请求）。
+        let mut block = None;
+        for _ in 0..5 {
+            block = recall_block(&c, "chat-1", "她修过什么").await;
+            if block.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let block = block.expect("假服务给了命中，就该出块");
         assert!(block.contains("怀表"), "命中内容要进块：{block}");
         assert!(block.starts_with(BLOCK_HEADER), "抬头不能丢");
+        TEST_SEARCH_TIMEOUT.with(|c| c.set(None));
     }
 
     /// 服务没开机时必须是「本轮不注入」，不能变成「这轮聊天失败」。
@@ -655,10 +718,7 @@ mod tests {
         let block = recall_block(&cfg, "live-smoke", "苏菲怕什么").await;
         let ms = started.elapsed().as_millis();
         println!("live 检索 {ms}ms -> {:?}", block);
-        assert!(
-            ms < 1500,
-            "真实检索必须落在 1.2 秒预算内，实际 {ms}ms"
-        );
+        assert!(ms < 1500, "真实检索必须落在 1.2 秒预算内，实际 {ms}ms");
         if let Some(block) = block {
             assert!(block.starts_with(BLOCK_HEADER));
         }

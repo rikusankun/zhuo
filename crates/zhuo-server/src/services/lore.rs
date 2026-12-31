@@ -157,7 +157,15 @@ pub fn entity_block(
 ) -> Option<String> {
     let include_claims = crate::config::env_truthy(crate::config::ENV_INJECT_CLAIMS);
     let disclosure = crate::config::env_truthy(crate::config::ENV_DISCLOSURE);
-    entity_block_with(vault, book, query, limit, max_chars, include_claims, disclosure)
+    entity_block_with(
+        vault,
+        book,
+        query,
+        limit,
+        max_chars,
+        include_claims,
+        disclosure,
+    )
 }
 
 /// 实体档案（显式开关版，测试与回放用这个，不读进程环境）。
@@ -585,14 +593,23 @@ mod tests {
         // 关着：苏菲被点名（score≥6）、维尔擦边（score<6），两者都给全文。
         let off = entity_block_with(&vault, book, ask, 4, 1600, false, false).unwrap();
         assert!(off.contains("苏菲（角色）"), "{off}");
-        assert!(off.contains("维尔 认识 苏菲第4条"), "关着时弱实体也给全文：{off}");
+        assert!(
+            off.contains("维尔 认识 苏菲第4条"),
+            "关着时弱实体也给全文：{off}"
+        );
         // 开着：苏菲全文（5 条），维尔只给一句话定位（标「略」）。
         let on = entity_block_with(&vault, book, ask, 4, 1600, false, true).unwrap();
         assert!(on.contains("苏菲（角色）"), "点名实体给全文：{on}");
-        assert!(on.contains("苏菲 是 学徒第4条"), "点名实体保留全部记忆：{on}");
+        assert!(
+            on.contains("苏菲 是 学徒第4条"),
+            "点名实体保留全部记忆：{on}"
+        );
         assert!(on.contains("维尔（角色·略）"), "擦边实体只给定位：{on}");
         assert!(on.contains("追问这个名字可展开详情"), "{on}");
-        assert!(!on.contains("维尔 认识 苏菲第1条"), "弱命中只给一句话：{on}");
+        assert!(
+            !on.contains("维尔 认识 苏菲第1条"),
+            "弱命中只给一句话：{on}"
+        );
         // 披露版整体更短（省 token）。
         assert!(
             on.chars().count() < off.chars().count(),
@@ -721,7 +738,11 @@ pub fn relations_block_with(
         .into_iter()
         .filter(|r| query.contains(r.a.trim()) && query.contains(r.b.trim()))
         .collect();
-    pairs.sort_by(|x, y| y.updated_at.cmp(&x.updated_at).then_with(|| x.pair_key.cmp(&y.pair_key)));
+    pairs.sort_by(|x, y| {
+        y.updated_at
+            .cmp(&x.updated_at)
+            .then_with(|| x.pair_key.cmp(&y.pair_key))
+    });
 
     let mut out = String::from(RELATIONS_BLOCK_HEAD);
     let mut added = 0usize;
@@ -951,7 +972,7 @@ pub fn graph_block_with(
     if mentioned.is_empty() {
         return None;
     }
-    mentioned.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    mentioned.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
     mentioned.truncate(3);
     let rels = vault.read_relations(book);
     let mut out = String::from(GRAPH_BLOCK_HEAD);
@@ -959,11 +980,7 @@ pub fn graph_block_with(
     let mut seen: Vec<(String, String)> = Vec::new();
     'outer: for name in &mentioned {
         let mut lines = 0usize;
-        for e in snap
-            .edges
-            .iter()
-            .filter(|e| &e.a == name || &e.b == name)
-        {
+        for e in snap.edges.iter().filter(|e| &e.a == name || &e.b == name) {
             if lines >= 2 {
                 continue 'outer;
             }
@@ -978,9 +995,10 @@ pub fn graph_block_with(
             }
             let mut line = format!("- {name} — {other}");
             if e.kind == "关系" {
-                if let Some(r) = rels.iter().find(|r| {
-                    (r.a == *name && r.b == *other) || (r.a == *other && r.b == *name)
-                }) {
+                if let Some(r) = rels
+                    .iter()
+                    .find(|r| (r.a == *name && r.b == *other) || (r.a == *other && r.b == *name))
+                {
                     let words = r
                         .descriptors
                         .iter()
@@ -1024,8 +1042,12 @@ mod b3_thread_tests {
     fn threads_block_only_open_and_triggered_by_party_name() {
         let (vault, p) = temp_vault("open");
         let book = "书";
-        vault.append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 12).unwrap();
-        vault.append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 9).unwrap();
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "open", 12)
+            .unwrap();
+        vault
+            .append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 9)
+            .unwrap();
 
         // 开关关：永远不注入
         assert!(threads_block_with(&vault, book, "苏菲答应什么了", 800, false).is_none());
@@ -1034,8 +1056,14 @@ mod b3_thread_tests {
         // 提了苏菲：只出苏菲那条，带轮次，不带陆山君的
         let block = threads_block_with(&vault, book, "苏菲答应什么了", 800, true).unwrap();
         assert!(block.starts_with(THREADS_BLOCK_HEAD), "{block}");
-        assert!(block.contains("- [承诺] 苏菲 答应 会回来（第12轮起）"), "{block}");
-        assert!(!block.contains("师父的死因"), "没提到陆山君，不该带他的线索：{block}");
+        assert!(
+            block.contains("- [承诺] 苏菲 答应 会回来（第12轮起）"),
+            "{block}"
+        );
+        assert!(
+            !block.contains("师父的死因"),
+            "没提到陆山君，不该带他的线索：{block}"
+        );
         // 客体也触发……但要出现完整的客体名字
         let q = threads_block_with(&vault, book, "死因查到了吗", 800, true);
         assert!(q.is_none(), "没出现线索里的名字不触发");
@@ -1043,7 +1071,9 @@ mod b3_thread_tests {
         assert!(q.contains("陆山君 想知道 师父的死因"), "{q}");
 
         // 兑现后不再出现
-        vault.append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 30).unwrap();
+        vault
+            .append_thread(book, "承诺", "苏菲", "答应", "会回来", "close", 30)
+            .unwrap();
         assert!(
             threads_block_with(&vault, book, "苏菲答应什么了", 800, true).is_none(),
             "已了的线索不能再注入"
@@ -1057,25 +1087,51 @@ mod b3_thread_tests {
         let book = "书";
         for i in 0..5 {
             vault
-                .append_thread(book, "承诺", "苏菲", "答应", &format!("会回来{i}"), "open", i + 1)
+                .append_thread(
+                    book,
+                    "承诺",
+                    "苏菲",
+                    "答应",
+                    &format!("会回来{i}"),
+                    "open",
+                    i + 1,
+                )
                 .unwrap();
         }
-        vault.append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 2).unwrap();
+        vault
+            .append_thread(book, "疑问", "陆山君", "想知道", "师父的死因", "open", 2)
+            .unwrap();
 
         let block = threads_block_with(&vault, book, "苏菲，你答应过什么？", 800, true).unwrap();
         let lines: Vec<&str> = block.lines().filter(|l| l.starts_with("- ")).collect();
-        assert_eq!(lines.len(), THREADS_MAX_PER_PARTY, "同一当事人最多 3 条：{block}");
-        assert!(lines[0].contains("会回来0") && lines[2].contains("会回来2"), "按许下轮次取最早的 3 条：{block}");
+        assert_eq!(
+            lines.len(),
+            THREADS_MAX_PER_PARTY,
+            "同一当事人最多 3 条：{block}"
+        );
+        assert!(
+            lines[0].contains("会回来0") && lines[2].contains("会回来2"),
+            "按许下轮次取最早的 3 条：{block}"
+        );
         assert!(!block.contains("陆山君"), "不相关的人不混进来：{block}");
 
         // 整行切：max_chars 只够塞下标题 + 第一条
         let first_len = block.lines().nth(1).unwrap().chars().count();
         let head_len = THREADS_BLOCK_HEAD.chars().count();
-        let cut = threads_block_with(&vault, book, "苏菲，你答应过什么？", head_len + 1 + first_len, true).unwrap();
+        let cut = threads_block_with(
+            &vault,
+            book,
+            "苏菲，你答应过什么？",
+            head_len + 1 + first_len,
+            true,
+        )
+        .unwrap();
         assert_eq!(cut.lines().count(), 2, "整行切：只留标题 + 第一条：{cut}");
         assert!(cut.len() < block.len());
         // 连一条都塞不下：整块不注入
-        assert!(threads_block_with(&vault, book, "苏菲，你答应过什么？", head_len + 1, true).is_none());
+        assert!(
+            threads_block_with(&vault, book, "苏菲，你答应过什么？", head_len + 1, true).is_none()
+        );
         let _ = std::fs::remove_dir_all(&p);
     }
 }
@@ -1111,7 +1167,13 @@ mod b4_relation_tests {
             )
             .unwrap();
         vault
-            .append_relation(book, "苏菲", "师父", &[("敬畏".into(), "高".into())], "2026-12-10")
+            .append_relation(
+                book,
+                "苏菲",
+                "师父",
+                &[("敬畏".into(), "高".into())],
+                "2026-12-10",
+            )
             .unwrap();
 
         // 开关关：永不注入
@@ -1122,7 +1184,10 @@ mod b4_relation_tests {
         // 一对都出现：只出这一对的描述词，不出另一对
         let block = relations_block_with(&vault, book, "苏菲，陆山君问你呢", 800, true).unwrap();
         assert!(block.starts_with(RELATIONS_BLOCK_HEAD), "{block}");
-        assert!(block.contains("- 苏菲 ↔ 陆山君：信任(高)、依赖(中)、愧疚(低)"), "{block}");
+        assert!(
+            block.contains("- 苏菲 ↔ 陆山君：信任(高)、依赖(中)、愧疚(低)"),
+            "{block}"
+        );
         assert!(!block.contains("师父"), "没出现这一对不注入：{block}");
         // 不带日期、不带旧行（只注入描述词，不注入来龙去脉）
         assert!(!block.contains("2026"), "不注入日期来龙去脉：{block}");
@@ -1149,8 +1214,18 @@ mod b4_relation_tests {
             ("怜悯".into(), "低".into()),
             ("恐惧".into(), "低".into()),
         ];
-        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-17").unwrap();
-        vault.append_relation(book, "苏菲", "林夏", &[("敌意".into(), "高".into())], "2026-12-10").unwrap();
+        vault
+            .append_relation(book, "苏菲", "陆山君", &words, "2026-12-17")
+            .unwrap();
+        vault
+            .append_relation(
+                book,
+                "苏菲",
+                "林夏",
+                &[("敌意".into(), "高".into())],
+                "2026-12-10",
+            )
+            .unwrap();
 
         let block = relations_block_with(&vault, book, "苏菲和陆山君还有林夏", 800, true).unwrap();
         let first = block.lines().nth(1).unwrap();
@@ -1159,10 +1234,23 @@ mod b4_relation_tests {
 
         // 整行切：只够第一行就只留第一行，不留半行
         let head = RELATIONS_BLOCK_HEAD.chars().count();
-        let cut = relations_block_with(&vault, book, "苏菲和陆山君还有林夏", head + 1 + first.chars().count(), true).unwrap();
+        let cut = relations_block_with(
+            &vault,
+            book,
+            "苏菲和陆山君还有林夏",
+            head + 1 + first.chars().count(),
+            true,
+        )
+        .unwrap();
         assert_eq!(cut.lines().count(), 2, "{cut}");
-        assert!(cut.lines().all(|l| !l.ends_with('：') && l.chars().count() > 2), "{cut}");
-        assert!(relations_block_with(&vault, book, "苏菲和陆山君还有林夏", head + 1, true).is_none());
+        assert!(
+            cut.lines()
+                .all(|l| !l.ends_with('：') && l.chars().count() > 2),
+            "{cut}"
+        );
+        assert!(
+            relations_block_with(&vault, book, "苏菲和陆山君还有林夏", head + 1, true).is_none()
+        );
         let _ = std::fs::remove_dir_all(&p);
     }
 }
@@ -1258,7 +1346,13 @@ mod d1_graph_tests {
             .append_entity_fact(book, "角色", "陆山君", "[身份] 陆山君 是 剑修 #角色")
             .unwrap();
         vault
-            .append_relation(book, "苏菲", "陆山君", &[("信任".into(), "高".into())], "2026-12-29")
+            .append_relation(
+                book,
+                "苏菲",
+                "陆山君",
+                &[("信任".into(), "高".into())],
+                "2026-12-29",
+            )
             .unwrap();
         let body_dir = vault.book_dir(book).join("正文");
         std::fs::create_dir_all(&body_dir).unwrap();

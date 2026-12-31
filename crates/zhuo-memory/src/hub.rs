@@ -342,20 +342,14 @@ impl StoreHub {
             if let Some(book) = book.filter(|b| !b.trim().is_empty()) {
                 let reason = format!("第{expected_last_id}轮重写");
                 let vault = self.vault();
-                if let Err(e) = vault.void_entity_notes_for(
-                    &book,
-                    &reason,
-                    expected_last_id,
-                    &voided_summaries,
-                ) {
+                if let Err(e) =
+                    vault.void_entity_notes_for(&book, &reason, expected_last_id, &voided_summaries)
+                {
                     tracing::warn!("[vault] {book}: 笔记作废标记失败(已跳过): {e:#}");
                 }
-                if let Err(e) = vault.void_world_from_round(
-                    &book,
-                    expected_last_id,
-                    expected_last_id,
-                    &reason,
-                ) {
+                if let Err(e) =
+                    vault.void_world_from_round(&book, expected_last_id, expected_last_id, &reason)
+                {
                     tracing::warn!("[vault] {book}: 世界状态撤销失败(已跳过): {e:#}");
                 }
             }
@@ -562,14 +556,8 @@ impl StoreHub {
                 last.map(|r| r.created_at.clone()).unwrap_or_default(),
             ))
         })?;
-        self.vault().write_summary_with_chapters(
-            &title,
-            chat_id,
-            upto,
-            &updated,
-            &summary,
-            &chapters,
-        )?;
+        self.vault()
+            .write_summary_with_chapters(&title, chat_id, upto, &updated, &summary, &chapters)?;
         Ok(())
     }
 
@@ -608,8 +596,10 @@ impl StoreHub {
         let vault = self.vault();
         let files = vault.read_body_files()?;
         let records = self.list_chats(None)?;
-        let mut report = ImportReport::default();
-        report.incremental = incremental;
+        let mut report = ImportReport {
+            incremental,
+            ..Default::default()
+        };
         // H5：上一次回灌的文件指纹。键=文件路径，值="mtime毫秒:字节数"。
         let mut fps: HashMap<String, String> = if incremental {
             self.global()
@@ -1421,7 +1411,8 @@ mod tests {
 
     /// 索引空了也能从 Markdown 把会话找回来。
     #[test]
-    fn chat_index_is_rebuilt_from_markdown() {        let layout = temp_layout("rebuild_idx");
+    fn chat_index_is_rebuilt_from_markdown() {
+        let layout = temp_layout("rebuild_idx");
         let hub = StoreHub::open(layout.clone(), Path::new("/nonexistent/zhuo.db")).unwrap();
         hub.create_chat("chat-a", "card-1", "甲").unwrap();
         hub.add_chat_message("chat-a", "card-1", "user", "你好")
@@ -1776,18 +1767,12 @@ mod tests {
         write_book(&hub, &book, "chat-e", "甲");
 
         let vault = hub.vault();
-        let line = crate::vault::attach_proof(
-            "[身份] 苏菲 是 学徒 #角色",
-            "卷1#12",
-            "苏菲是学徒",
-        );
+        let line = crate::vault::attach_proof("[身份] 苏菲 是 学徒 #角色", "卷1#12", "苏菲是学徒");
         vault
             .append_entity_fact(&book, "角色", "苏菲", &line)
             .unwrap();
-        let note = std::fs::read_to_string(
-            vault.book_dir(&book).join("角色").join("苏菲.md"),
-        )
-        .unwrap();
+        let note =
+            std::fs::read_to_string(vault.book_dir(&book).join("角色").join("苏菲.md")).unwrap();
         assert!(
             note.contains("@证:卷1#12「苏菲是学徒」"),
             "笔记里应带引证标记：{note}"
@@ -1829,7 +1814,10 @@ mod tests {
         hub.global().clear_memories("card-1").unwrap();
         hub.rebuild_memories_from_vault().unwrap();
         let memories = hub.global().list_memories("card-1", 50).unwrap();
-        assert!(memories.iter().any(|m| m.summary.contains("学徒")), "知 行应重建");
+        assert!(
+            memories.iter().any(|m| m.summary.contains("学徒")),
+            "知 行应重建"
+        );
         assert!(
             memories.iter().any(|m| m.summary.contains("王国间谍")),
             "瞒 行也要留档给面板"
@@ -1893,7 +1881,11 @@ mod tests {
                 .commit_memory_batch_in(
                     "card-1",
                     "chat-r",
-                    &[crate::types::MemoryRow::fact("[身份] 苏菲 是 学徒", true, "苏菲 学徒")],
+                    &[crate::types::MemoryRow::fact(
+                        "[身份] 苏菲 是 学徒",
+                        true,
+                        "苏菲 学徒",
+                    )],
                     2,
                 )
                 .unwrap();
@@ -1911,17 +1903,21 @@ mod tests {
             .expect("作废后仍留档");
         assert!(hit.summary.contains("@废:第2轮重写"), "{:?}", hit.summary);
         assert!(
-            hub.global()
-                .search("card-1", "学徒", 5)
-                .unwrap()
-                .is_empty(),
+            hub.global().search("card-1", "学徒", 5).unwrap().is_empty(),
             "带 @废 的旧记忆不能再被检索到"
         );
 
-        let note = std::fs::read_to_string(vault.book_dir(&book).join("角色").join("苏菲.md")).unwrap();
-        assert!(note.contains("@废:第2轮重写"), "笔记行也要带作废标记：{note}");
+        let note =
+            std::fs::read_to_string(vault.book_dir(&book).join("角色").join("苏菲.md")).unwrap();
+        assert!(
+            note.contains("@废:第2轮重写"),
+            "笔记行也要带作废标记：{note}"
+        );
         let world = std::fs::read_to_string(vault.world_state_path(&book)).unwrap();
-        assert!(world.contains("- @第2轮 苏菲.位置 = 雪原 @废:第2轮重写"), "{world}");
+        assert!(
+            world.contains("- @第2轮 苏菲.位置 = 雪原 @废:第2轮重写"),
+            "{world}"
+        );
         assert!(world.contains("← 撤销（第2轮重写）"), "{world}");
         let state = vault.read_world_state(&book);
         assert_eq!(state.len(), 1);
@@ -1952,13 +1948,21 @@ mod tests {
         vault
             .append_entity_fact("书", "角色", "苏菲", "[身份] 苏菲 是 学徒 #角色")
             .unwrap();
-        let marked = crate::vault::attach_proof("[身份] 苏菲 是 学徒 #角色", "卷1#12", "苏菲是学徒");
+        let marked =
+            crate::vault::attach_proof("[身份] 苏菲 是 学徒 #角色", "卷1#12", "苏菲是学徒");
         assert!(
-            !vault.append_entity_fact("书", "角色", "苏菲", &marked).unwrap(),
+            !vault
+                .append_entity_fact("书", "角色", "苏菲", &marked)
+                .unwrap(),
             "带引证标记的同一事实应算重复、返回 false（已存在）"
         );
-        let note = std::fs::read_to_string(vault.book_dir("书").join("角色").join("苏菲.md")).unwrap();
-        assert_eq!(note.matches("[身份] 苏菲 是 学徒").count(), 1, "不该写重：{note}");
+        let note =
+            std::fs::read_to_string(vault.book_dir("书").join("角色").join("苏菲.md")).unwrap();
+        assert_eq!(
+            note.matches("[身份] 苏菲 是 学徒").count(),
+            1,
+            "不该写重：{note}"
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
@@ -2028,7 +2032,13 @@ mod tests {
             )
             .unwrap();
         vault
-            .append_relation(book, "苏菲", "师父", &[("敬畏".into(), "高".into())], "2026-12-10")
+            .append_relation(
+                book,
+                "苏菲",
+                "师父",
+                &[("敬畏".into(), "高".into())],
+                "2026-12-10",
+            )
             .unwrap();
 
         hub.global().replace_relations(book, &[]).unwrap();
@@ -2043,7 +2053,11 @@ mod tests {
         assert_eq!(pair.descriptors[0].word, "信任");
         assert_eq!(pair.updated_at, "2026-12-17");
         hub.rebuild_relations_from_vault().unwrap();
-        assert_eq!(hub.global().list_relations(book).unwrap().len(), 2, "重建幂等");
+        assert_eq!(
+            hub.global().list_relations(book).unwrap().len(),
+            2,
+            "重建幂等"
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

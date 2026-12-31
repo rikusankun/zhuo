@@ -303,6 +303,10 @@ mod tests {
         assert_eq!(rows.len(), 2, "两条注入都要有台账");
         assert_eq!(rows[0].channel, "前情提要");
         assert_eq!(rows[1].hit_key, "fact:苏菲");
-        assert_eq!(rows[0].round, last + 2, "round = 落库后的 assistant 消息 id");
+        assert_eq!(
+            rows[0].round,
+            last + 2,
+            "round = 落库后的 assistant 消息 id"
+        );
     }
 }

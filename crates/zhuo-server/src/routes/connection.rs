@@ -23,10 +23,7 @@ pub async fn ollama_tags(State(st): State<ServerState>) -> Response {
 /// G3 `/api/ps`：把 Ollama 的 `/api/ps` 原样代理回来——现在有哪些模型驻留、
 /// 占了多少显存、加载了多久。Ollama 没开就如实报错，不编「一个模型 5.1G」。
 pub async fn ollama_ps(State(st): State<ServerState>) -> Response {
-    let url = format!(
-        "{}/api/ps",
-        ollama_root(&connection_settings(&st).base_url)
-    );
+    let url = format!("{}/api/ps", ollama_root(&connection_settings(&st).base_url));
     let client = match reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(5))
@@ -36,11 +33,12 @@ pub async fn ollama_ps(State(st): State<ServerState>) -> Response {
         Err(e) => return internal(format!("create Ollama client: {e}")),
     };
     match client.get(&url).send().await {
-        Ok(response) if response.status().is_success() => match response.json::<serde_json::Value>().await
-        {
-            Ok(payload) => ok_json(json!({ "ok": true, "ps": payload })),
-            Err(e) => internal(format!("parse Ollama ps response: {e}")),
-        },
+        Ok(response) if response.status().is_success() => {
+            match response.json::<serde_json::Value>().await {
+                Ok(payload) => ok_json(json!({ "ok": true, "ps": payload })),
+                Err(e) => internal(format!("parse Ollama ps response: {e}")),
+            }
+        }
         Ok(response) => {
             let status = response.status();
             let detail = response

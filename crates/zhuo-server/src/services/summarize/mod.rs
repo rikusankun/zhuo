@@ -22,9 +22,9 @@ mod runner;
 mod segment;
 mod summary;
 
-pub use card::{parse_card, render_card, Card, Fact};
 #[cfg(test)]
 pub(crate) use card::parse_card_with;
+pub use card::{parse_card, render_card, Card, Fact};
 pub use recap::{clean_recap, RECAP_MAX_CHARS};
 #[cfg(test)]
 pub(crate) use runner::memory_rows;

@@ -95,7 +95,8 @@ fn memory_eval_baseline() {
                 "{id} 卡片有被拦下的事实：{:?}",
                 parsed.rejected
             );
-            let rows = crate::services::summarize::memory_rows(&parsed.facts, &parsed.recap, "2026-12-18");
+            let rows =
+                crate::services::summarize::memory_rows(&parsed.facts, &parsed.recap, "2026-12-18");
             // 重复跑一遍同一张卡（另一条消息号）：模拟两批窗口覆盖了同一段剧情，
             // 看库里会不会多出重复事实。
             for pass in 0..2 {
@@ -238,11 +239,22 @@ fn memory_eval_baseline() {
     };
 
     println!("=== 记忆评测基线（B0）===");
-    println!("题目：{passed}/{total} 通过（{:.1}%）", passed as f64 * 100.0 / total as f64);
-    println!("错误归属率：{wrong_attr}/{wrong_attr_total} = {:.1}%", wrong_rate * 100.0);
-    println!("承诺召回率：{promise_hit}/{promise_total} = {:.1}%", promise_rate * 100.0);
+    println!(
+        "题目：{passed}/{total} 通过（{:.1}%）",
+        passed as f64 * 100.0 / total as f64
+    );
+    println!(
+        "错误归属率：{wrong_attr}/{wrong_attr_total} = {:.1}%",
+        wrong_rate * 100.0
+    );
+    println!(
+        "承诺召回率：{promise_hit}/{promise_total} = {:.1}%",
+        promise_rate * 100.0
+    );
     println!("重复事实率：{:.1}%（生效 {live_facts} 条 / 去重 {distinct_facts} 条；重复抽取两遍共尝试 {attempted_facts} 条）", duplicate_rate * 100.0);
-    println!("注入字数：平均 {avg_chars} 字/题，最大 {chars_max} 字；本地组装耗时平均 {avg_ms:.2} ms/题");
+    println!(
+        "注入字数：平均 {avg_chars} 字/题，最大 {chars_max} 字；本地组装耗时平均 {avg_ms:.2} ms/题"
+    );
     if !failed.is_empty() {
         println!("未通过：");
         for line in &failed {

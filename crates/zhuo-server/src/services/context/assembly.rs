@@ -150,11 +150,7 @@ pub fn build_with(
         (None, None, None)
     };
     // EverOS 的块跟背景块同一节奏：它每轮都可能变，每轮都带等于每轮都重算前缀。
-    let everos = if inject {
-        view.everos.as_deref()
-    } else {
-        None
-    };
+    let everos = if inject { view.everos.as_deref() } else { None };
     // B3【未完的事】：跟背景块同一节奏；份额固定 5%，只按整行切（契约 R10）。
     let threads = if inject {
         view.threads
@@ -173,13 +169,17 @@ pub fn build_with(
     };
     // C7/C8/D1【图谱】：跟背景块同一节奏；份额固定 3%，只按整行切。
     let graph = if inject {
-        view.graph.as_deref().and_then(|g| cap_graph_share(g, budget))
+        view.graph
+            .as_deref()
+            .and_then(|g| cap_graph_share(g, budget))
     } else {
         None
     };
     // D1【规则】：跟背景块同一节奏；份额固定 2%，只按整行切。
     let rules = if inject {
-        view.rules.as_deref().and_then(|r| cap_rules_share(r, budget))
+        view.rules
+            .as_deref()
+            .and_then(|r| cap_rules_share(r, budget))
     } else {
         None
     };
@@ -279,7 +279,11 @@ pub fn build_with(
 /// 和 [`measure_blocks`] 用同一套块标记定位：只看真正发出去的文本，
 /// 被预算裁掉、被截断的东西不算注入；命中项按 `entry_prefix` 对回 `view.hits`，
 /// 拿到稳定 `key`（记忆是 fact_key，面板据此点回原文）。
-fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) -> Vec<InjectionEntry> {
+fn build_ledger(
+    messages: &[Msg],
+    input: &str,
+    hits: &[zhuo_memory::PromptHit],
+) -> Vec<InjectionEntry> {
     let Some(last) = messages.last() else {
         return Vec::new();
     };
@@ -522,7 +526,12 @@ fn build_ledger(messages: &[Msg], input: &str, hits: &[zhuo_memory::PromptHit]) 
             }
             _ => ledger.push(InjectionEntry {
                 channel: label.to_string(),
-                hit_key: if *label == "久远旧事" { "everos" } else { "state" }.into(),
+                hit_key: if *label == "久远旧事" {
+                    "everos"
+                } else {
+                    "state"
+                }
+                .into(),
                 title: label.to_string(),
                 chars: segment.chars().count(),
             }),
@@ -1272,16 +1281,31 @@ mod tests {
         let budget = budget_chars(None);
         let cap = budget * THREADS_SHARE_PCT / 100;
         assert_eq!(THREADS_SHARE_PCT, 5);
-        assert!(block.chars().count() <= cap, "【未完的事】{} 字 > 5% 上限 {cap} 字：{block}", block.chars().count());
+        assert!(
+            block.chars().count() <= cap,
+            "【未完的事】{} 字 > 5% 上限 {cap} 字：{block}",
+            block.chars().count()
+        );
         assert!(block.lines().count() >= 2, "至少应装下标题 + 一条：{block}");
         assert!(block.contains("会回来第1次"));
         for line in block.lines().skip(1) {
-            assert!(line.starts_with("- [承诺] 苏菲"), "只按整行切，不留半行：{line}");
+            assert!(
+                line.starts_with("- [承诺] 苏菲"),
+                "只按整行切，不留半行：{line}"
+            );
         }
 
-        let usage = out.blocks.iter().find(|b| b.label == "未完的事").expect("块计量应有未完的事");
+        let usage = out
+            .blocks
+            .iter()
+            .find(|b| b.label == "未完的事")
+            .expect("块计量应有未完的事");
         assert_eq!(usage.chars, block.chars().count());
-        let led: Vec<_> = out.ledger.iter().filter(|e| e.channel == "未完的事").collect();
+        let led: Vec<_> = out
+            .ledger
+            .iter()
+            .filter(|e| e.channel == "未完的事")
+            .collect();
         assert!(!led.is_empty(), "台账应记下线索条目：{:?}", out.ledger);
         assert!(led[0].title.starts_with("[承诺] 苏菲"), "{:?}", led[0]);
     }
@@ -1315,7 +1339,10 @@ mod tests {
         assert!(view.threads.is_some(), "许下后问得到");
         let out = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
         let prompt = out.messages.last().unwrap().content.clone();
-        assert!(prompt.contains("【未完的事】") && prompt.contains("苏菲 答应 会回来"), "{prompt}");
+        assert!(
+            prompt.contains("【未完的事】") && prompt.contains("苏菲 答应 会回来"),
+            "{prompt}"
+        );
 
         // 默认关（enabled=false）不注入
         assert!(crate::services::lore::threads_block_with(&vault, book, ask, 800, false).is_none());
@@ -1331,7 +1358,10 @@ mod tests {
         assert!(view.threads.is_none(), "兑现后不再注入");
         let out2 = build_with(&view, ask, None, RetrievalInjection::Cadence).unwrap();
         let prompt2 = out2.messages.last().unwrap().content.clone();
-        assert!(!prompt2.contains("【未完的事】"), "兑现后提示词里不该再有【未完的事】：{prompt2}");
+        assert!(
+            !prompt2.contains("【未完的事】"),
+            "兑现后提示词里不该再有【未完的事】：{prompt2}"
+        );
         assert!(!prompt2.contains("答应 会回来"));
         let _ = std::fs::remove_dir_all(&p);
     }
@@ -1354,12 +1384,23 @@ mod tests {
             ("怜悯".into(), "低".into()),
             ("恐惧".into(), "低".into()),
         ];
-        vault.append_relation(book, "苏菲", "陆山君", &words, "2026-12-17").unwrap();
-        vault.append_relation(book, "苏菲", "林夏", &[("敌意".into(), "高".into())], "2026-12-10").unwrap();
+        vault
+            .append_relation(book, "苏菲", "陆山君", &words, "2026-12-17")
+            .unwrap();
+        vault
+            .append_relation(
+                book,
+                "苏菲",
+                "林夏",
+                &[("敌意".into(), "高".into())],
+                "2026-12-10",
+            )
+            .unwrap();
 
         // 只提苏菲：不触发
         let mut view = view_with(None, None, vec![]);
-        view.relations = crate::services::lore::relations_block_with(&vault, book, "苏菲在干嘛", 800, true);
+        view.relations =
+            crate::services::lore::relations_block_with(&vault, book, "苏菲在干嘛", 800, true);
         assert!(view.relations.is_none(), "只出现一人不注入关系");
 
         // 提到这一对：注入；一对最多 6 个词；另一对不出现
@@ -1376,7 +1417,11 @@ mod tests {
         let budget = budget_chars(None);
         let cap = budget * RELATIONS_SHARE_PCT / 100;
         assert_eq!(RELATIONS_SHARE_PCT, 3);
-        assert!(block.chars().count() <= cap, "【关系】{} 字 > 3% 上限 {cap} 字：{block}", block.chars().count());
+        assert!(
+            block.chars().count() <= cap,
+            "【关系】{} 字 > 3% 上限 {cap} 字：{block}",
+            block.chars().count()
+        );
         assert!(block.contains("信任(高)"), "{block}");
         assert_eq!(block.matches('(').count(), 6, "一对最多 6 个词：{block}");
         assert!(!block.contains("林夏"), "没出现的另一对不注入：{block}");
@@ -1409,9 +1454,13 @@ mod tests {
         .unwrap();
 
         let ask = "苏菲，你到底是谁？";
-        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false, false)
-            .expect("实体档案应命中");
-        assert!(!block.contains("王国间谍"), "档案块里不能出现瞒着的事：{block}");
+        let block =
+            crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false, false)
+                .expect("实体档案应命中");
+        assert!(
+            !block.contains("王国间谍"),
+            "档案块里不能出现瞒着的事：{block}"
+        );
         assert!(block.contains("学徒"));
 
         let mut view = view_with(None, Some(&block), vec![]);
@@ -1420,7 +1469,10 @@ mod tests {
         let prompt = out.messages.last().unwrap().content.clone();
         assert!(prompt.contains("学徒"), "{prompt}");
         assert!(prompt.contains("国王病了"), "听说/相信的事可注入：{prompt}");
-        assert!(!prompt.contains("王国间谍"), "秘密绝不能出现在提示词里：{prompt}");
+        assert!(
+            !prompt.contains("王国间谍"),
+            "秘密绝不能出现在提示词里：{prompt}"
+        );
         assert!(!prompt.contains("[瞒]"), "连标签都不该出现：{prompt}");
         let _ = std::fs::remove_dir_all(&p);
     }
@@ -1442,8 +1494,9 @@ mod tests {
         )
         .unwrap();
         let ask = "苏菲是谁？";
-        let block = crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false, false)
-            .expect("正常行应命中");
+        let block =
+            crate::services::lore::entity_block_with(&vault, book, ask, 2, 800, false, false)
+                .expect("正常行应命中");
         assert!(block.contains("学徒"), "{block}");
         assert!(!block.contains("叛徒"), "作废行不能进档案：{block}");
         assert!(!block.contains("@废"), "{block}");

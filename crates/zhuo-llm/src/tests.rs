@@ -76,7 +76,7 @@ async fn reasoning_eating_the_budget_reports_a_clear_error() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: Some(300),
         top_p: None,
@@ -109,7 +109,7 @@ async fn empty_content_without_reasoning_is_not_an_error() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -203,14 +203,21 @@ fn usage_frame_reads_reasoning_tokens_from_details_or_top_level() {
     let events = SseParser::new().push(body).unwrap();
     assert!(matches!(
         events.first(),
-        Some(SseEvent::Usage(Usage { reasoning_tokens: Some(154), .. }))
+        Some(SseEvent::Usage(Usage {
+            reasoning_tokens: Some(154),
+            ..
+        }))
     ));
     // 有的网关平铺在 usage 顶层
-    let body = b"data: {\"choices\":[],\"usage\":{\"reasoning_tokens\":31}}\r\n\r\ndata: [DONE]\r\n\r\n";
+    let body =
+        b"data: {\"choices\":[],\"usage\":{\"reasoning_tokens\":31}}\r\n\r\ndata: [DONE]\r\n\r\n";
     let events = SseParser::new().push(body).unwrap();
     assert!(matches!(
         events.first(),
-        Some(SseEvent::Usage(Usage { reasoning_tokens: Some(31), .. }))
+        Some(SseEvent::Usage(Usage {
+            reasoning_tokens: Some(31),
+            ..
+        }))
     ));
 }
 
@@ -385,7 +392,7 @@ async fn upstream_http_error_includes_response_body() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -438,7 +445,7 @@ async fn stream_chat_ex_collects_usage_and_dumps_bytes() {
         include_usage: true,
         dump_path: Some(&path),
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -502,7 +509,7 @@ async fn abort_mid_stream_keeps_partial_content() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -572,7 +579,7 @@ async fn native_channel_sends_num_gpu_and_parses_ndjson() {
         include_usage: true,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: Some(0.0),
         max_tokens: Some(64),
         top_p: None,
@@ -620,7 +627,7 @@ async fn native_channel_carries_num_ctx_and_keep_alive() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: Some(0.0),
         max_tokens: Some(32),
         top_p: None,
@@ -665,7 +672,7 @@ async fn native_channel_sends_top_level_think_false() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: Some(64),
         top_p: None,
@@ -707,7 +714,7 @@ async fn native_channel_omits_think_when_unset() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -746,7 +753,7 @@ async fn native_channel_survives_byte_by_byte_utf8_split() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -778,7 +785,7 @@ async fn compat_channel_also_carries_options_num_gpu() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -824,7 +831,7 @@ async fn first_token_deadline_returns_a_distinct_timeout_error() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -904,7 +911,7 @@ async fn first_token_deadline_does_not_limit_later_generation() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -960,7 +967,7 @@ async fn manual_deadline_signal_reports_the_first_token_timeout() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -999,7 +1006,7 @@ async fn compat_channel_sends_stop_strings() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -1032,7 +1039,7 @@ async fn stop_none_omits_field() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -1069,7 +1076,7 @@ async fn stop_empty_omits_field() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
@@ -1113,7 +1120,7 @@ async fn compat_channel_truncates_stop_to_four() {
         include_usage: false,
         dump_path: None,
         response_format: None,
-            response_schema: None,
+        response_schema: None,
         temperature: None,
         max_tokens: None,
         top_p: None,
